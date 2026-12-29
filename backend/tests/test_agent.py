@@ -1,0 +1,1498 @@
+"""Run the production guest worker locally and verify sandbox lifecycle and isolation."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import sys
+import time
+from contextlib import aclosing
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import dspy
+import httpx
+import mlflow
+import pytest
+from daytona.v2.errors import QueueTimeoutError, SandboxTerminalStateError
+from daytona.v2.filesystem import AsyncFileSystemService
+from dspy.lm15 import (
+    ImagePart,
+    Message,
+    Response,
+    TextPart,
+    Usage,
+)
+from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreterError, FinalOutput
+from dspy.utils.dummies import DummyLM
+from pydantic import ValidationError
+from support.models import write_skill
+from support.sandbox import LocalSandbox
+
+from fleet_rlm import llm
+from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
+from fleet_rlm.config import Settings
+from fleet_rlm.interpreter import (
+    ClientTimeoutError,
+    DaytonaConnectionError,
+    DaytonaError,
+    NotSupportedError,
+    SandboxCleanupError,
+    SandboxStartupError,
+    StaleImageError,
+    allocate_session_sandbox,
+    delete_pending_sandbox,
+    delete_sandbox_by_id,
+    ephemeral_sandbox,
+    make_daytona_client,
+    make_interpreter_factory,
+    prepare_sandbox,
+    retire_session_sandbox,
+)
+from fleet_rlm.memory import consolidate_memory
+from fleet_rlm.rlm import TurnTelemetry, build_program
+from fleet_rlm.rlm.program import (
+    _SUBMISSION_GUIDANCE,
+)
+from fleet_rlm.skills import SkillRegistry, select_skills
+from fleet_rlm.tools import (
+    PythonExecCompletedEvent,
+    PythonExecFailedEvent,
+    PythonExecProgressEvent,
+    SubagentCompletedEvent,
+    SubagentFailedEvent,
+    SubagentStartedEvent,
+)
+from fleet_rlm.tracing import redact_data_uris as _redact_data_uris
+from fleet_rlm.ui_stream import UiStream
+from fleet_rlm.workspace_files import (
+    ArtifactScanLimit,
+    ArtifactSizeMismatch,
+    download_workspace_file,
+    list_new_artifacts,
+    list_workspace_files,
+    read_browsable_workspace_file,
+    reconcile_managed_workspace,
+    verify_staged_files,
+)
+
+
+async def test_a_child_gets_neither_the_conversation_nor_the_instructions(settings, tmp_path):
+    loop = asyncio.get_running_loop()
+    sandbox = LocalSandbox(tmp_path)
+    root = DummyLM(
+        [
+            {"plan": "Check recovery", "code": "raise ValueError('fixture')"},
+            {
+                "plan": "Delegate",
+                "code": (
+                    "import dspy\n"
+                    "assert prior_turns[0]['user']=='a'\n"
+                    "assert project_instructions=='Answer in euros.'\n"
+                    "r = dspy.RLM('task -> answer')(task='sum')\n"
+                    "SUBMIT(r.answer, ['artifacts/sum.txt'])"
+                ),
+            },
+        ]
+    )
+    sub = DummyLM(
+        [
+            {
+                "plan": "Sum",
+                "code": (
+                    "assert 'prior_turns' not in globals()\n"
+                    "assert 'project_instructions' not in globals()\n"
+                    "SUBMIT(str(2+5))"
+                ),
+            }
+        ]
+    )
+    telemetry = TurnTelemetry()
+    result = await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(
+                task="Sum",
+                files_manifest=[],
+                memories=[],
+                prior_turns=[{"user": "a", "assistant": "b"}],
+                project_instructions="Answer in euros.",
+            ),
+            run_id="root",
+            interpreter_factory=make_interpreter_factory(
+                sandbox, settings, loop, turn_deadline=loop.time() + 60
+            ),
+            emit=AsyncMock(),
+            root_lm=root,
+            sub_lm=sub,
+            telemetry=telemetry,
+        )
+    )
+    assert (result.answer, result.artifact_paths) == ("7", ["artifacts/sum.txt"])
+    assert len(result.history.messages) == 2
+    assert telemetry.child_rlms == telemetry.python_errors == 1
+    assert (telemetry.root_actions, telemetry.completion) == (2, "submit")
+    assert "dspy.RLM(" in json.dumps(root.get_convo(0))
+    assert len(sandbox.contexts) == 2 and set(sandbox.contexts) == set(sandbox.deleted)
+
+
+async def test_cancelling_turn_aborts_nested_interpreter_before_root_without_deadlock(
+    settings, tmp_path
+):
+    sandbox = LocalSandbox(tmp_path)
+    loop = asyncio.get_running_loop()
+    factory = make_interpreter_factory(sandbox, settings, loop, turn_deadline=loop.time() + 60)
+    child_entered = asyncio.Event()
+
+    async def hold_child() -> str:
+        """Pause inside the nested RLM until cancelled."""
+        child_entered.set()
+        await asyncio.Future()
+        return "never"
+
+    root_lm = DummyLM(
+        [
+            {
+                "plan": "Spawn blocking child RLM",
+                "code": (
+                    "import dspy\n"
+                    "dspy.RLM('task -> answer', tools=[hold_child])(task='block')\n"
+                    "SUBMIT('unreachable', [])"
+                ),
+            }
+        ]
+    )
+    sub_lm = DummyLM([{"plan": "Block", "code": "hold_child()"}])
+    selection = SimpleNamespace(active_skills=(), allowed_tools=("hold_child",))
+    task = asyncio.create_task(
+        run_workspace_task(
+            Workspace(
+                settings,
+                inputs=WorkspaceInputs(task="Cancel nested", files_manifest=[], memories=[]),
+                interpreter_factory=factory,
+                run_id="cancel-nested",
+                emit=AsyncMock(),
+                root_lm=root_lm,
+                sub_lm=sub_lm,
+                selection=selection,
+                host_tools={"hold_child": hold_child},
+            )
+        )
+    )
+    await asyncio.wait_for(child_entered.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=5)
+    assert len(sandbox.contexts) == 2 and set(sandbox.contexts) == set(sandbox.deleted)
+
+
+@pytest.mark.parametrize("max_iters", [1, 3])
+async def test_a_turn_runs_an_optimized_state_without_changing_it(
+    settings, tmp_path, max_iters, caplog
+):
+    base_program = build_program(settings, [])
+    base_program.generate_action.signature = (
+        base_program.generate_action.signature.with_instructions(
+            "Preloaded optimized workspace prompt"
+        )
+    )
+    state = base_program.dump_state()
+    state_snapshot = json.dumps(state, sort_keys=True)
+    configured = settings.model_copy(update={"rlm_max_iters": max_iters})
+
+    restored = build_program(configured, [], optimized_state=state)
+    assert restored.generate_action.signature.instructions.startswith(
+        "Preloaded optimized workspace prompt"
+    )
+    assert _SUBMISSION_GUIDANCE.strip() in restored.generate_action.signature.instructions
+    assert all(predictor.lm is None for predictor in restored.predictors())
+    assert json.dumps(state, sort_keys=True) == state_snapshot
+
+    sandbox = LocalSandbox(tmp_path)
+    factory = make_interpreter_factory(sandbox, configured, asyncio.get_running_loop())
+    actions = [{"plan": "Finish", "code": "SUBMIT('ok', [])"}]
+    if max_iters == 3:
+        actions.insert(0, {"plan": "Check", "code": "print('verified')"})
+    root_lm = DummyLM(actions)
+    sub_lm = DummyLM([{"text": "unused"}])
+    telemetry = TurnTelemetry()
+
+    async def emit(_run_id, _event):
+        return None
+
+    prediction = await run_workspace_task(
+        Workspace(
+            configured,
+            inputs=WorkspaceInputs(task="Say ok", files_manifest=[], memories=[]),
+            interpreter_factory=factory,
+            run_id="root",
+            emit=emit,
+            root_lm=root_lm,
+            sub_lm=sub_lm,
+            optimized_state=state,
+            telemetry=telemetry,
+        )
+    )
+    assert prediction.answer == "ok"
+    prompt = json.dumps(root_lm.get_convo(0)[0])
+    assert "Failed to deep copy attribute '_user_tools'" not in caplog.text
+    assert "Preloaded optimized workspace prompt" in prompt
+    assert "On the penultimate" in prompt and "submit by the last action" in prompt
+    assert f"1/{max_iters}" in prompt
+    assert telemetry.completion == "submit"
+    assert telemetry.root_actions == len(actions)
+
+
+async def test_nested_rlm_timeout_recovers_wire_input_without_replaying_action(settings, tmp_path):
+    sandbox = LocalSandbox(tmp_path)
+    configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 3})
+    loop = asyncio.get_running_loop()
+    factory = make_interpreter_factory(sandbox, configured, loop)
+    tiny_png = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    root_lm = DummyLM(
+        [
+            {
+                "plan": "Delegate image inspection to a nested RLM",
+                "code": (
+                    "import dspy\n"
+                    f"img = dspy.Image(url={tiny_png!r})\n"
+                    "res = dspy.RLM('img, task -> answer', max_iters=3)(img=img, task='recover')\n"
+                    "SUBMIT(res.answer, [])"
+                ),
+            }
+        ]
+    )
+    sub_lm = DummyLM(
+        [
+            {
+                "plan": "Record side effect and time out",
+                "code": (
+                    "import time\n"
+                    "assert type(img).__name__ == 'Image'\n"
+                    "with open('child-action-count.txt', 'a', encoding='utf-8') as f:\n"
+                    "    f.write('step1\\n')\n"
+                    "time.sleep(6)"
+                ),
+            },
+            {
+                "plan": "Verify wire input survived reset without replaying step1",
+                "code": (
+                    "with open('child-action-count.txt', encoding='utf-8') as f:\n"
+                    "    runs = len(f.read().splitlines())\n"
+                    "SUBMIT(f'{type(img).__name__}:{runs}:{task}:{img.url.startswith(\"data:image/png;base64,\")}')"
+                ),
+            },
+        ]
+    )
+
+    result = await run_workspace_task(
+        Workspace(
+            configured,
+            inputs=WorkspaceInputs(
+                task="Recover nested wire input", files_manifest=[], memories=[]
+            ),
+            interpreter_factory=factory,
+            run_id="nested-wire-recovery",
+            emit=AsyncMock(),
+            root_lm=root_lm,
+            sub_lm=sub_lm,
+        )
+    )
+    assert result.answer == "Image:1:recover:True"
+    # Root worker + initial child worker + recovered child worker, all cleaned up.
+    assert len(sandbox.contexts) == 3 and set(sandbox.contexts) == set(sandbox.deleted)
+
+
+@pytest.mark.skipif(
+    os.environ.get("FLEET_RUN_PHASE2_LIVE") != "1", reason="Requires authorized live services"
+)
+async def test_live_two_turn_csv(tmp_path):
+    """Run on an isolated Daytona v2 sandbox and inspect a local MLflow trace."""
+    import mlflow.dspy
+
+    class LiveSettings(Settings):
+        database_url: str = "postgresql://localhost/unused"
+        database_direct_url: str = "postgresql://localhost/unused"
+
+    try:
+        settings = LiveSettings()
+    except ValidationError:
+        pytest.skip("Configure backend/.env for Daytona and the generative models")
+    if not all(
+        value.strip()
+        for value in (
+            settings.daytona_api_key.get_secret_value(),
+            settings.llm_api_key.get_secret_value(),
+            settings.llm_model,
+            settings.sub_llm_model,
+        )
+    ):
+        pytest.skip("Configure Daytona and host model credentials")
+    if not os.environ.get("TYPESAFE_API_KEY", "").strip():
+        pytest.skip("Configure the host TYPESAFE_API_KEY for Jev")
+
+    registry = SkillRegistry.load(settings.skills_dir)
+    selection = await asyncio.to_thread(select_skills, settings, registry, "Summarize a CSV")
+    assert "data-analysis" in {skill.name for skill in selection.active_skills}
+    selection = select_skills(settings, registry, "Summarize a CSV", ["@data-analysis"])
+
+    mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'mlflow.db'}")
+    experiment = mlflow.set_experiment(f"phase2-csv-{uuid4()}")
+    mlflow.dspy.autolog()
+    try:
+        async with make_daytona_client(settings) as daytona:
+            sandbox = await allocate_session_sandbox(daytona, settings, f"fleet-{uuid4().hex}")
+            path = "/workspace/files/sales.csv"
+            uploaded = False
+            try:
+                await prepare_sandbox(sandbox)
+                await sandbox.fs.write_bytes(path, b"value\n2\n5\n11\n", atomic=True)
+                uploaded = True
+                factory = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())
+                events = []
+
+                async def emit(run_id, event):
+                    events.append((run_id, event))
+
+                common = dict(
+                    interpreter_factory=factory,
+                    emit=emit,
+                    selection=selection,
+                )
+                first_telemetry = TurnTelemetry()
+                first = await run_workspace_task(
+                    Workspace(
+                        settings,
+                        run_id="first",
+                        inputs=WorkspaceInputs(
+                            files_manifest=[{"path": path}],
+                            memories=[],
+                            task="Use a nested dspy.RLM sub-agent exactly once to compute the CSV "
+                            "sum. Tell the child to read the file itself. Set a Python global "
+                            "phase2_sentinel = 'first' in the root context. Answer with only the "
+                            "integer sum.",
+                        ),
+                        telemetry=first_telemetry,
+                        **common,
+                        sub_lm=llm.settings_lm(settings, settings.sub_llm_model),
+                        root_lm=llm.settings_lm(settings, settings.llm_model),
+                    )
+                )
+                history = dspy.History.model_validate_json(first.history.model_dump_json())
+                second = await run_workspace_task(
+                    Workspace(
+                        settings,
+                        run_id="second",
+                        inputs=WorkspaceInputs(
+                            prior_turns=[{"user": "Sum the CSV", "assistant": first.answer}],
+                            files_manifest=[{"path": path}],
+                            memories=[],
+                            task="Use Python to verify phase2_sentinel is absent from globals(). "
+                            "Then use the prior turn's answer and reply '<sum>; fresh'. "
+                            "Do not spawn another child.",
+                        ),
+                        **common,
+                        sub_lm=llm.settings_lm(settings, settings.sub_llm_model),
+                        root_lm=llm.settings_lm(settings, settings.llm_model),
+                    )
+                )
+                assert first.answer.strip() == "18" and second.answer.strip() == "18; fresh"
+                assert first_telemetry.child_rlms >= 1
+                assert second.history.messages and history.messages != second.history.messages
+                assert any("phase2_sentinel" in step["code"] for step in first.trajectory)
+                assert any("phase2_sentinel" in step["code"] for step in second.trajectory)
+                gate = await consolidate_memory(settings, "Summarize the CSV", first.answer, [])
+                assert gate.probability is not None and 0 <= gate.probability <= 1
+                assert gate.action in {"insert", "update", "skip"}
+            finally:
+                try:
+                    if uploaded:
+                        await sandbox.fs.remove(path)
+                finally:
+                    await delete_sandbox_by_id(daytona, sandbox.id)
+        traces = mlflow.search_traces(
+            locations=[experiment.experiment_id], return_type="list", flush=True
+        )
+        assert tuple(int(part) for part in mlflow.__version__.split(".")[:2]) >= (3, 18)
+        assert any("RLM" in span.name for trace in traces for span in trace.data.spans)
+    finally:
+        mlflow.dspy.autolog(disable=True)
+
+
+async def test_blank_submit_retries_plain_and_fails_cleanly_when_wired(settings, tmp_path):
+    # Plain (non-wired) blank SUBMIT retries in-loop and submits cleanly on step 2.
+    plain_sandbox = LocalSandbox(tmp_path)
+    plain_events = []
+    plain_telemetry = TurnTelemetry()
+
+    async def plain_emit(_run_id, event):
+        plain_events.append(event)
+
+    plain_result = await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Answer", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                plain_sandbox, settings, asyncio.get_running_loop()
+            ),
+            run_id="plain-empty-submit",
+            emit=plain_emit,
+            telemetry=plain_telemetry,
+            root_lm=DummyLM(
+                [
+                    {"plan": "Accidentally submit blank answer", "code": "SUBMIT('   ', [])"},
+                    {"plan": "Submit real answer", "code": "SUBMIT('verified answer', [])"},
+                ]
+            ),
+            sub_lm=DummyLM([]),
+        )
+    )
+    assert plain_result.answer == "verified answer"
+    assert plain_telemetry.completion == "submit"
+    assert plain_telemetry.python_errors == 1
+    assert any(
+        isinstance(event, PythonExecFailedEvent) and "nonempty answer" in event.error
+        for event in plain_events
+    )
+
+    # Wired (skill turn) blank SUBMIT ends RLM.forward(), flushes PythonExecFailedEvent so UI
+    # never hangs in input-streaming, emits no submission frame, and raises CodeExecutionError.
+    wired_sandbox = LocalSandbox(tmp_path)
+    write_skill(tmp_path, "report-skill")
+    selection = select_skills(settings, SkillRegistry.load(tmp_path), "Answer", ["report-skill"])
+    frames: list[dict] = []
+
+    async def send(frame: dict) -> None:
+        frames.append(frame)
+
+    stream = UiStream("wired-empty-submit", send)
+    wired_events = []
+
+    async def wired_emit(run_id, event):
+        wired_events.append(event)
+        await stream.publish(run_id, event)
+
+    with pytest.raises(dspy.CodeExecutionError, match="final answer"):
+        await run_workspace_task(
+            Workspace(
+                settings,
+                inputs=WorkspaceInputs(task="Answer", files_manifest=[], memories=[]),
+                interpreter_factory=make_interpreter_factory(
+                    wired_sandbox, settings, asyncio.get_running_loop()
+                ),
+                run_id="wired-empty-submit",
+                emit=wired_emit,
+                selection=selection,
+                root_lm=DummyLM(
+                    [{"plan": "Accidentally submit blank answer", "code": "SUBMIT('   ', [])"}]
+                ),
+                sub_lm=DummyLM([]),
+            )
+        )
+    assert any(isinstance(event, PythonExecFailedEvent) for event in wired_events)
+    assert not any(
+        isinstance(event, PythonExecCompletedEvent) and event.submission for event in wired_events
+    )
+    assert not [frame for frame in frames if frame.get("type") == "data-python-submission"]
+
+
+async def test_multimodal_llm_query_sends_image_part_and_redacts_ui_prompt(
+    settings, tmp_path, monkeypatch
+):
+    # Ensure dspy.adapters.types.image is absent before Workspace/interpreter preload runs.
+    for mod in list(sys.modules):
+        if mod.startswith("dspy.adapters.types.image"):
+            monkeypatch.delitem(sys.modules, mod)
+
+    # Build a valid >1.1 MiB PNG via Pillow so we also verify >1 MiB media RPC transport.
+    from PIL import Image as PILImage
+
+    chart = tmp_path / "chart.png"
+    noise = os.urandom(640 * 640 * 3)
+    PILImage.frombytes("RGB", (640, 640), noise).save(chart, format="PNG")
+    assert chart.stat().st_size > 1_100_000, f"expected >1.1 MiB PNG, got {chart.stat().st_size}"
+
+    captured_requests = []
+
+    class VisionEngine:
+        def complete(self, request):
+            captured_requests.append(request)
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant("chart looks clean"),
+                finish_reason="stop",
+                usage=Usage(),
+            )
+
+    vision_lm = dspy.BaseLM(
+        model="openai/vision-test", model_type="chat", cache=False, engine=VisionEngine()
+    )
+
+    events = []
+
+    async def emit(_run_id, event):
+        events.append(event)
+
+    root_lm = DummyLM(
+        [
+            {
+                "plan": "Inspect the generated chart with llm_query",
+                "code": (
+                    "import dspy\n"
+                    "review = llm_query(['Review this chart', dspy.Image.from_path('chart.png')])\n"
+                    "SUBMIT(review, [])"
+                ),
+            }
+        ]
+    )
+    result = await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Review chart.png", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+            ),
+            run_id="vision-check",
+            emit=emit,
+            root_lm=root_lm,
+            sub_lm=vision_lm,
+        )
+    )
+    assert result.answer == "chart looks clean"
+    assert len(captured_requests) == 1
+    parts = captured_requests[0].messages[0].parts
+    assert any(isinstance(part, TextPart) and part.text == "Review this chart" for part in parts)
+    assert any(isinstance(part, ImagePart) for part in parts)
+
+    (started,) = [event for event in events if isinstance(event, SubagentStartedEvent)]
+    assert started.child.kind == "llm_query"
+    assert "Review this chart" in started.child.prompt
+    assert "[dspy.Image (image/png)]" in started.child.prompt
+    assert "base64," not in started.child.prompt
+
+
+def test_data_uri_redaction_handles_rfc2397_multiline_and_preserves_prose():
+    secret = base64.b64encode(b"TOP_SECRET_BINARY_PAYLOAD_" * 5).decode()
+    multiline = base64.encodebytes(b"TOP_SECRET_BINARY_PAYLOAD_" * 5).decode()
+    multiline_60 = base64.encodebytes(b"A" * 60).decode()
+    multiline_crlf = multiline.replace("\n", "\r\n")
+    pem64 = "\n".join(["A" * 64, "B" * 64, "C" * 12])
+
+    # RFC 2397 omitted media types (including charset params).
+    for uri in (
+        f"data:;base64,{secret}",
+        f"data:;charset=utf-8;base64,{secret}",
+        f"DATA:;CHARSET=UTF-8;BASE64,{secret}",
+    ):
+        redacted = _redact_data_uris(uri)
+        assert redacted == "[data:text/plain]"
+        assert secret not in redacted
+
+    # Standalone & embedded multi-line base64.encodebytes / CRLF / PEM data URIs.
+    standalone = _redact_data_uris(f"data:image/png;base64,{multiline}")
+    assert "[data:image/png]" in standalone
+    for line in multiline.splitlines():
+        assert line not in standalone
+
+    assert _redact_data_uris(f"data:image/png;base64,{multiline_60}") == "[data:image/png]\n"
+    assert _redact_data_uris(f"data:image/png;base64,{multiline_crlf}") == "[data:image/png]\r\n"
+    assert (
+        _redact_data_uris(f"Look:\ndata:image/png;base64,{multiline}Describe this chart.")
+        == "Look:\n[data:image/png]\nDescribe this chart."
+    )
+    assert (
+        _redact_data_uris(f"data:;base64,{multiline}Describe this.")
+        == "[data:text/plain]\nDescribe this."
+    )
+    assert (
+        _redact_data_uris(f"data:image/png;base64,{pem64}\nDescribe this")
+        == "[data:image/png]\nDescribe this"
+    )
+    assert (
+        _redact_data_uris(f"![img](data:image/png;base64,{multiline.rstrip()})")
+        == "![img]([data:image/png])"
+    )
+    # Escaped newlines in repr strings also redact all lines.
+    redacted_repr = _redact_data_uris(repr([f"data:image/png;base64,{multiline}"]))
+    for line in multiline.splitlines():
+        assert line not in redacted_repr
+
+    # Normal prose on the following line is never swallowed.
+    assert (
+        _redact_data_uris("data:image/png;base64,AAAA\nDescribe this")
+        == "[data:image/png]\nDescribe this"
+    )
+    assert _redact_data_uris("data:image/png;base64,AAAA\nDescribe") == "[data:image/png]\nDescribe"
+    assert (
+        _redact_data_uris("data:image/png;base64,AAAA==\nDescribe") == "[data:image/png]\nDescribe"
+    )
+    assert (
+        _redact_data_uris(
+            f"data:image/png;base64,{base64.encodebytes(b'A' * 57).decode()}Describe this"
+        )
+        == "[data:image/png]\nDescribe this"
+    )
+    assert (
+        _redact_data_uris(f"Use data:text/plain; it works with data:image/png;base64,{secret}")
+        == "Use data:text/plain; it works with [data:image/png]"
+    )
+
+    # Pathological inputs stay linear-time without catastrophic backtracking.
+    for pathological in (
+        "data:text/plain" + ";a=b" * 3000,
+        'data:text/plain;a="' + ";" * 3000,
+        "data:image/png;a=1;" * 1500,
+        "data:image/png;base64," + ("A" * 76 + "\n") * 1500 + "B" * 3000 + "!",
+        "data:image/png;base64,AAAA" + ("\n" + "B" * 20) * 1500 + "\nnot_padded",
+        "data:image/png;base64," + "A" * 76 + "\n" + "-" * 50_000,
+        "data:image/png;base64," + "A" * 76 + ("\n" + "-" * 76) * 1500,
+        "data:image/png;base64," + "A" * 50_000 + "\nSummary",
+        "data:image/png;base64," + "A" * 76 + "\n" + "B" * 50_000 + "!",
+        "data:image/png;base64," + ("A" * 76 + "\\n") * 1500 + "B" * 50_000 + "!",
+    ):
+        started = time.perf_counter()
+        _redact_data_uris(pathological)
+        assert (time.perf_counter() - started) < 0.1
+
+
+async def test_cancelled_abort_waits_for_pending_worker_start(settings, tmp_path, monkeypatch):
+    sandbox = LocalSandbox(tmp_path)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    start = sandbox.start
+
+    async def delayed_start(**kwargs):
+        entered.set()
+        await release.wait()
+        return await start(**kwargs)
+
+    monkeypatch.setattr(sandbox, "start", delayed_start)
+    worker = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
+    starting = asyncio.create_task(asyncio.to_thread(worker.start))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    aborting = asyncio.create_task(worker.abort())
+    try:
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        aborting.cancel()
+        await asyncio.sleep(0)
+        assert not aborting.done()
+    finally:
+        release.set()
+        await starting
+        with pytest.raises(asyncio.CancelledError):
+            await aborting
+    assert len(sandbox.contexts) == 1 and sandbox.contexts == sandbox.deleted
+    assert sandbox.contexts[0].process.returncode is not None
+
+
+async def test_should_publish_stdout_while_python_is_running(settings, tmp_path):
+    sandbox = LocalSandbox(tmp_path)
+    factory = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())
+    previews = {stdout: asyncio.Event() for stdout in ("working\n", "working\nstill working\n")}
+    observed = []
+    completed = []
+
+    async def checkpoint(stdout: str) -> None:
+        """Wait for a preview before allowing the Python cell to continue."""
+        await asyncio.wait_for(previews[stdout].wait(), timeout=2)
+
+    async def emit(run_id, event):
+        if run_id == "root" and isinstance(event, PythonExecProgressEvent):
+            observed.append(event.stdout)
+            previews[event.stdout].set()
+        if isinstance(event, PythonExecCompletedEvent) and not event.submission:
+            completed.append(event.output)
+
+    write_skill(tmp_path, "probe")
+    selection = select_skills(settings, SkillRegistry.load(tmp_path), "Print progress", ["probe"])
+    lm = DummyLM(
+        [
+            {
+                "plan": "Print both progress lines and wait for each preview",
+                "code": (
+                    "print('working')\ninspect_csv('working\\n')\n"
+                    "print('still working')\nprint('tail', end='')\n"
+                    "inspect_csv('working\\nstill working\\n')"
+                ),
+            },
+            {"plan": "Done", "code": "SUBMIT('done', [])"},
+        ]
+    )
+    result = await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Print progress", files_manifest=[], memories=[]),
+            interpreter_factory=factory,
+            emit=emit,
+            run_id="root",
+            selection=selection,
+            host_tools={"inspect_csv": checkpoint},
+            root_lm=lm,
+            sub_lm=DummyLM([]),
+        )
+    )
+    assert result.answer == "done"
+    assert observed == list(previews)
+    assert completed == ["working\nstill working\ntail"]
+    assert [reply["value"] for reply in sandbox.replies] == [None, None]
+
+
+async def test_host_errors_expose_only_approved_guidance(settings, tmp_path):
+    sandbox = LocalSandbox(tmp_path)
+    interpreter = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
+
+    def dispatch(*, tool, arguments):
+        if tool == "depth":
+            raise CodeExecutionError("Maximum nested RLM depth reached")
+        raise ValueError("secret_api_key=sk-live-99999")
+
+    interpreter.tools["__dspy_tool_call__"] = dispatch
+    try:
+        output = await asyncio.to_thread(
+            interpreter.execute,
+            """for name in ("lookup", "depth"):
+    try:
+        __dspy_tool_call__(tool=name, arguments={})
+    except RuntimeError as exc:
+        print(str(exc))""",
+        )
+        assert (
+            output == "Host tool 'lookup' failed (ValueError)\nMaximum nested RLM depth reached\n"
+        )
+    finally:
+        await asyncio.to_thread(interpreter.shutdown)
+
+
+@pytest.mark.parametrize("interruption", [DaytonaConnectionError, ClientTimeoutError])
+async def test_stream_resumes_at_cursor_without_repeating_host_calls(
+    settings, tmp_path, monkeypatch, interruption
+):
+    sandbox = LocalSandbox(tmp_path)
+    interpreter = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
+    interpreter.output_fields = [{"name": "answer"}]
+    tool = AsyncMock(return_value="resume-ok")
+    interpreter.tools["probe"] = tool
+    await asyncio.to_thread(interpreter.start)
+    handle = interpreter._handle
+    stream = handle.stream_logs(cursor=None, encoding="base64")
+    cursors = []
+
+    async def interrupted(*, cursor, encoding):
+        cursors.append(cursor)
+        assert encoding == "base64"
+        async for event in stream:
+            yield event
+            if len(cursors) == 1:
+                # Model the provider retaining unread frames after disconnect.
+                raise interruption("log stream interrupted")
+
+    # Retain a single generator behind the simulated reconnect, including the
+    # second half of a JSON frame that was split by the local provider.
+    monkeypatch.setattr(handle, "stream_logs", interrupted)
+    try:
+        result = await asyncio.to_thread(interpreter.execute, "SUBMIT(probe())")
+        assert result == FinalOutput({"answer": "resume-ok"})
+        assert cursors == [None, "1"]
+        tool.assert_awaited_once()
+    finally:
+        await stream.aclose()
+        await asyncio.to_thread(interpreter.shutdown)
+
+
+async def test_unknown_worker_cleanup_fails_closed(settings, tmp_path, monkeypatch):
+    sandbox = LocalSandbox(tmp_path)
+    interpreter = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
+    await asyncio.to_thread(interpreter.start)
+    failing_kill = AsyncMock(side_effect=DaytonaError("cleanup lost"))
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(sandbox, "kill_all", failing_kill)
+            with pytest.raises(SandboxCleanupError, match="cleanup could not be verified"):
+                await interpreter.abort()
+            failing_kill.assert_awaited_once()
+            assert interpreter._closed is True
+    finally:
+        await interpreter.abort()
+    assert sandbox.contexts == sandbox.deleted
+
+
+async def test_a_workspace_module_cannot_replace_fleets_own(tmp_path, monkeypatch, settings):
+    """A json.py beside the user's files used to break every script and cell in the sandbox."""
+    sandbox = LocalSandbox(tmp_path)
+    monkeypatch.setattr("fleet_rlm.interpreter.WORKSPACE", str(tmp_path))
+    monkeypatch.setattr("fleet_rlm.interpreter.ARTIFACTS", str(tmp_path / "artifacts"))
+    (tmp_path / "artifacts").mkdir()
+    report = tmp_path / "artifacts" / "report.txt"
+    report.write_bytes(b"done")
+    saved = (hashlib.sha256(b"done").hexdigest(), 4)
+    for module in ("json", "hashlib", "stat", "queue"):
+        (tmp_path / f"{module}.py").write_text("raise SystemExit('replaced')")
+    (tmp_path / "helper.py").write_text("VALUE = 7")
+
+    listed = await list_workspace_files(sandbox, timeout=10)
+    assert {"helper.py", "json.py"} <= {entry["path"] for entry in listed}
+    assert await read_browsable_workspace_file(sandbox, "helper.py", timeout=10) == b"VALUE = 7"
+    [found] = await list_new_artifacts(sandbox, {}, settings=settings)
+    assert (found["sha256"], found["size_bytes"]) == saved
+    await verify_staged_files(sandbox, {str(report): saved}, timeout=10)
+
+    interpreter = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
+    interpreter.output_fields = [{"name": "answer"}]
+    try:
+        code = "import json, helper; print(json.dumps([helper.VALUE]))"
+        assert await asyncio.to_thread(interpreter.execute, code) == "[7]\n"
+    finally:
+        await asyncio.to_thread(interpreter.shutdown)
+
+    known = {"artifacts/report.txt": saved}
+    assert await reconcile_managed_workspace(sandbox, known, timeout=10) == set(known)
+
+
+async def test_rpc_frame_limit_allows_multimegabyte_media_and_rejects_oversized(settings, tmp_path):
+    sandbox = LocalSandbox(tmp_path)
+    interpreter = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
+    received_lengths: list[int] = []
+    interpreter.tools["upload_blob"] = lambda payload: received_lengths.append(len(payload)) or "ok"
+
+    async def execute(code: str) -> str | FinalOutput:
+        return await asyncio.to_thread(interpreter.execute, code)
+
+    try:
+        # >1 MiB payload (would fail under the old 1 MiB ceiling) succeeds under 4 MiB.
+        assert await execute("print(upload_blob('x' * 1_600_000))") == "ok\n"
+        assert received_lengths == [1_600_000]
+
+        # >4 MiB payload still fails cleanly inside the guest.
+        with pytest.raises(CodeExecutionError, match="exceeds the size limit"):
+            await execute("upload_blob('x' * 4_500_000)")
+    finally:
+        await asyncio.to_thread(interpreter.shutdown)
+
+
+async def test_timeout_reset_replays_dspy_setup_and_active_skills_while_clearing_user_vars(
+    settings, tmp_path
+):
+    sandbox = LocalSandbox(tmp_path)
+    short_settings = settings.model_copy(update={"daytona_exec_timeout_seconds": 1})
+    factory = make_interpreter_factory(sandbox, short_settings, asyncio.get_running_loop())
+    write_skill(tmp_path, "audit-check")
+    selection = select_skills(
+        short_settings, SkillRegistry.load(tmp_path), "Check", ["audit-check"]
+    )
+
+    root_lm = DummyLM(
+        [
+            {
+                "plan": "Set a user variable, verify active_skills and dspy.Predict",
+                "code": (
+                    "ephemeral_var = 99\n"
+                    "assert 'audit-check' in active_skills\n"
+                    "print(dspy.Predict('question -> answer')(question='before').answer)"
+                ),
+            },
+            {"plan": "Trigger timeout reset", "code": "import time\ntime.sleep(3)"},
+            {
+                "plan": "Verify user var cleared while active_skills and dspy bridge survive",
+                "code": (
+                    "assert 'ephemeral_var' not in globals()\n"
+                    "assert 'audit-check' in active_skills\n"
+                    "reply = dspy.Predict('question -> answer')(question='after').answer\n"
+                    "SUBMIT(reply, [])"
+                ),
+            },
+        ]
+    )
+    sub_lm = DummyLM([{"answer": "before-ok"}, {"answer": "after-ok"}])
+
+    result = await run_workspace_task(
+        Workspace(
+            short_settings,
+            inputs=WorkspaceInputs(task="Recover from timeout", files_manifest=[], memories=[]),
+            interpreter_factory=factory,
+            run_id="timeout-replay",
+            emit=AsyncMock(),
+            selection=selection,
+            root_lm=root_lm,
+            sub_lm=sub_lm,
+        )
+    )
+    assert result.answer == "after-ok"
+    assert len(sandbox.contexts) == 2 and set(sandbox.contexts) == set(sandbox.deleted)
+
+
+@pytest.mark.skipif(
+    os.environ.get("FLEET_RUN_PHASE2_LIVE") != "1", reason="Requires authorized live services"
+)
+async def test_live_daytona_enforces_worker_deadline():
+    settings = Settings()
+    async with make_daytona_client(settings) as daytona, ephemeral_sandbox(daytona, settings) as vm:
+        loop = asyncio.get_running_loop()
+        interpreter = make_interpreter_factory(vm, settings, loop, turn_deadline=loop.time() + 8)()
+        try:
+            output = await asyncio.to_thread(
+                interpreter.execute,
+                "import subprocess, sys\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                "print(child.pid)",
+            )
+            assert isinstance(output, str)
+            pid = int(output.strip())
+            handle = interpreter._handle
+            assert handle is not None
+            await handle.wait(timeout=15)
+            info = await handle.get()
+            assert info.state == "terminal" and info.reason == "timed_out"
+            assert info.execution_timeout is not None and 0 < info.execution_timeout <= 8
+            check_code = (
+                "from pathlib import Path\n"
+                "import sys\n"
+                "p = Path('/proc') / sys.argv[1] / 'stat'\n"
+                "assert not p.exists() or p.read_text().rsplit(') ', 1)[1].startswith('Z ')"
+            )
+            check = await vm.process.run(
+                argv=["python", "-c", check_code, str(pid)],
+                timeout=5,
+                execution_timeout=5,
+            )
+            assert check.exit_code == 0, check.stderr
+        finally:
+            await interpreter.abort()
+
+
+@pytest.mark.skipif(
+    os.environ.get("FLEET_RUN_PHASE2_LIVE") != "1", reason="Requires authorized live services"
+)
+async def test_live_streamed_worker_failure_recovery(monkeypatch):
+    class LiveSettings(Settings):
+        database_url: str = "postgresql://localhost/unused"
+        database_direct_url: str = "postgresql://localhost/unused"
+
+    settings = LiveSettings().model_copy(update={"daytona_exec_timeout_seconds": 3})
+    if not settings.mlflow_tracking_uri:
+        pytest.skip("Configure the staging MLflow tracking URI")
+    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
+    mlflow.set_experiment(settings.mlflow_experiment)
+
+    async with make_daytona_client(settings) as daytona, ephemeral_sandbox(daytona, settings) as vm:
+        await vm.fs.write_bytes("/workspace/files/worker-canary.txt", b"fixture", atomic=True)
+        factory = make_interpreter_factory(vm, settings, asyncio.get_running_loop())
+        probe = factory()
+        probe.output_fields = [{"name": "answer"}]
+
+        async def slow_check():
+            await asyncio.sleep(3.4)
+            return "host-tool-ok"
+
+        probe.tools["slow_check"] = slow_check
+        execute = probe.execute
+        with mlflow.start_span("fleet.acceptance.worker_recovery") as span:
+            try:
+                await asyncio.to_thread(probe.start)
+                original_worker = probe._handle
+                assert original_worker is not None
+                open_logs = original_worker.stream_logs
+                cursors = []
+
+                async def drop_first_event(*, cursor, encoding):
+                    cursors.append(cursor)
+                    async with aclosing(open_logs(cursor=cursor, encoding=encoding)) as logs:
+                        async for event in logs:
+                            yield event
+                            if len(cursors) == 1:
+                                raise ClientTimeoutError("Simulated stream timeout")
+
+                called = AsyncMock(return_value="cursor resumed")
+                probe.tools["probe_resume"] = called
+                with monkeypatch.context() as patch:
+                    patch.setattr(original_worker, "stream_logs", drop_first_event)
+                    assert await asyncio.to_thread(execute, "print(probe_resume())") == (
+                        "cursor resumed\n"
+                    )
+                assert cursors[0] is None and len(cursors) == 2 and cursors[1]
+                called.assert_awaited_once()
+                assert await asyncio.to_thread(execute, "sentinel = 42; print(sentinel)") == "42\n"
+                with pytest.raises(CodeExecutionError, match="ordinary failure"):
+                    await asyncio.to_thread(execute, "raise ValueError('ordinary failure')")
+                assert await asyncio.to_thread(execute, "print(sentinel)") == "42\n"
+                assert await asyncio.to_thread(execute, "print(slow_check())") == "host-tool-ok\n"
+                with pytest.raises(CodeExecutionError, match="interpreter context was reset"):
+                    await asyncio.to_thread(execute, "import time; time.sleep(20)")
+                result = await asyncio.to_thread(
+                    execute,
+                    "assert 'sentinel' not in globals()\n"
+                    "SUBMIT(open('/workspace/files/worker-canary.txt').read())",
+                )
+                assert result == FinalOutput({"answer": "fixture"})
+            finally:
+                await probe.abort()
+        print(f"worker recovery MLflow trace {span.trace_id}, sandbox {vm.id}")
+
+        child_running = asyncio.Event()
+        events = []
+
+        async def emit(_run_id, event):
+            events.append(type(event))
+
+        async def wait_in_child():
+            child_running.set()
+            await asyncio.Future()
+
+        root_lm = DummyLM(
+            [
+                {
+                    "plan": "Run the child",
+                    "code": (
+                        "import dspy\n"
+                        "dspy.RLM('task -> answer', tools=[wait_in_child])("
+                        "task='Wait in the child')"
+                    ),
+                }
+            ]
+        )
+        sub_lm = DummyLM(
+            [
+                {
+                    "plan": "Stage an uncommitted file and wait",
+                    "code": "open('/workspace/artifacts/unpublished.txt','w').write('partial')\n"
+                    "wait_in_child()",
+                }
+            ]
+        )
+        with mlflow.start_span("fleet.acceptance.stop_recursive") as span:
+            executing = asyncio.create_task(
+                run_workspace_task(
+                    Workspace(
+                        settings,
+                        inputs=WorkspaceInputs(
+                            task="Stop while the child is active", files_manifest=[], memories=[]
+                        ),
+                        interpreter_factory=factory,
+                        run_id=str(uuid4()),
+                        emit=emit,
+                        root_lm=root_lm,
+                        sub_lm=sub_lm,
+                        selection=SimpleNamespace(
+                            active_skills=(), allowed_tools=("wait_in_child",)
+                        ),
+                        host_tools={"wait_in_child": wait_in_child},
+                    )
+                )
+            )
+            try:
+                await asyncio.wait_for(child_running.wait(), 20)
+            finally:
+                stopping = asyncio.get_running_loop().time()
+                executing.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await executing
+                elapsed = asyncio.get_running_loop().time() - stopping
+                span.set_attribute("fleet.acceptance.stop_seconds", elapsed)
+            assert not {SubagentCompletedEvent, SubagentFailedEvent} & set(events)
+        mlflow.flush_trace_async_logging()
+        trace = mlflow.get_trace(span.trace_id)
+        cancelled_cells = [
+            cell
+            for cell in trace.data.spans
+            if cell.attributes.get("daytona.execution.status") == "cancelled"
+        ]
+        assert len({cell.attributes["daytona.worker_id"] for cell in cancelled_cells}) == 2
+        print(f"recursive stop in {elapsed:.3f}s, MLflow trace {span.trace_id}, sandbox {vm.id}")
+
+
+async def test_payload_too_large_resets_worker_and_stream_events_report_reason(
+    settings, tmp_path, monkeypatch
+):
+    from daytona.v2 import (
+        PayloadTooLargeError,
+        StreamLogEofEvent,
+        StreamLogStateEvent,
+        StreamLogWarningEvent,
+        WaitResult,
+    )
+
+    sandbox = LocalSandbox(tmp_path)
+    factory = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())
+    worker = factory()
+    worker.output_fields = [{"name": "answer"}]
+    try:
+        assert await asyncio.to_thread(worker.execute, "x = 1\nprint(x)") == "1\n"
+        first_handle = worker._handle
+
+        async def oversized_stream(*, cursor, encoding):
+            raise PayloadTooLargeError("too large", status_code=413, code="PAYLOAD_TOO_LARGE")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(first_handle, "stream_logs", oversized_stream)
+        with pytest.raises(CodeExecutionError, match="transport limit.*reset"):
+            await asyncio.to_thread(worker.execute, "print('big')")
+        assert worker._closed is False
+        assert worker._handle is None
+        assert await asyncio.to_thread(
+            worker.execute, "assert 'x' not in globals()\nSUBMIT('ok')"
+        ) == FinalOutput({"answer": "ok"})
+    finally:
+        await asyncio.to_thread(worker.shutdown)
+
+    cases = [
+        (
+            StreamLogWarningEvent(message="truncated", cursor="1", first_available_cursor="2"),
+            "truncated before the cell completed",
+        ),
+        (
+            StreamLogStateEvent(result=WaitResult(reason="exited", exit_code=137), cursor="1"),
+            "exited, exit_code=137",
+        ),
+        (StreamLogEofEvent(cursor="1"), "exited before completing"),
+    ]
+    for event, expected in cases:
+        broken = factory()
+        try:
+            await asyncio.to_thread(broken.start)
+
+            async def single_event(*, cursor, encoding, item=event):
+                yield item
+
+            monkeypatch.setattr(broken._handle, "stream_logs", single_event)
+            with pytest.raises(CodeInterpreterError) as caught:
+                await asyncio.to_thread(broken.execute, "print(1)")
+            assert expected in str(caught.value.__cause__)
+            assert broken._closed is True
+        finally:
+            await asyncio.to_thread(broken.shutdown)
+
+
+async def test_retire_session_sandbox_skips_deleting_and_guards_live_failures(tmp_path):
+    sandbox = LocalSandbox(tmp_path)
+    sandbox.state = "destroying"
+    daytona = SimpleNamespace(
+        v2=SimpleNamespace(
+            get=AsyncMock(return_value=sandbox),
+            delete=AsyncMock(),
+        )
+    )
+    await retire_session_sandbox(daytona, sandbox.id)
+    daytona.v2.delete.assert_not_awaited()
+
+    # If delete times out waiting for destroyed, accept once Daytona confirms deleting.
+    started = LocalSandbox(tmp_path)
+    started.state = "started"
+    deleting = LocalSandbox(tmp_path)
+    deleting.state = "destroying"
+    daytona.v2.get = AsyncMock(side_effect=[started, deleting])
+    daytona.v2.delete = AsyncMock(side_effect=DaytonaError("wait timed out"))
+    await retire_session_sandbox(daytona, started.id)
+    daytona.v2.delete.assert_awaited_once_with(started.id, timeout=30)
+
+    # If delete failed and the VM is still running, propagate so callers refuse to leak it.
+    daytona.v2.get = AsyncMock(side_effect=[started, started])
+    with pytest.raises(DaytonaError, match="wait timed out"):
+        await retire_session_sandbox(daytona, started.id)
+
+
+async def test_prepare_sandbox_missing_dspy_raises_stale_and_provision_cleans_up(
+    settings, tmp_path
+):
+    sandbox = LocalSandbox(tmp_path)
+
+    async def run_missing_dspy(*, argv, timeout, execution_timeout):
+        assert argv[:3] == ["python", "-I", "-c"]
+        harness = (
+            "import importlib.metadata, sys\n"
+            "def _missing(pkg):\n"
+            "    raise importlib.metadata.PackageNotFoundError(pkg)\n"
+            "importlib.metadata.version = _missing\n"
+            f"sys.argv = ['probe', {argv[4]!r}, {str(tmp_path / 'files')!r}, "
+            f"{str(tmp_path / 'artifacts')!r}]\n"
+            f"exec(compile({argv[3]!r}, '<probe>', 'exec'))\n"
+        )
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", harness, stdout=asyncio.subprocess.PIPE
+        )
+        stdout, _ = await process.communicate()
+        return SimpleNamespace(exit_code=process.returncode, stdout=stdout.decode())
+
+    sandbox.process = SimpleNamespace(run=run_missing_dspy)
+    with pytest.raises(StaleImageError, match="host DSPy version"):
+        await prepare_sandbox(sandbox)
+
+    daytona = SimpleNamespace(
+        v2=SimpleNamespace(
+            create=AsyncMock(return_value=sandbox),
+            delete=AsyncMock(),
+            find_by_name=AsyncMock(return_value=[]),
+        )
+    )
+    with pytest.raises(StaleImageError, match="host DSPy version"):
+        async with ephemeral_sandbox(daytona, settings):
+            pytest.fail("a stale image must not yield")
+    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+
+
+@pytest.fixture
+def daytona_http_fallback(monkeypatch):
+    monkeypatch.delenv("DAYTONA_V2_API_URL", raising=False)
+    monkeypatch.setenv("DAYTONA_SANDBOX_EVENTS", "0")
+    for proxy in ("ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(proxy, raising=False)
+        monkeypatch.delenv(proxy.lower(), raising=False)
+
+
+@pytest.mark.parametrize("cleanup_error", [None, DaytonaError("delete failed")])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        SandboxTerminalStateError("failed-vm", "error", operation="create"),
+        QueueTimeoutError("failed-vm", "queued", operation="create"),
+    ],
+)
+async def test_sandbox_that_fails_during_create_is_deleted(settings, failure, cleanup_error):
+    daytona = SimpleNamespace(
+        v2=SimpleNamespace(
+            create=AsyncMock(side_effect=failure), delete=AsyncMock(side_effect=cleanup_error)
+        )
+    )
+    with pytest.raises(SandboxStartupError) as caught:
+        await allocate_session_sandbox(daytona, settings, "fleet-pending")
+    assert caught.value.__cause__ is failure
+    daytona.v2.delete.assert_awaited_once_with("failed-vm", timeout=30)
+
+
+@pytest.mark.parametrize("batch_outcome", ["complete", "partial", "missing_route"])
+async def test_pending_daytona_cleanup_retries_regional_search_page(
+    settings, monkeypatch, daytona_http_fallback, batch_outcome
+):
+    # Exercise SDK retry decisions without waiting for network backoff.
+    monkeypatch.setattr("daytona.v2._pages._sleep", AsyncMock())
+    monkeypatch.setattr("daytona.v2._events._BATCH_MIN_INTERVAL_S", 0.01)
+    monkeypatch.setattr("daytona.v2._events._BATCH_MAX_INTERVAL_S", 0.02)
+    sandbox_name = "fleet-pending"
+    settings = settings.model_copy(update={"daytona_region": "eu"})
+    cursors = []
+    deleted = []
+    confirmed = []
+
+    async def send(_client, request, **_kwargs):
+        path = request.url.path
+        if request.method == "DELETE":
+            deleted.append(path.rsplit("/", 1)[-1])
+            return httpx.Response(204, request=request)
+        assert request.method == "GET"
+        if path.endswith("/sandboxes/batch-wait"):
+            sandbox_id = request.url.params["ids"]
+            assert sandbox_id in deleted
+            assert request.url.params["wait_exact"] == "deleted"
+            confirmed.append(sandbox_id)
+            if batch_outcome == "missing_route" or (
+                batch_outcome == "partial" and len(confirmed) == 2
+            ):
+                return httpx.Response(404, request=request)
+            if batch_outcome == "partial":
+                return httpx.Response(
+                    200,
+                    request=request,
+                    headers={"x-daytona-cells-failed": "fixture"},
+                    json={"sandboxes": []},
+                )
+            return httpx.Response(200, request=request, json={"sandboxes": []})
+        assert path.endswith("/sandboxes/search")
+        assert request.headers["x-daytona-region"] == "eu"
+        assert request.url.params["region_ids"] == "eu"
+        assert json.loads(request.url.params["labels"]) == {"name": sandbox_name}
+        cursor = request.url.params.get("cursor")
+        cursors.append(cursor)
+        if cursors == [None, "next"]:
+            return httpx.Response(503, request=request)
+        sandbox_id = "older" if cursor else "newer"
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "sandboxes": [
+                    {
+                        "id": sandbox_id,
+                        "class": "linux",
+                        "cpu": 1,
+                        "memory_mib": 1024,
+                        "disk_mib": 2048,
+                        "name": sandbox_name,
+                        "port_map": [],
+                        "region_id": "eu",
+                        "status": "running",
+                        "cores_max": 1,
+                        "toolbox_proxy_url": "https://toolbox.invalid",
+                        "cursor": sandbox_id,
+                    }
+                ],
+                "next_cursor": None if cursor else "next",
+                "total": 2,
+                "total_relation": "eq",
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    async with make_daytona_client(settings) as daytona:
+        if batch_outcome == "complete":
+            await delete_pending_sandbox(daytona, settings, sandbox_name)
+        else:
+            with pytest.raises(NotSupportedError):
+                await delete_pending_sandbox(daytona, settings, sandbox_name)
+    assert cursors == [None, "next", "next"]
+    assert deleted == (["newer", "older"] if batch_outcome == "complete" else ["newer"])
+    assert confirmed == (["newer", "newer"] if batch_outcome == "partial" else deleted)
+
+
+async def test_ephemeral_sandbox_creates_without_volumes_and_always_deletes(settings, tmp_path):
+    sandbox = LocalSandbox(tmp_path)
+    sandbox.process = SimpleNamespace(run=AsyncMock(return_value=SimpleNamespace(exit_code=0)))
+    daytona = SimpleNamespace(
+        v2=SimpleNamespace(create=AsyncMock(return_value=sandbox), delete=AsyncMock())
+    )
+    configured = settings.model_copy(
+        update={
+            "daytona_image": "custom-image",
+            "daytona_region": "us-east-ash-1",
+            "daytona_idle_timeout_minutes": 7,
+            "daytona_optimize_spot": True,
+        }
+    )
+    async with ephemeral_sandbox(daytona, configured) as yielded:
+        assert yielded is sandbox
+        assert daytona.v2.create.call_args.args == ("custom-image",)
+        args = daytona.v2.create.call_args.kwargs
+        assert args["region"] == "us-east-ash-1" and args["spot"] is True
+        assert args["lifecycle_policy"]["idle_expiry_seconds"] == 420
+        assert "volumes" not in args and "env" not in args
+        daytona.v2.delete.assert_not_awaited()
+    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+
+    daytona.v2.delete.reset_mock()
+    sandbox.process.run.return_value = SimpleNamespace(exit_code=1)
+    with pytest.raises(SandboxStartupError, match="initialize the Daytona workspace"):
+        async with ephemeral_sandbox(daytona, configured):
+            pytest.fail("must not yield when init fails")
+    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+
+    daytona.v2.delete.reset_mock()
+    sandbox.process.run.return_value = SimpleNamespace(exit_code=0)
+    try:
+        with pytest.raises(RuntimeError, match="eval crashed"):
+            async with ephemeral_sandbox(daytona, configured):
+                raise RuntimeError("eval crashed")
+    finally:
+        daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+
+
+async def test_artifact_scan_budgets_include_unchanged_files_and_skipped_entries(
+    tmp_path, monkeypatch, settings
+):
+    sandbox = LocalSandbox(tmp_path)
+    root = tmp_path / "artifacts"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    (nested / "unchanged.txt").write_bytes(b"old")
+    (nested / "changed.txt").write_bytes(b"new")
+    (root / "link").symlink_to(nested, target_is_directory=True)
+    monkeypatch.setattr("fleet_rlm.interpreter.WORKSPACE", str(tmp_path))
+    monkeypatch.setattr("fleet_rlm.interpreter.ARTIFACTS", str(root))
+    known = {"artifacts/nested/unchanged.txt": (hashlib.sha256(b"old").hexdigest(), 3)}
+
+    settings = settings.model_copy(
+        update={"artifact_scan_max_entries": 4, "artifact_scan_max_bytes": 6}
+    )
+    assert await list_new_artifacts(sandbox, known, settings=settings) == [
+        {
+            "path": str(nested / "changed.txt"),
+            "sha256": hashlib.sha256(b"new").hexdigest(),
+            "size_bytes": 3,
+        }
+    ]
+    with pytest.raises(ArtifactScanLimit, match="3 entries"):
+        await list_new_artifacts(
+            sandbox, known, settings=settings.model_copy(update={"artifact_scan_max_entries": 3})
+        )
+    with pytest.raises(ArtifactScanLimit, match="5 bytes hashed"):
+        await list_new_artifacts(
+            sandbox, known, settings=settings.model_copy(update={"artifact_scan_max_bytes": 5})
+        )
+
+
+@pytest.mark.parametrize("expected_size", [0, 2, 8])
+async def test_artifact_download_cancels_growth_using_pinned_sdk(tmp_path, expected_size):
+    seen = []
+
+    async def chunks():
+        for chunk in (b"ab", b"cd", b"ef", b"gh"):
+            seen.append(chunk)
+            yield chunk
+
+    stream = SimpleNamespace(headers={}, iter_bytes=chunks, close=AsyncMock())
+    transport = SimpleNamespace(open_stream=AsyncMock(return_value=stream))
+    sandbox = SimpleNamespace(fs=AsyncFileSystemService(transport))
+    destination = tmp_path / "artifact"
+    destination.write_bytes(b"prior file")
+    if expected_size < 8:
+        with pytest.raises(ArtifactSizeMismatch):
+            await download_workspace_file(
+                sandbox, "artifacts/out.txt", destination, timeout=10, expected_size=expected_size
+            )
+        assert destination.read_bytes() == b"prior file"
+        # The SDK may read ahead one chunk before observing cancellation.
+        assert len(seen) <= expected_size // 2 + 2
+    else:
+        await download_workspace_file(
+            sandbox, "artifacts/out.txt", destination, timeout=10, expected_size=expected_size
+        )
+        assert destination.read_bytes() == b"abcdefgh"
+    assert list(tmp_path.iterdir()) == [destination]
+    assert stream.close.await_count >= 1
+
+
+async def test_verify_staged_files_rejects_tampered_symlink_fifo_and_size_mismatch(tmp_path):
+    sandbox = LocalSandbox(tmp_path)
+    content = b"col\n42\n"
+    good = (hashlib.sha256(content).hexdigest(), len(content))
+    # More than one batch, so a bad file must be found wherever it is.
+    files = {str(tmp_path / f"{index}.csv"): good for index in range(201)}
+    for path in files:
+        Path(path).write_bytes(content)
+    await verify_staged_files(sandbox, files, timeout=10)
+
+    first, last = Path(next(iter(files))), Path(list(files)[-1])
+
+    async def rejected(expected=files):
+        with pytest.raises(SandboxStartupError, match="integrity"):
+            await verify_staged_files(sandbox, expected, timeout=10)
+
+    for regular in (first, last):
+        # Modified bytes with identical length fail SHA-256 verification.
+        regular.write_bytes(b"col\n99\n")
+        await rejected()
+
+        # Size mismatch fails before hashing.
+        regular.write_bytes(content + b"extra")
+        await rejected()
+
+        # Symlink to a valid regular file is refused by O_NOFOLLOW.
+        regular.unlink()
+        regular.symlink_to(tmp_path / "1.csv")
+        await rejected()
+
+        regular.unlink()
+        await rejected()
+        regular.write_bytes(content)
+
+    # FIFO is refused immediately by O_NONBLOCK + S_ISREG without blocking.
+    fifo = tmp_path / "pipe.csv"
+    os.mkfifo(fifo)
+    await rejected({str(fifo): (good[0], 0)})
+    await verify_staged_files(sandbox, files, timeout=10)

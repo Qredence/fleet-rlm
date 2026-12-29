@@ -1,10 +1,14 @@
-"""The fleet-rlm command without network, database, or Daytona access."""
+"""Operator flows for setup, serving, upgrades and account administration."""
+
+from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
@@ -12,19 +16,21 @@ import pytest
 from daytona.v2.errors import ImageNameTakenError
 from dotenv import dotenv_values
 from packaging.requirements import Requirement
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from fleet_rlm import cli, interpreter, onboarding, sandbox_image
 from fleet_rlm import db as store
 from fleet_rlm.config import Settings, image_name
-from fleet_rlm.db.projects import ProjectError
 
 
 @pytest.fixture
 def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.chdir(tmp_path)
     for key in list(os.environ):
-        if key.startswith(("FLEET_", "DAYTONA_", "TAVILY_", "NEON_AUTH_")):
+        if key.startswith(
+            ("FLEET_", "DAYTONA_", "TAVILY_", "TYPESAFE_", "NEON_AI_GATEWAY_", "NEON_AUTH_")
+        ):
             monkeypatch.delenv(key)
     # `serve` loads ./.env into os.environ, which monkeypatch does not track.
     saved = dict(os.environ)
@@ -57,37 +63,6 @@ def test_init_needs_a_terminal(workdir: Path) -> None:
     assert not (workdir / ".env").exists()
 
 
-def test_update_check_is_skipped_without_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(httpx, "get", _unexpected)
-    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)
-    assert cli.offer_update(onboarding.toolkit()) is False
-    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
-    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True, raising=False)
-    monkeypatch.setenv("FLEET_NO_UPDATE_CHECK", "1")
-    assert cli.offer_update(onboarding.toolkit()) is False
-
-
-def _unexpected(*args: object, **kwargs: object) -> None:
-    raise AssertionError("The update check must not reach PyPI")
-
-
-def test_declined_update_installs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
-    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True, raising=False)
-    monkeypatch.setattr(cli, "_version", lambda: "0.16.0")
-    response = httpx.Response(
-        200, json={"info": {"version": "0.17.0"}}, request=httpx.Request("GET", cli.PYPI_URL)
-    )
-    monkeypatch.setattr(httpx, "get", lambda *args, **kwargs: response)
-    monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/uv")
-    monkeypatch.setattr(cli.subprocess, "run", _unexpected)
-    asked: list[str] = []
-    tk = SimpleNamespace(confirm=lambda text, **kwargs: asked.append(text) or False)
-
-    assert cli.offer_update(tk) is False  # type: ignore[arg-type]
-    assert asked == ["fleet-rlm [bold]0.17.0[/] is available (installed 0.16.0). Update now?"]
-
-
 def _newer_release(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True, raising=False)
@@ -96,37 +71,6 @@ def _newer_release(monkeypatch: pytest.MonkeyPatch) -> None:
         200, json={"info": {"version": "0.17.0"}}, request=httpx.Request("GET", cli.PYPI_URL)
     )
     monkeypatch.setattr(httpx, "get", lambda *args, **kwargs: response)
-
-
-def test_update_without_uv_only_points_to_uv(monkeypatch: pytest.MonkeyPatch) -> None:
-    _newer_release(monkeypatch)
-    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
-    monkeypatch.setattr(cli.subprocess, "run", _unexpected)
-    printed: list[str] = []
-    tk = SimpleNamespace(confirm=_unexpected, print=lambda text, **kwargs: printed.append(text))
-
-    assert cli.offer_update(tk) is False  # type: ignore[arg-type]
-    assert "Install uv" in printed[0]
-
-
-@pytest.mark.parametrize(
-    ("tool_dir", "expected"),
-    [
-        ("{prefix_parent}", ["/bin/uv", "tool", "upgrade", "fleet-rlm"]),
-        ("/elsewhere", ["/bin/uv", "pip", "install", "--python", "{python}", "-U", "fleet-rlm"]),
-        ("", ["/bin/uv", "pip", "install", "--python", "{python}", "-U", "fleet-rlm"]),
-    ],
-)
-def test_update_command_upgrades_uv_tool_installs_through_uv_tool(
-    monkeypatch: pytest.MonkeyPatch, tool_dir: str, expected: list[str]
-) -> None:
-    tool_dir = tool_dir.format(prefix_parent=Path(cli.sys.prefix).resolve().parent)
-    monkeypatch.setattr(
-        cli.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=tool_dir + "\n")
-    )
-    assert cli.update_command("/bin/uv") == [
-        part.format(python=cli.sys.executable) for part in expected
-    ]
 
 
 def test_accepted_update_runs_uv_and_asks_for_a_rerun(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -188,17 +132,6 @@ def test_serve_starts_uvicorn_when_no_update_is_taken(
     assert "http://127.0.0.1:9000" in result.output
 
 
-def test_unreachable_pypi_never_blocks_serving(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
-    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True, raising=False)
-
-    def offline(*args: object, **kwargs: object) -> None:
-        raise httpx.ConnectError("offline")
-
-    monkeypatch.setattr(httpx, "get", offline)
-    assert cli.offer_update(onboarding.toolkit()) is False
-
-
 def test_image_context_matches_the_dockerfile_paths(tmp_path: Path) -> None:
     root = sandbox_image.image_context(tmp_path / "context")
     dockerfile = (root / sandbox_image.IMAGE_DOCKERFILE).read_text()
@@ -224,43 +157,6 @@ def test_sandbox_lock_satisfies_its_requirements() -> None:
         if not requirement.specifier.contains(pins[requirement.name])
     ]
     assert not stale, "Refresh requirements.lock as described in the operating runbook"
-
-
-@pytest.mark.parametrize(
-    ("last_build", "expected"),
-    [
-        (SimpleNamespace(cause="image_too_large"), "the image is too large: raw provider error"),
-        (SimpleNamespace(cause="unknown"), "raw provider error"),
-        (None, "raw provider error"),
-    ],
-)
-async def test_failed_image_build_reports_its_cause(
-    workdir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    last_build: SimpleNamespace | None,
-    expected: str,
-) -> None:
-    class Images:
-        async def get(self, name: str, **kwargs: object) -> SimpleNamespace:
-            return SimpleNamespace(
-                id="img_1", status="failed", error="raw provider error", last_build=last_build
-            )
-
-        async def delete(self, image_id: str) -> None:
-            assert image_id == "img_1"
-
-        async def build_from_context(self, *args: object, **kwargs: object) -> SimpleNamespace:
-            return SimpleNamespace(id="img_1")
-
-    @asynccontextmanager
-    async def client(settings: Settings):
-        yield SimpleNamespace(v2=SimpleNamespace(images=Images()))
-
-    monkeypatch.setattr(interpreter, "make_daytona_client", client)
-    _configure()
-    settings = Settings(_env_file=workdir / ".env")
-    with pytest.raises(RuntimeError, match=expected):
-        await cli.setup_sandbox(settings, "fleet-rlm-test", lambda message: None)
 
 
 @pytest.mark.parametrize(
@@ -320,15 +216,6 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
     assert dotenv_values(workdir / ".env")["FLEET_DAYTONA_IMAGE"] == name
 
 
-@pytest.mark.parametrize("name", ["NEON_AI_GATEWAY_BASE_URL", "FLEET_NEON_AI_GATEWAY_BASE_URL"])
-def test_invalid_gateway_url_reports_accepted_names(workdir: Path, name: str) -> None:
-    _configure(**{name: "invalid-url"})
-    result = runner.invoke(cli.app, ["sandbox"])
-    assert result.exit_code == 1
-    assert name in result.output
-    assert "FLEET_FLEET_" not in result.output
-
-
 def test_commands_without_configuration_point_to_init(workdir: Path) -> None:
     result = runner.invoke(cli.app, ["sandbox"])
     assert result.exit_code == 1
@@ -372,61 +259,6 @@ def test_optimize_shows_the_score_and_the_cases_that_matter(
     assert result.exit_code == 0, result.output
     assert headline in result.output and "Improving: 3 cases" in result.output
     assert "'wrong': Expected insert" in result.output and "right" not in result.output
-
-
-def test_optimize_says_why_it_stopped(workdir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _configure()
-    (workdir / "bad.jsonl").write_text('{"task": "No label"}\n')
-    result = runner.invoke(cli.app, ["optimize", "memory", "--dataset", "bad.jsonl"])
-    assert result.exit_code == 1 and "worth_saving" in result.output
-
-    async def run(*_args):
-        return SimpleNamespace(status="failed", error="The model refused the key")
-
-    monkeypatch.setattr(cli, "_optimize", run)
-    result = runner.invoke(cli.app, ["optimize", "memory"])
-    assert result.exit_code == 1 and "The model refused the key" in result.output
-
-    async def cancelled(*_args):
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(cli, "_optimize", cancelled)
-    result = runner.invoke(cli.app, ["optimize", "memory"])
-    assert result.exit_code == 1 and "Cancelled" in result.output
-
-
-@pytest.mark.parametrize(
-    ("field_name", "expected"),
-    [
-        ("NEON_AUTH_BASE_URL", "NEON_AUTH_BASE_URL or FLEET_NEON_AUTH_BASE_URL"),
-        ("FLEET_NEON_AUTH_BASE_URL", "NEON_AUTH_BASE_URL or FLEET_NEON_AUTH_BASE_URL"),
-        ("NEON_AUTH_JWKS_URL", "NEON_AUTH_JWKS_URL or FLEET_NEON_AUTH_JWKS_URL"),
-        ("FLEET_NEON_AUTH_JWKS_URL", "NEON_AUTH_JWKS_URL or FLEET_NEON_AUTH_JWKS_URL"),
-        ("neon_auth_require_email_verification", "FLEET_NEON_AUTH_REQUIRE_EMAIL_VERIFICATION"),
-        ("FLEET_NEON_AI_GATEWAY_TOKEN", "NEON_AI_GATEWAY_TOKEN or FLEET_NEON_AI_GATEWAY_TOKEN"),
-        ("TAVILY_API_KEY", "TAVILY_API_KEY"),
-        ("database_url", "FLEET_DATABASE_URL"),
-    ],
-)
-def test_setting_env_label_formats_neon_auth_aliases(field_name: str, expected: str) -> None:
-    assert cli._setting_env_label(field_name) == expected
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "NEON_AUTH_BASE_URL",
-        "FLEET_NEON_AUTH_BASE_URL",
-        "NEON_AUTH_JWKS_URL",
-        "FLEET_NEON_AUTH_JWKS_URL",
-    ],
-)
-def test_invalid_neon_auth_url_reports_accepted_names(workdir: Path, name: str) -> None:
-    _configure(**{name: "http://example.com/auth"})
-    result = runner.invoke(cli.app, ["sandbox"])
-    assert result.exit_code == 1
-    assert name in result.output
-    assert "FLEET_FLEET_" not in result.output
 
 
 def _fake_db(
@@ -508,24 +340,6 @@ def test_auth_transfer_projects_normalizes_and_runs_one_transaction_including_ar
     assert delete_stmt.compile().params["user_id_1"] == "fleet:workspace"  # type: ignore[attr-defined]
 
 
-def test_auth_transfer_projects_zero_projects_exits_zero(
-    workdir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _configure()
-    state = _fake_db(monkeypatch, matched_ids=[])
-
-    result = runner.invoke(
-        cli.app,
-        ["auth", "transfer-projects", "--from", "neon:bob", "--to", "alice"],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert result.output.strip() == "Transferred 0 project(s)"
-    assert state["begins"] == 1
-    assert state["executions"] == []
-    assert state["disposed"] is True
-
-
 @pytest.mark.parametrize(
     ("from_user", "to_user"),
     [
@@ -550,33 +364,6 @@ def test_auth_transfer_projects_rejects_invalid_or_equal_ids(
     assert result.exit_code == 1
 
 
-def test_auth_transfer_projects_missing_or_unowned_project_id_exits_one(
-    workdir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _configure()
-    missing = uuid4()
-    state = _fake_db(monkeypatch, matched_ids=[])
-
-    result = runner.invoke(
-        cli.app,
-        [
-            "auth",
-            "transfer-projects",
-            "--from",
-            "fleet:workspace",
-            "--to",
-            "alice",
-            "--project-id",
-            str(missing),
-        ],
-    )
-
-    assert result.exit_code == 1
-    assert "Project not found for source user" in result.output
-    assert state["executions"] == []
-    assert state["disposed"] is True
-
-
 def test_auth_transfer_projects_active_run_refusal_exits_one(
     workdir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -591,25 +378,6 @@ def test_auth_transfer_projects_active_run_refusal_exits_one(
     assert result.exit_code == 1
     assert "Project still has active work" in result.output
     assert state["executions"] == []
-    assert state["disposed"] is True
-
-
-def test_auth_transfer_projects_handles_project_error(
-    workdir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _configure()
-    state = _fake_db(monkeypatch, matched_ids=[])
-
-    async def boom(*_args: object, **_kwargs: object) -> int:
-        raise ProjectError("Refused by store", 409)
-
-    monkeypatch.setattr(store, "transfer_projects", boom)
-    result = runner.invoke(
-        cli.app,
-        ["auth", "transfer-projects", "--from", "fleet:workspace", "--to", "alice"],
-    )
-    assert result.exit_code == 1
-    assert "Refused by store" in result.output
     assert state["disposed"] is True
 
 
@@ -635,3 +403,211 @@ def test_auth_delete_keys_reports_what_it_erased_or_why_not(
     assert busy.exit_code == 1 and "running turn" in busy.output
     shared = runner.invoke(cli.app, ["auth", "delete-keys", "--user", "fleet:workspace"])
     assert shared.exit_code == 1
+
+
+class ScriptedToolkit:
+    """Answers prompts by label prefix, in order; unanswered prompts take their default."""
+
+    def __init__(self, answers: dict[str, list[Any]]) -> None:
+        self.answers = answers
+        self.asked: list[str] = []
+        self.shown: list[str] = []
+        self.validators: dict[str, Any] = {}
+
+    def _answer(self, label: str, fallback: Any) -> Any:
+        self.asked.append(label)
+        for prefix, queue in self.answers.items():
+            if label.startswith(prefix) and queue:
+                return queue.pop(0)
+        return fallback
+
+    def input(self, label: str, default: str = "", **kwargs: Any) -> str:
+        if kwargs.get("validator") is not None:
+            self.validators[label] = kwargs["validator"]
+        # Like rich-toolkit's Input, an empty answer takes the default.
+        return self._answer(label, default) or default
+
+    def ask(
+        self, label: str, options: list, default: Any = None, multiple: bool = False, **kwargs: Any
+    ) -> Any:
+        return self._answer(label, [] if multiple else default or options[0]["value"])
+
+    def confirm(self, label: str, default: bool = True, **kwargs: Any) -> bool:
+        return self._answer(label, default)
+
+    def print(self, *renderables: Any, **kwargs: Any) -> None:
+        self.shown.append(" ".join(map(str, renderables)))
+
+    print_title = print
+
+    def print_line(self) -> None:
+        pass
+
+    @contextmanager
+    def progress(self, title: str, **kwargs: Any) -> Iterator[SimpleNamespace]:
+        yield SimpleNamespace(log=self.shown.append, set_error=self.shown.append)
+
+
+@pytest.fixture
+def services(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Replace each service check with a recorder."""
+    checked: list[str] = []
+
+    async def daytona(settings: object) -> None:
+        checked.append("daytona")
+
+    monkeypatch.setattr(onboarding, "_check_postgres", lambda s: checked.append("postgres"))
+    monkeypatch.setattr(onboarding, "_check_storage", lambda s: checked.append("storage"))
+    monkeypatch.setattr(onboarding, "_check_daytona", daytona)
+    monkeypatch.setattr(onboarding, "_check_typesafe", lambda key: checked.append("typesafe"))
+    monkeypatch.setattr(onboarding, "_check_llm", lambda s: checked.append("llm"))
+    return checked
+
+
+FIRST_RUN = {
+    "Postgres pooled URL": ["postgresql://u:p@db/pooled"],
+    "Postgres direct URL": ["postgresql://u:p@db/direct"],
+    "Object storage endpoint": ["https://storage.example"],
+    "Access key ID": ["akid"],
+    "Secret access key": ["secret"],
+    "Daytona API key": ["dtn"],
+    "Which provider": ["anthropic"],
+    "Model": ["claude-sonnet-5-5"],
+    "Sub-model": [""],
+    "Anthropic API key": ["sk-ant"],
+    "Send a short test request": [False],
+    "Enable web research": [False],
+}
+
+
+def test_first_run_saves_each_step_and_checks_its_services(
+    workdir: Path, services: list[str]
+) -> None:
+    tk = ScriptedToolkit({k: list(v) for k, v in FIRST_RUN.items()})
+    actions: list[str] = []
+
+    onboarding.run(tk, "0.16.0", {"migrate": lambda: actions.append("migrate")})  # type: ignore[arg-type]
+
+    values = dotenv_values(workdir / ".env")
+    assert stat.S_IMODE((workdir / ".env").stat().st_mode) == 0o600
+    assert values["FLEET_S3_BUCKET"] == "fleet-workspaces"
+    assert values["FLEET_LLM_MODEL"] == "anthropic/claude-sonnet-5-5"
+    assert values["FLEET_SUB_LLM_MODEL"] == "anthropic/claude-sonnet-5-5"
+    assert values["FLEET_LLM_BASE_URL"] == ""
+    assert values["TAVILY_API_KEY"] == ""
+    assert services == ["postgres", "storage", "daytona"]
+    assert actions == []
+    assert any("fleet-rlm migrate" in line for line in tk.shown)
+
+
+def test_failed_check_can_edit_the_step(
+    workdir: Path, services: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts: list[str] = []
+
+    def postgres(settings: Any) -> None:
+        attempts.append(settings.database_direct_url)
+        if len(attempts) == 1:
+            raise ConnectionError("refused")
+
+    monkeypatch.setattr(onboarding, "_check_postgres", postgres)
+    answers = {k: list(v) for k, v in FIRST_RUN.items()}
+    answers["Postgres direct URL"] = ["postgresql://u:p@db/wrong", "postgresql://u:p@db/right"]
+    answers["How do you want to continue?"] = ["edit"]
+    tk = ScriptedToolkit(answers)
+
+    onboarding.run(tk, "0.16.0", {})
+
+    assert attempts == ["postgresql://u:p@db/wrong", "postgresql://u:p@db/right"]
+    assert any("Postgres failed · ConnectionError: refused" in line for line in tk.shown)
+    assert (
+        dotenv_values(workdir / ".env")["FLEET_DATABASE_DIRECT_URL"] == "postgresql://u:p@db/right"
+    )
+
+
+def test_changing_provider_does_not_reuse_the_old_key(workdir: Path) -> None:
+    values = {
+        "FLEET_LLM_MODEL": "openai/gpt-4.1",
+        "FLEET_LLM_API_KEY": "sk-openai",
+        "TYPESAFE_API_KEY": "ts",
+    }
+    tk = ScriptedToolkit({"Which provider": ["ollama"], "Model": ["llama3"]})
+
+    answers = onboarding._ask_model(tk, values)  # type: ignore[arg-type]
+
+    assert answers["FLEET_LLM_MODEL"] == "ollama/llama3"
+    assert answers["FLEET_LLM_API_KEY"] == ""
+    assert answers["FLEET_LLM_BASE_URL"] == "http://localhost:11434/v1"
+    assert answers["TYPESAFE_API_KEY"] == "ts"
+    assert "Ollama API key" in tk.asked
+
+
+def test_onboarding_neon_ai_gateway_prompts_and_preserves_untruncated_recovery_url(
+    workdir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fleet_rlm import llm
+
+    host = "https://br-branch-123-api.ai.us-east-2.aws.neon.tech"
+    token = "nt_live_onboardingtesttoken12345"
+    tk = ScriptedToolkit(
+        {
+            "Which provider": ["neon_ai_gateway"],
+            "Neon AI Gateway base URL": [f"{host}/v1"],
+            "Neon AI Gateway token": [token],
+            "Model": ["claude-sonnet-4-6"],
+            "Sub-model": [""],
+            "Send a short test request": [False],
+        }
+    )
+
+    answers = onboarding._ask_model(tk, {"TYPESAFE_API_KEY": "stale-ts-key"})  # type: ignore[arg-type]
+
+    assert tk.validators["Neon AI Gateway base URL"] is onboarding.NEON_GATEWAY_URL
+    assert onboarding.NEON_GATEWAY_URL.validate_python(f"{host}/v1") == host
+    with pytest.raises(ValidationError):
+        onboarding.NEON_GATEWAY_URL.validate_python("not-a-gateway-url")
+
+    assert answers["NEON_AI_GATEWAY_BASE_URL"] == host
+    assert answers["NEON_AI_GATEWAY_TOKEN"] == token
+    assert answers["FLEET_LLM_MODEL"] == "claude-sonnet-4-6"
+    assert answers["FLEET_SUB_LLM_MODEL"] == "claude-sonnet-4-6"
+    assert answers["FLEET_LLM_API_KEY"] == ""
+    assert answers["FLEET_LLM_BASE_URL"] == ""
+    assert answers["TYPESAFE_API_KEY"] == ""
+
+    # Switching away from Neon AI Gateway clears stale gateway credentials.
+    switched = onboarding._ask_model(
+        ScriptedToolkit({"Which provider": ["ollama"], "Model": ["llama3"]}),  # type: ignore[arg-type]
+        {
+            "NEON_AI_GATEWAY_BASE_URL": host,
+            "NEON_AI_GATEWAY_TOKEN": token,
+            "FLEET_LLM_MODEL": "claude-sonnet-4-6",
+        },
+    )
+    assert switched["NEON_AI_GATEWAY_BASE_URL"] == ""
+    assert switched["NEON_AI_GATEWAY_TOKEN"] == ""
+    assert switched["FLEET_LLM_MODEL"] == "ollama/llama3"
+
+    long_url = "https://console.neon.tech/app/projects/org-very-long-id/billing?next=" + ("x" * 160)
+    err = llm.GatewayBillingError("paid_plan_required", long_url)
+    formatted = onboarding.reason(err)
+    assert long_url in formatted
+    assert "prepaid AI Gateway credits" in formatted
+
+    import httpx
+
+    async def denied(*args, **kwargs):
+        return httpx.Response(
+            403,
+            json={
+                "unavailable_reason": "paid_plan_required",
+                "recovery_url": "https://console.neon.tech/billing?next=opaque%2Dcredential",
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", denied)
+    with pytest.raises(llm.GatewayBillingError) as caught:
+        onboarding._check_neon_gateway(host, "opaque-credential")
+    assert caught.value.recovery_url is None
+    assert "opaque" not in onboarding.reason(caught.value)

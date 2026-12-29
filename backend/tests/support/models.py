@@ -1,13 +1,19 @@
-"""Local stand-ins and callbacks for model requests in tests."""
+"""Local provider responses, model request capture and scripted DSPy decisions."""
+
+from __future__ import annotations
 
 import json
 import threading
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from typing import Any
 
 import dspy
+from dspy.clients.base_lm import BaseLM
 from dspy.utils import BaseCallback
+
+from fleet_rlm import skills
 
 
 class ModelServer:
@@ -39,7 +45,7 @@ class ModelServer:
         self._http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self._http.server_port}/v1"
 
-    def __enter__(self) -> "ModelServer":
+    def __enter__(self) -> ModelServer:
         threading.Thread(target=self._http.serve_forever, args=(0.01,), daemon=True).start()
         return self
 
@@ -75,3 +81,70 @@ class PromptCapture(BaseCallback):
             for part in message.parts
             if isinstance(part, dspy.lm15.TextPart)
         )
+
+
+class FakeSkillLM(BaseLM):
+    supports_decision_requests = True
+
+    def __init__(self, registry, route):
+        super().__init__(model="typesafe:jev-1.14.0", cache=True)
+        self.names = {skills.route._field_name(skill): skill.name for skill in registry.skills}
+        self.route = route
+
+    def __call__(self, request, **kwargs):
+        task = json.loads(request.messages[0].parts[0].value["inputs"]["task"])
+        answers = {
+            field: {"noul": self.route(task, self.names[field])}
+            for field in request.config.extensions["questions"]
+        }
+        return SimpleNamespace(provider_data={"typesafe": {"answers": answers}})
+
+
+class FakeMemoryLM(BaseLM):
+    """Answer the memory gate with a scripted probability that a turn is worth saving."""
+
+    supports_decision_requests = True
+
+    def __init__(self, *, remember: float = 0.9, other: float = 0.1):
+        super().__init__(model="typesafe:jev-latest", cache=True)
+        self.remember, self.other = remember, other
+
+    def __call__(self, request, **kwargs):
+        task = request.messages[0].parts[0].value["inputs"]["task"]
+        answers = {
+            "worth_saving": {"noul": self.remember if "Remember" in task else self.other},
+            "action": {
+                "probabilities": {"insert": 0.85, "update": 0.10, "skip": 0.05},
+                "confidence": 0.85,
+            },
+        }
+        return SimpleNamespace(provider_data={"typesafe": {"answers": answers}})
+
+
+def write_skill(root, name, description="Analyze CSV data"):
+    path = root / name / "SKILL.md"
+    path.parent.mkdir()
+    path.write_text(
+        f"---\nname: {name}\ndescription: {description}\n"
+        "allowed_tools: [inspect_csv, retrieve]\nmcp_servers: [catalog]\n---\n"
+        "Inspect the CSV header.\n\n---\nBody after the horizontal rule.\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def skill_decisions(predictor, scores):
+    decisions = {}
+    for field, info in predictor.signature.output_fields.items():
+        name = (
+            info.annotation.criteria()["true"]
+            .removeprefix("The current request needs this workflow: ")
+            .partition(":")[0]
+        )
+        probability = scores.get(name, 0.05)
+        decisions[field] = info.annotation(
+            value=probability >= predictor.fields[field]["threshold"],
+            probability=probability,
+            confidence=0.9,
+        )
+    return dspy.Prediction(**decisions)

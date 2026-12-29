@@ -47,8 +47,8 @@ mkdir -p "$APP" "$FALLBACK" "$EVIDENCE"
 cd "$REPO"
 git rev-parse HEAD > "$EVIDENCE/tooling-head"
 git diff HEAD | shasum -a 256 > "$EVIDENCE/tooling-diff"
-shasum -a 256 scripts/daytona_migration_cases.py backend/tests/test_skill_workflow_fixtures.py frontend/e2e/project-workspace.spec.ts | shasum -a 256
-# 9698b9f74b8af6dd8067bca7b2ecbc130acb4e9b97424fefcafd90ee30a9b5be
+shasum -a 256 scripts/daytona_migration_cases.py backend/tests/test_skills.py frontend/e2e/project-workspace.spec.ts | shasum -a 256
+# ad0c0ac323717dabdeeedd28feb4b20201e5229405457d80a24db3bcf505e690
 git archive "$FLEET_STAGING_REVISION" | tar -x -C "$APP"
 git archive "$FLEET_FALLBACK_REVISION" | tar -x -C "$FALLBACK"
 # uv ignores the root .python-version when it runs in backend/
@@ -88,7 +88,9 @@ serve_worker "$APP" 8001
 ```bash
 cd "$APP/backend"
 # Step 1, once in each mode
-FLEET_RUN_PHASE2_LIVE=1 uv run --locked pytest -q tests/test_interpreter.py -k 'live_daytona_enforces_worker_deadline or live_streamed_worker_failure_recovery'
+worker_tests=tests/test_agent.py
+if [[ -f tests/test_interpreter.py ]]; then worker_tests=tests/test_interpreter.py; fi
+FLEET_RUN_PHASE2_LIVE=1 uv run --locked pytest -q "$worker_tests" -k 'live_daytona_enforces_worker_deadline or live_streamed_worker_failure_recovery'
 cd "$REPO"
 uv run --locked --project "$APP/backend" python scripts/fleet_workflow_baseline.py --daytona-migration v2 --url "$FLEET_STAGING_URL" --repeats 5 --output-dir "$EVIDENCE/workflows"
 cd "$REPO/frontend"
