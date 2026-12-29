@@ -35,7 +35,7 @@ def preflight(version):
 
 def download(version):
     # PyPI's CDN caches a 404 for 60 seconds, so one early request can hide a new release
-    # for longer than that. Wait up to 5 minutes, within the canary's 10-minute limit.
+    # for longer than that. Wait about 5 minutes, within the canary's 10-minute limit.
     deadline = time.monotonic() + 300
     while True:
         try:
