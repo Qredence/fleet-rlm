@@ -34,12 +34,15 @@ def preflight(version):
 
 
 def download(version):
-    for attempt in range(12):
+    # PyPI's CDN caches a 404 for 60 seconds, so one early request can hide a new release
+    # for longer than that. Wait about 5 minutes, within the canary's 10-minute limit.
+    deadline = time.monotonic() + 300
+    while True:
         try:
             files = registry_files(version)
             break
         except HTTPError as error:
-            if error.code != 404 or attempt == 11:
+            if error.code != 404 or time.monotonic() >= deadline:
                 raise
             time.sleep(5)
 
