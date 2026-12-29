@@ -13,7 +13,7 @@ All notable changes to this project are documented in this file.
 3. Run `fleet-rlm sandbox` to build `fleet-rlm-0.20.0-dspy-3.5.1`. It saves the image name in `.env`. If `FLEET_DAYTONA_IMAGE` is also set in your shell or deployment, update it there, because that value wins.
 4. Run `fleet-rlm migrate`. `0033_neon_auth_tenancy` adds `project_members` and assigns every existing project to `fleet:workspace`. `0034_user_accounts` adds users' own keys and model choices.
 5. Optional: to adopt multi-user **Neon Auth**, set `NEON_AUTH_BASE_URL`, remove `FLEET_API_BEARER_TOKEN`, and set `FLEET_CREDENTIALS_ENCRYPTION_KEY` so that users can save their keys. Register Fleet's origin as a Trusted Domain and configure custom SMTP.
-6. Start Fleet: `fleet-rlm serve` for a local install, or your existing serving command, with its host and proxy options, for a deployment. Local installs without a login are done.
+6. If you're turning on Neon Auth for a public deployment, first make it reachable only by you, and keep it that way until step 7 is done. Start Fleet: `fleet-rlm serve` for a local install, or your existing serving command, with its host and proxy options, for a deployment. Local installs without a login are done.
 7. With Neon Auth, sign up, add your subject ID to `FLEET_ADMIN_USER_IDS` and restart Fleet. Then transfer legacy projects with `fleet-rlm auth transfer-projects --from fleet:workspace --to <target-sub>`. Neon Auth accepts new accounts from anyone by default. To restrict access, [close sign-ups](docs/runbooks/operating-fleet-rlm.md#close-sign-ups) before you open Fleet to others.
 
 ### Added

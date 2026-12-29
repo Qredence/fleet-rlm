@@ -121,8 +121,8 @@ Neon Auth accepts new accounts from anyone who can reach its URL. New users can'
 2. Create the accounts you need. Then change these settings on the target branch:
    - **Email and password:** disable sign-up. Existing accounts keep signing in.
    - **Magic link:** disable the plugin. Fleet doesn't use it.
-   - **Google:** remove the shared provider, which is on by default. Fleet doesn't use it.
-3. Check that `POST ${NEON_AUTH_BASE_URL}/sign-up/email` returns `EMAIL_PASSWORD_SIGN_UP_DISABLED`, `/sign-in/social` returns `PROVIDER_NOT_SUPPORTED` and `/sign-in/magic-link` returns `404`. `/email-otp/send-verification-otp` returns success for an unknown address but issues no code. **Create account** stays visible in Fleet and shows an error.
+   - **Social providers:** list every configured provider and remove them all. Google is on by default, through a shared provider. Fleet doesn't use any.
+3. Check that `POST ${NEON_AUTH_BASE_URL}/sign-up/email` returns `EMAIL_PASSWORD_SIGN_UP_DISABLED`, `/sign-in/social` returns `PROVIDER_NOT_SUPPORTED` for each provider you removed, and `/sign-in/magic-link` returns `404`. `/email-otp/send-verification-otp` returns success for an unknown address but issues no code. **Create account** stays visible in Fleet and shows an error.
 4. Review the branch's Neon Auth users. Closing sign-ups doesn't remove existing accounts, so delete or ban any that you don't recognize. Tokens they already hold work for up to 15 minutes and 30 seconds more. Wait that long, then open Fleet to everyone.
 
 ### Rollback
