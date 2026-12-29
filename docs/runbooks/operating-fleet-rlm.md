@@ -80,7 +80,7 @@ Fleet supports three mutually exclusive workspace authentication modes: `local` 
 ### Rollout steps
 
 1. Drain older workers and take a Neon snapshot before migrating.
-2. Run `fleet-rlm migrate` to apply `0033_neon_auth_tenancy`, which creates `project_members` and backfills all pre-existing projects under `fleet:workspace`. (`ALTER DEFAULT PRIVILEGES` already grants DML on `public` tables to `app_runtime`; verify permissions with [Rehearse Neon roles](#rehearse-neon-roles).)
+2. Run `fleet-rlm migrate` to apply `0033_neon_auth_tenancy`, which creates `project_members` and backfills all pre-existing projects under `fleet:workspace`, and `0034_user_accounts`, which stores users' own keys and model choices. (`ALTER DEFAULT PRIVILEGES` already grants DML on `public` tables to `app_runtime`; verify permissions with [Rehearse Neon roles](#rehearse-neon-roles).)
 3. Enable Neon Auth on the target branch, register Trusted Domains, configure custom SMTP, set `NEON_AUTH_BASE_URL` (removing `FLEET_API_BEARER_TOKEN`), optionally set `FLEET_MAX_CONCURRENT_TURNS_PER_USER=2`, and start Fleet with `--proxy-headers --forwarded-allow-ips <ingress-cidr>`.
 4. Sign up in Fleet as the initial operator, copy your subject ID (`sub`) from the Neon Console or `GET /api/auth/me`, add it to `FLEET_ADMIN_USER_IDS`, and restart Fleet.
 5. Reassign legacy `fleet:workspace` projects (archived projects are included) once the target user has signed up:
@@ -92,6 +92,18 @@ fleet-rlm auth transfer-projects --from fleet:workspace --to <target-sub> --proj
 ```
 
 The command normalizes `fleet:workspace`, `neon:<sub>`, or bare `<sub>`, rejects equal or invalid IDs, refuses transfer while any matched project has a running turn, performs the reassignment in one Postgres transaction, and prints `Transferred N project(s)` (exiting `0` with `0` when `--from` owns no projects without `--project-id`).
+
+### What each user sets up
+
+Everyone except the accounts in `FLEET_ADMIN_USER_IDS` brings their own keys. Set `FLEET_CREDENTIALS_ENCRYPTION_KEY` first, or they can't save any. Until a user finishes these steps, the composer says what is missing and Fleet refuses their messages:
+
+1. **Settings → Providers:** add a model provider key, then fetch its models. Users can add OpenAI, Anthropic, Gemini, OpenRouter, xAI, Groq, DeepSeek and TypeSafe, at their official addresses only.
+2. **Settings → Models:** choose a primary model. The sub-model follows it unless they choose another.
+3. **Settings → Sandbox:** save a Daytona key with the permissions `write:sandboxes`, `delete:sandboxes`, `write:images` and `delete:images`. Fleet then builds its sandbox image in their Daytona account, which takes several minutes the first time. If the build fails, the page says why and offers **Build image**.
+
+A TypeSafe provider and a decision model turn on automatic Skill choice and memory. A Tavily key, under **Providers**, turns on web research. Both are optional.
+
+A Fleet release that changes the sandbox image asks each user to build it again. Removing a Daytona key deletes the user's sandboxes, but the image stays in their Daytona account until they delete it there.
 
 ### Erase a user's keys
 
@@ -105,7 +117,7 @@ This deletes the model providers, Daytona key, Tavily key and model choices that
 
 - Unset `NEON_AUTH_BASE_URL`, `NEON_AUTH_JWKS_URL` and their `FLEET_NEON_AUTH_*` aliases, then restore `FLEET_API_BEARER_TOKEN`. Startup fails if the JWKS URL stays set without the base URL. This restores access to `fleet:workspace`-owned projects.
 - Projects created by or transferred to `neon:<sub>` users become inaccessible in `bearer` mode until reassigned back to `fleet:workspace` with `fleet-rlm auth transfer-projects --from <sub-or-neon-sub> --to fleet:workspace`.
-- Follow the forward-only Alembic policy: downgrading past `0033_neon_auth_tenancy` is unsupported; restore from the pre-migration Neon snapshot if a schema rollback is required.
+- Follow the forward-only Alembic policy: downgrading past `0033_neon_auth_tenancy` or `0034_user_accounts` is unsupported; restore from the pre-migration Neon snapshot if a schema rollback is required.
 
 ## Build and roll out the sandbox image
 

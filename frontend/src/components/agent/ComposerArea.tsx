@@ -13,7 +13,9 @@ import { ChatComposer } from './ChatComposer'
 import { ChatError, RunStatus } from './ChatStatus'
 
 /** Everything below the transcript: failures, run status and the composer. */
-export function ComposerArea({ api, session, chat, model, draft, files, sharing, projectPage, projectThreads, messages, loaded, skills, skillsError, attachments, inputRef, onUpload, onSubmit }: {
+export function ComposerArea({ setup, api, session, chat, model, draft, files, sharing, projectPage, projectThreads, messages, loaded, skills, skillsError, attachments, inputRef, onUpload, onSubmit }: {
+  /** What the user has to set up first. Nothing can be sent while it shows. */
+  setup?: ReactNode
   api: FleetApi
   session: Session
   chat: SessionChat
@@ -37,7 +39,7 @@ export function ComposerArea({ api, session, chat, model, draft, files, sharing,
   onSubmit: (text: string) => Promise<void>
 }) {
   const modelLocked = chat.active || model.saving
-  const submitDisabled = !loaded || model.resolving || model.saving || sharing.sharing || files.uploading || files.hasFailed
+  const submitDisabled = Boolean(setup) || !loaded || model.resolving || model.saving || sharing.sharing || files.uploading || files.hasFailed
   const latestPrompt = messages.findLast((message) => message.role === 'user')
   return (
     <div className="chat-content-rail flex shrink-0 flex-col gap-2 pb-3 sm:pb-5">
@@ -48,6 +50,7 @@ export function ComposerArea({ api, session, chat, model, draft, files, sharing,
           void onSubmit(text)
         })}
       />
+      {setup}
       <RunStatus chat={chat} latestMessage={messages.at(-1)} />
       {draft.fromSkill && (
         <Button className="self-end" variant="ghost" size="sm" onClick={draft.cancelSkillDraft}>
