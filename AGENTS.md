@@ -16,7 +16,7 @@ Follow the [quick start](README.md#quick-start) for credentials, sandbox setup a
 
 | Working directory | Install | Run one test file |
 | --- | --- | --- |
-| `backend/` | `uv sync --locked` | `uv run --locked pytest tests/test_ui_stream.py` |
+| `backend/` | `uv sync --locked` | `uv run --locked pytest tests/test_chat.py` |
 | `frontend/` | `pnpm install --frozen-lockfile` | `pnpm test src/hooks/use-session-chat.test.ts` |
 
 From the repository root, run `make dev-backend` and `make dev-frontend` in separate terminals. Open [localhost:5173](http://localhost:5173). Vite proxies API requests to FastAPI on port 8000. Edit `frontend/src/` directly. The build generates `backend/web/`.
@@ -54,7 +54,7 @@ Extend nearby tests where practical. Rerun the failing case, then run the applic
 
 **Database tests** skip unless `FLEET_TEST_ISOLATED_DB=1`. Before enabling them, verify that `FLEET_DATABASE_URL` and `FLEET_DATABASE_DIRECT_URL` point to the same disposable, migrated Neon branch. The [fixture](backend/tests/conftest.py) ignores `backend/.env` and cannot verify that the branch is disposable.
 
-**Prompt and API contracts** are covered by [model tests](backend/tests/test_model_contract.py) and [API tests](backend/tests/test_api_contract.py). If the task intentionally changes a contract, rerun the affected tests with `FLEET_UPDATE_GOLDEN=1`. Review the diff in [tests/golden/](backend/tests/golden/) and rerun without the flag.
+**Prompt and API contracts** are covered by [contract scenarios](backend/tests/test_contracts.py). If the task intentionally changes a contract, rerun the affected tests with `FLEET_UPDATE_GOLDEN=1`. Review the diff in [tests/golden/](backend/tests/golden/) and rerun without the flag.
 
 **UI changes** require exercising the affected flow in a browser. Check layout, focus and keyboard operation at relevant viewport sizes. Playwright runs separately with `pnpm e2e` in `frontend/` against a running stack.
 

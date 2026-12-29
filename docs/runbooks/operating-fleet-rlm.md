@@ -334,7 +334,7 @@ pilot still contains 24 attempts. Choose a new output file for every invocation.
 uv run --locked python ../scripts/project_reuse_cases.py --study --output /tmp/study.json
 uv run --locked python ../scripts/project_reuse_cases.py --smoke --output /tmp/smoke.json
 uv run --locked python ../scripts/project_reuse_cases.py --method balance data-analysis --output /tmp/method.json
-uv run --locked pytest tests/test_skill_workflow_fixtures.py -k project
+uv run --locked pytest tests/test_skills.py -k project
 ```
 
 The study pairs 72 manual and 72 shared attempts across twelve families. Each has
