@@ -6,7 +6,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { FieldGroup } from '@/components/ui/field'
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from '@/components/ui/select'
 import type { Account } from '@/hooks/use-account'
@@ -114,10 +114,12 @@ function KeySetting({ label, description, service, hint, canStore, api, removal,
 
   return (
     <>
-      <SettingRow label={label} id={id} description={<>{description}{blocked && <span className="block">{blocked}</span>}</>}>
+      <Field className="border-b border-border/60 py-4 last:border-b-0">
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+        <FieldDescription id={`${id}-description`}>{description}{blocked && <span className="block">{blocked}</span>}</FieldDescription>
         <div className="flex max-w-full flex-wrap items-center gap-2">
           <Input
-            ref={input} id={id} type="password" autoComplete="new-password" spellCheck={false} className="w-56 max-w-full"
+            ref={input} id={id} type="password" autoComplete="new-password" spellCheck={false} className="w-80 max-w-full"
             aria-describedby={`${id}-description${error ? ` ${id}-error` : ''}`} aria-invalid={Boolean(error) || undefined}
             placeholder={hint ? `Saved (${hint})` : 'Paste your key'} disabled={Boolean(blocked) || busy !== null}
             value={key} onChange={(event) => { setKey(event.target.value); setError('') }}
@@ -137,8 +139,8 @@ function KeySetting({ label, description, service, hint, canStore, api, removal,
             </Button>
           )}
         </div>
-      </SettingRow>
-      {error && <Alert variant="destructive" id={`${id}-error`}><AlertDescription>{error}</AlertDescription></Alert>}
+        {error && <Alert variant="destructive" id={`${id}-error`}><AlertDescription>{error}</AlertDescription></Alert>}
+      </Field>
       <AlertDialog open={removing} onOpenChange={(open) => { if (!busy) setRemoving(open) }}>
         <AlertDialogContent finalFocus={input}>
           <AlertDialogHeader>

@@ -63,7 +63,7 @@ const settingsNavigation = [
 
 const ownDescriptions: Partial<Record<SettingsTab, string>> = {
   providers: 'Add your model provider keys, and optional keys for extra tools.',
-  models: 'Choose your default models and the active session’s primary model.',
+  models: 'Choose the models that your threads use.',
   sandbox: 'Connect the Daytona account that runs your threads’ Python code.',
 }
 
