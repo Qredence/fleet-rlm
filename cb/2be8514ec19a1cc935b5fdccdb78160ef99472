@@ -1,0 +1,21 @@
+CHANGELOG.md
+  s_0d9cf06fb04b77::t_f09484f80fe551 16
+docs/runbooks/operating-fleet-rlm.md
+  s_0d9cf06fb04b77::t_21e7b3c2f81826 124-125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cb2be8514ec19a1cc935b5fdccdb78160ef99472",
+  "prompts": {},
+  "sessions": {
+    "s_0d9cf06fb04b77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c79eb071-ce35-40d5-99ef-a6f4d7c1dc4d",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
