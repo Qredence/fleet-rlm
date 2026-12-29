@@ -1,0 +1,23 @@
+backend/src/fleet_rlm/http/turn/workspace.py
+  s_0d9cf06fb04b77::t_e781f7cb295403 28,86-91
+backend/src/fleet_rlm/sandbox_image.py
+  s_0d9cf06fb04b77::t_f958cd636aa046 138-141,143
+backend/tests/api/test_accounts.py
+  s_0d9cf06fb04b77::t_e990412122bb9c 604-622
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "da2a7559ee5161e03b1e73494a510c400e2e3f54",
+  "prompts": {},
+  "sessions": {
+    "s_0d9cf06fb04b77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c79eb071-ce35-40d5-99ef-a6f4d7c1dc4d",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
