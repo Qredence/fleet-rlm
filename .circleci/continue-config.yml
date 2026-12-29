@@ -11,6 +11,27 @@ parameters:
     type: boolean
     default: false
 
+commands:
+  setup-backend:
+    steps:
+      - checkout
+      - run:
+          name: Install uv and locked backend dependencies
+          command: |
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$BASH_ENV"
+            cd backend && "$HOME/.local/bin/uv" sync --locked
+
+  backend-tests:
+    steps:
+      - run:
+          name: Backend tests (pytest)
+          command: |
+            cd backend
+            uv run --locked pytest --durations=10 -o junit_family=xunit1 --junitxml=../test-results/pytest.xml
+      - store_test_results:
+          path: test-results
+
 jobs:
   backend-check:
     docker:
@@ -18,23 +39,7 @@ jobs:
     environment:
       UV_LINK_MODE: copy
     steps:
-      - checkout
-      - run:
-          name: Install uv
-          command: |
-            curl -LsSf https://astral.sh/uv/install.sh | sh
-            echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$BASH_ENV"
-      - restore_cache:
-          keys:
-            - v1-uv-py314-{{ arch }}-{{ checksum "backend/uv.lock" }}
-            - v1-uv-py314-{{ arch }}-
-      - run:
-          name: Install backend dependencies
-          command: cd backend && uv sync --frozen
-      - save_cache:
-          key: v1-uv-py314-{{ arch }}-{{ checksum "backend/uv.lock" }}
-          paths:
-            - ~/.cache/uv
+      - setup-backend
       - run:
           name: Ruff lint
           command: cd backend && uv run --locked ruff check .
@@ -47,9 +52,7 @@ jobs:
       - run:
           name: Type check (ty)
           command: cd backend && uv run --locked ty check
-      - run:
-          name: Backend tests (pytest)
-          command: cd backend && uv run --locked pytest
+      - backend-tests
       - run:
           name: Check documentation links and scripts
           command: make check-hygiene
@@ -59,24 +62,10 @@ jobs:
       - image: cimg/python:3.13
     environment:
       UV_LINK_MODE: copy
+      UV_PYTHON: "3.13"
     steps:
-      - checkout
-      - run:
-          name: Install uv
-          command: |
-            curl -LsSf https://astral.sh/uv/install.sh | sh
-            echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$BASH_ENV"
-      - restore_cache:
-          keys:
-            - v1-uv-py313-{{ arch }}-{{ checksum "backend/uv.lock" }}
-            - v1-uv-py313-{{ arch }}-
-      - run:
-          name: Backend tests on Python 3.13 (pytest)
-          command: cd backend && uv run --locked --python 3.13 pytest
-      - save_cache:
-          key: v1-uv-py313-{{ arch }}-{{ checksum "backend/uv.lock" }}
-          paths:
-            - ~/.cache/uv
+      - setup-backend
+      - backend-tests
 
   neon-smoke:
     docker:
@@ -88,13 +77,7 @@ jobs:
       FLEET_LLM_MODEL: openai/gpt-4o-mini
       FLEET_SUB_LLM_MODEL: openai/gpt-4o-mini
     steps:
-      - checkout
-      - run:
-          name: Install locked backend dependencies
-          command: |
-            curl -LsSf https://astral.sh/uv/install.sh | sh
-            echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$BASH_ENV"
-            cd backend && "$HOME/.local/bin/uv" sync --locked
+      - setup-backend
       - run:
           name: Create disposable Neon branch
           command: bash .circleci/neon-smoke.sh provision
@@ -105,8 +88,14 @@ jobs:
       - run:
           name: Migrate and test Postgres
           command: bash .circleci/neon-smoke.sh verify
+      - store_test_results:
+          path: test-results
 
   frontend-check:
+    parameters:
+      share-web:
+        type: boolean
+        default: false
     docker:
       - image: cimg/node:26.15.1
     steps:
@@ -147,10 +136,13 @@ jobs:
       - run:
           name: Build
           command: cd frontend && pnpm build
-      - persist_to_workspace:
-          root: .
-          paths:
-            - backend/web
+      - when:
+          condition: << parameters.share-web >>
+          steps:
+            - persist_to_workspace:
+                root: .
+                paths:
+                  - backend/web
 
   wheel-check:
     docker:
@@ -198,7 +190,8 @@ workflows:
     jobs:
       - backend-check
       - backend-py313
-      - frontend-check
+      - frontend-check:
+          share-web: true
       - wheel-check:
           requires:
             - frontend-check

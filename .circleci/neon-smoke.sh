@@ -46,22 +46,32 @@ verify() {
   export FLEET_DATABASE_DIRECT_URL FLEET_DATABASE_URL
   FLEET_DATABASE_DIRECT_URL=$(<"$state/direct-url")
   FLEET_DATABASE_URL=$(<"$state/pooled-url")
+  local report="$PWD/test-results/neon.xml"
+  local result=0
   cd backend
   uv run --locked alembic upgrade head
   # The branch is disposable, so global project cleanup cannot touch shared rows.
-  FLEET_TEST_ISOLATED_DB=1 uv run --locked pytest -q -rs tests/test_phase1_locking.py \
-    tests/test_maintenance.py tests/test_db_schema.py tests/test_user_accounts_db.py \
-    tests/optimization/test_optimize_runs.py \
-    tests/api/test_projects.py tests/api/test_multi_user_isolation.py \
-    "tests/api/test_sessions.py::test_two_project_sessions" \
-    --junitxml "$state/results.xml"
-  uv run --locked python - "$state/results.xml" <<'PY'
+  FLEET_TEST_ISOLATED_DB=1 uv run --locked pytest -q -rs \
+    tests/test_concurrency_db.py tests/test_projects_db.py \
+    tests/test_optimization.py::test_a_run_becomes_the_version_chats_use \
+    tests/test_optimization.py::test_cancelling_a_run \
+    --durations=10 -o junit_family=xunit1 --junitxml "$state/results.xml" || result=$?
+  uv run --locked python - "$state/results.xml" "$report" <<'PY'
 import sys
+from pathlib import Path
 from xml.etree import ElementTree
 
-if ElementTree.parse(sys.argv[1]).find(".//skipped") is not None:
+# Failure details can contain a connection URI. Publish only test identity, status and timing.
+tree = ElementTree.parse(sys.argv[1])
+for case in tree.iter("testcase"):
+    for detail in case:
+        detail.clear()
+Path(sys.argv[2]).parent.mkdir(exist_ok=True)
+tree.write(sys.argv[2], encoding="utf-8")
+if tree.find(".//skipped") is not None:
     sys.exit("Neon smoke tests must run without skips")
 PY
+  return "$result"
 }
 
 cleanup() {
@@ -72,7 +82,7 @@ cleanup() {
   branch_id=$(<"$branch_file")
   neon_api "branches/$branch_id" --request DELETE --output /dev/null
   printf 'Deleted Neon branch %s\n' "$branch_id"
-  rm -f "$branch_file" "$state/direct-url" "$state/pooled-url"
+  rm -f "$state/results.xml" "$branch_file" "$state/direct-url" "$state/pooled-url"
 }
 
 case "${1:-}" in
