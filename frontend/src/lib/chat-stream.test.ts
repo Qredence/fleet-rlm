@@ -83,6 +83,7 @@ it('passes static empty headers to DefaultChatTransport and uses refreshed JWTs 
     return sseReply('Done.')
   })
 
+  const onAccepted = vi.fn()
   const chat = createStreamingChat({
     id: 'session-one',
     authFetch,
@@ -90,7 +91,7 @@ it('passes static empty headers to DefaultChatTransport and uses refreshed JWTs 
     consumeRecentStop: () => false,
     onWaitingForStop: vi.fn(),
     onRequestAccepted: vi.fn(),
-    onAccepted: vi.fn(),
+    onAccepted,
     onComplete: vi.fn(),
   })
 
@@ -99,4 +100,5 @@ it('passes static empty headers to DefaultChatTransport and uses refreshed JWTs 
   await chat.sendMessage({ text: 'Turn 2' })
 
   expect(seenAuth).toEqual(['Bearer jwt-1', 'Bearer jwt-2'])
+  expect(onAccepted).toHaveBeenCalledTimes(2)
 })

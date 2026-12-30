@@ -74,6 +74,8 @@ interface SessionWorkspaceProps {
   onActivity: (id: string | null) => void
   onTurnAccepted: () => void
   onTurnComplete: () => void
+  onTurnStopped?: () => void
+  onTurnInactive?: () => void
   onFilesUploaded: () => void
   onSkillInstalled: (skill: Skill) => void
   settingsOpen: boolean
@@ -90,7 +92,7 @@ export interface Launch {
 
 export function SessionWorkspace({
   setup, api, authFetch, canInstallGlobal = false, session, project, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
-  onPublished, onDeleteThread, onActivity, onTurnAccepted, onTurnComplete, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
+  onPublished, onDeleteThread, onActivity, onTurnAccepted, onTurnComplete, onTurnStopped, onTurnInactive, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
 }: SessionWorkspaceProps) {
   const projectId = project.id
   const linkedRun = new URLSearchParams(useLocation().search).get('run')
@@ -113,7 +115,9 @@ export function SessionWorkspace({
   const chat = useSessionChat({
     id: session.id, authFetch, initialMessages: transcript.initialMessages, recentStops,
     onAccepted: onTurnAccepted,
+    onStopped: onTurnStopped,
     onComplete: () => {
+      completedCurrentTurn.current = true
       setCompletedTurns((count) => count + 1)
       files.refresh()
       projectFiles.refresh()
@@ -124,6 +128,8 @@ export function SessionWorkspace({
     api, session, visible, settingsOpen, isBusy: chat.isBusy, onChange: onChatSettingsChange,
   })
   const { active, stream } = chat
+  const wasActive = useRef(false)
+  const completedCurrentTurn = useRef(false)
   const messages = transcript.withOlder(chat.messages)
   const latestRunId = lastAssistantId(messages)
   const threadTitles = useMemo(() => threadTitleMap(projectThreads), [projectThreads])
@@ -134,6 +140,15 @@ export function SessionWorkspace({
     onActivity(session.id)
     return () => onActivity(null)
   }, [active, onActivity, session.id])
+
+  useEffect(() => {
+    if (active) {
+      completedCurrentTurn.current = false
+    } else if (wasActive.current && !completedCurrentTurn.current) {
+      onTurnInactive?.()
+    }
+    wasActive.current = active
+  }, [active, onTurnInactive])
 
   async function submit(text: string) {
     if (!text || active || sharing.sharing || model.resolving || model.isSaving() || files.isUploading() || files.hasFailed) return
@@ -238,7 +253,7 @@ export function SessionWorkspace({
         {panel.docked && (
           <>
             <ResizableHandle withHandle aria-label="Resize Files panel" />
-            <ResizablePanel id="files" defaultSize="48%" minSize={filesMinSize} maxSize="64%" snapSizes={[filesMinSize, "48%", "64%"]}>
+            <ResizablePanel id="files" defaultSize="48%" minSize={filesMinSize} maxSize="64%">
               <aside ref={panel.dock} aria-label="Workspace files" className={paneLayout}>
                 {inspector}
               </aside>

@@ -22,8 +22,6 @@ export function createStreamingChat({ id, authFetch, messages, consumeRecentStop
   onAccepted: () => void
   onComplete: () => void
 }) {
-  let firstTurnPending = messages.length === 0
-
   return new Chat<FleetMessage>({
     id,
     messages,
@@ -44,8 +42,6 @@ export function createStreamingChat({ id, authFetch, messages, consumeRecentStop
       },
       fetch: chatFetch(authFetch, consumeRecentStop, onWaitingForStop, () => {
         onRequestAccepted()
-        if (!firstTurnPending) return
-        firstTurnPending = false
         onAccepted()
       }),
     }),

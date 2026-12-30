@@ -159,4 +159,21 @@ describe('ProjectContext skills inspection', () => {
     expect(within(article).getByText('/custom-skill')).toBeTruthy()
     expect(within(article).queryByRole('button', { name: 'Remove custom-skill' })).toBeNull()
   })
+
+  it('refreshes project Skills automatically when fleet-skills-changed is dispatched', async () => {
+    const listSkills = vi.fn<FleetApi['listSkills']>()
+      .mockResolvedValueOnce(skills)
+      .mockResolvedValueOnce([...skills, { name: 'fresh-skill', description: 'Newly installed.' }])
+    const projectSkills = vi.fn<FleetApi['projectSkills']>()
+      .mockResolvedValueOnce(['custom-skill'])
+      .mockResolvedValueOnce(['custom-skill', 'fresh-skill'])
+    const api = fakeApi({ listSkills, projectSkills })
+    render(<Harness api={api} />)
+
+    expect(await screen.findByRole('button', { name: 'Open Skill custom-skill' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Open Skill fresh-skill' })).toBeNull()
+
+    window.dispatchEvent(new Event('fleet-skills-changed'))
+    expect(await screen.findByRole('button', { name: 'Open Skill fresh-skill' })).toBeTruthy()
+  })
 })

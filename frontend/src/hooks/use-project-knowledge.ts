@@ -1,6 +1,8 @@
 import { useEffect, useReducer, useState } from 'react'
 import { errorMessage, type FleetApi, type Memory, type Project, type Skill } from '@/lib/api'
 
+export const SKILLS_CHANGED_EVENT = 'fleet-skills-changed'
+
 export type ProjectHit = Awaited<ReturnType<FleetApi['searchProject']>>[number]
 
 export interface Knowledge {
@@ -45,6 +47,11 @@ export function useProjectKnowledge(api: FleetApi, project: Project) {
     })
     return () => request.abort()
   }, [api, project.id, project.policy_version, attempt])
+
+  useEffect(() => {
+    window.addEventListener(SKILLS_CHANGED_EVENT, refresh)
+    return () => window.removeEventListener(SKILLS_CHANGED_EVENT, refresh)
+  }, [])
 
   return { knowledge, error, conversations, refresh }
 }
