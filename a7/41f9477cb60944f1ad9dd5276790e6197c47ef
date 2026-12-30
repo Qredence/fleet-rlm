@@ -1,0 +1,23 @@
+backend/src/fleet_rlm/http/turn/execution.py
+  s_4df58c70cfa961::t_db594b6e6a0ca6 338,340
+backend/tests/test_agent.py
+  s_4df58c70cfa961::t_41bdd523447a38 11,14,1937-1983
+backend/tests/test_chat.py
+  s_4df58c70cfa961::t_fbb5a1e8a8fa7b 45,814-830,836,848,867-868,874,876-879,886,892-905,912,940,947-949,956
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a741f9477cb60944f1ad9dd5276790e6197c47ef",
+  "prompts": {},
+  "sessions": {
+    "s_4df58c70cfa961": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c684-59b6-7843-83fe-f20acf4ffa7f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
