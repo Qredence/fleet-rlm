@@ -609,3 +609,19 @@ class WorkspaceSettingsPatch(BaseModel, extra="forbid"):
     history_max_turns: HistoryMaxTurns | None = None
     history_max_chars: HistoryMaxChars | None = None
     daytona_exec_timeout_seconds: ExecTimeoutSeconds | None = None
+
+    @field_validator(
+        "rlm_max_iters",
+        "rlm_max_llm_calls",
+        "rlm_max_depth",
+        "rlm_max_output_chars",
+        "history_max_turns",
+        "history_max_chars",
+        "daytona_exec_timeout_seconds",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_limits(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("must be an integer, not a boolean")
+        return value

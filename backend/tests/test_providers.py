@@ -1235,6 +1235,53 @@ async def test_invalid_stored_workspace_settings_can_be_reset(offline):
     assert reset.json()["overrides"] == {}
 
 
+async def test_sanitize_overrides_and_cli_reject_invalid_values_without_leaking_secrets(
+    settings, monkeypatch
+):
+    from fleet_rlm import cli, optimize_runs
+
+    assert llm.sanitize_overrides(
+        {
+            "rlm_max_iters": 12,
+            "unknown_legacy_key": "ignored",
+            "llm_api_key": "sk-secret-never-applied",
+        }
+    ) == {"rlm_max_iters": 12}
+
+    secret = "sk-secret-invalid-override-999"
+    for invalid in (
+        {"rlm_max_iters": 0},
+        {"rlm_max_iters": 101},
+        {"rlm_max_iters": True},
+        {"history_max_turns": False},
+        {"daytona_exec_timeout_seconds": 4},
+        {"llm_model": "   "},
+        {"rlm_max_iters": secret},
+    ):
+        with pytest.raises(llm.InvalidWorkspaceSettings, match="Reset Settings") as caught:
+            llm.sanitize_overrides(invalid)
+        assert secret not in str(caught.value)
+        with pytest.raises(llm.InvalidWorkspaceSettings, match="Reset Settings") as merged:
+            llm.merge_settings(settings, invalid)
+        assert secret not in str(merged.value)
+
+    engine = SimpleNamespace(dispose=AsyncMock())
+    start_opt = AsyncMock()
+    monkeypatch.setattr(db, "create_db", lambda _settings: (engine, object()))
+    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
+    monkeypatch.setattr(
+        db, "get_workspace_settings_overrides", AsyncMock(return_value={"rlm_max_iters": secret})
+    )
+    monkeypatch.setattr(optimize_runs, "start", start_opt)
+
+    request = optimize_runs.Request(program="memory", kind="evaluate", rows=[])
+    with pytest.raises(llm.InvalidWorkspaceSettings, match="Reset Settings") as cli_error:
+        await cli._optimize(settings, request, lambda _line: None)
+    assert secret not in str(cli_error.value)
+    start_opt.assert_not_awaited()
+    engine.dispose.assert_awaited_once()
+
+
 async def test_workspace_settings_crud_validation_and_secret_safety(offline, monkeypatch):
     for method in ("GET", "PATCH", "DELETE"):
         kwargs = {"json": {"rlm_max_iters": 12}} if method == "PATCH" else {}
@@ -1303,6 +1350,8 @@ async def test_workspace_settings_crud_validation_and_secret_safety(offline, mon
         {"max_concurrent_turns_per_worker": 4},
         {"rlm_max_iters": 0},
         {"rlm_max_iters": 101},
+        {"rlm_max_iters": True},
+        {"history_max_turns": False},
         {"rlm_max_llm_calls": 0},
         {"rlm_max_llm_calls": 501},
         {"rlm_max_depth": 0},
