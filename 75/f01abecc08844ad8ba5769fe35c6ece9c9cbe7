@@ -1,0 +1,30 @@
+frontend/src/App.test.tsx
+  h_f276322eb5eb9f 529-530,736-737,755-756,846-847,852-889
+frontend/src/App.tsx
+  h_f276322eb5eb9f 15-16,150,153,231,237-240,277-280,308-312
+frontend/src/components/AppSidebar.test.tsx
+  h_f276322eb5eb9f 41-43,53,61,118-129,142,145-150,152,155-156,169-179
+frontend/src/components/AppSidebar.tsx
+  h_f276322eb5eb9f 1,9,12,33-95,107,122,156-178,201-214
+frontend/src/components/ui/dropdown-menu-popup.tsx
+  h_f276322eb5eb9f 1,4,7-8,14,20-43,48,59-105,133-134,141-142
+frontend/src/components/ui/dropdown-menu.tsx
+  h_f276322eb5eb9f 126
+frontend/src/hooks/use-last-project.test.ts
+  h_f276322eb5eb9f 1-60
+frontend/src/hooks/use-last-project.ts
+  h_f276322eb5eb9f 1-59
+frontend/src/lib/auth.ts
+  h_f276322eb5eb9f 51,114
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "75f01abecc08844ad8ba5769fe35c6ece9c9cbe7",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
