@@ -1,0 +1,21 @@
+.circleci/continue-config.yml
+  s_c465ec1171825f::t_b397b9f6a4d16b 14-15,19,23-26,28-42,55,65,67-68,80,91-92,95-98,139-145,193-194
+.circleci/neon-smoke.sh
+  s_c465ec1171825f::t_e338b05c117f2e 49-50,54-59,61,64-71,74,85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "67fb60268a9a35107b0538e737a207ca0d03632d",
+  "prompts": {},
+  "sessions": {
+    "s_c465ec1171825f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c2d1-3977-7400-9c8a-739d48a178a9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
