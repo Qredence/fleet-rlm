@@ -46,6 +46,20 @@ Give every case a `split` (`train`, `val` or `holdout`) or none, and Fleet share
 same way each time. Cases with the same `lineage` stay in one split. Fleet checks the whole file
 before a run starts and names the first line that is wrong. It refuses files that contain keys.
 
+Dataset rows use strict input validation on both upload and worker execution:
+
+- Boolean fields (`worth_saving`, `existing_memories[].approved`, `needs_skill`, `project`,
+  `strict_json` and `png_nonblank`) require JSON `true` or `false` (quoted strings and `0`/`1`
+  are rejected). Omitting `needs_skill` still infers it from `expected_skill`.
+- `memories` on agent rows must be a list of nonblank strings (omitted or `null` for none; scalar
+  strings and blank or non-string entries are rejected).
+- `action` on memory rows must agree with `worth_saving`: `skip` requires `worth_saving: false`,
+  `insert` and `update` require `worth_saving: true`, and `update` requires at least one entry in
+  `existing_memories`. Omitting `action` selects `insert` when `worth_saving` is `true` and
+  `skip` otherwise.
+- Explicit agent `id` values must be nonblank strings, and effective case IDs (`id` or implicit
+  `row-N` counted over nonblank records) must be unique across the upload.
+
 An agent case runs in a fresh sandbox through the function that runs chat turns, with the same
 tools. Web tools appear when one of its skills allows them, and answer from the case's recorded
 pages.

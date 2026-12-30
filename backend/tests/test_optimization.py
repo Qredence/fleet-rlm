@@ -92,9 +92,29 @@ def test_an_upload_says_what_is_wrong(raw, error):
     [
         ("memory", '{"task":"a","worth_saving":"false"}', "Line 1: worth_saving"),
         ("memory", '{"task":"a","worth_saving":0}', "Line 1: worth_saving"),
+        ("memory", '{"task":"a"}', "Line 1: worth_saving"),
         ("memory", '{"task":"a","worth_saving":false,"action":"insert"}', "action conflicts"),
         ("memory", '{"task":"a","worth_saving":true,"action":"update"}', "existing memory"),
+        (
+            "memory",
+            '{"task":"a","worth_saving":true,"existing_memories":[{"content":"x","approved":"false"}]}',
+            "Line 1: existing_memories.0.approved",
+        ),
+        ("skills", '{"task":"a","needs_skill":"false"}', "Line 1: needs_skill"),
+        ("skills", '{"task":"a","project":"false"}', "Line 1: project"),
         ("agent", '{"task":"a","answer":"a","memories":"text"}', "Line 1: memories"),
+        ("agent", '{"task":"a","answer":"a","memories":[""]}', "Line 1: memories.0"),
+        ("agent", '{"task":"a","answer":"a","memories":[123]}', "Line 1: memories.0"),
+        ("agent", '{"task":"a","answer":"a","id":""}', "Line 1: id"),
+        ("agent", '{"task":"a","answer":"a","id":"   "}', "Line 1: id"),
+        ("agent", '{"task":"a","answer":"a","id":123}', "Line 1: id"),
+        ("agent", '{"answer":"a"}', "Line 1: task"),
+        ("agent", '{"task":"a"}', "Line 1: 'answer' must be a nonempty string"),
+        (
+            "agent",
+            '{"task":"a","verifier":{"type":"json","expected":{"a":1},"strict_json":"false"}}',
+            "Line 1: verifier.strict_json",
+        ),
         (
             "agent",
             '{"task":"a","answer":"a","id":"row-2"}\n\n{"task":"b","answer":"b"}',
@@ -105,6 +125,118 @@ def test_an_upload_says_what_is_wrong(raw, error):
 def test_dataset_rejects_malformed_labels_and_duplicate_ids(program, rows, error):
     with pytest.raises(datasets.DatasetValidationError, match=error):
         datasets.read_dataset(rows.encode(), program)
+
+
+def test_worker_conversions_validate_stored_rows_and_preserve_valid_defaults(settings):
+    registry = skills.SkillRegistry.load(BACKEND_ROOT / "skills")
+
+    # Memory worker conversion: valid false and strict validation on stored rows.
+    valid_memory = programs.memory_examples(
+        [
+            {
+                "task": "Skip",
+                "answer": "No",
+                "worth_saving": False,
+                "existing_memories": [{"content": "prior", "approved": False}],
+            }
+        ]
+    )
+    assert valid_memory[0].worth_saving is False
+    assert valid_memory[0].action == "skip"
+    assert valid_memory[0].existing_memories[0]["status"] == "pending"
+
+    for bad_memory, expected in [
+        ({"task": "a", "worth_saving": "false"}, "Row:1: worth_saving"),
+        ({"task": "a", "worth_saving": False, "action": "insert"}, "action conflicts"),
+        ({"task": "a", "worth_saving": True, "action": "update"}, "existing memory"),
+        (
+            {
+                "task": "a",
+                "worth_saving": True,
+                "existing_memories": [{"content": "x", "approved": "false"}],
+            },
+            "Row:1: existing_memories.0.approved",
+        ),
+    ]:
+        with pytest.raises(datasets.DatasetValidationError, match=expected):
+            programs.memory_examples([bad_memory])
+
+    # Skill worker conversion: explicit false, omitted needs_skill inference, strict booleans.
+    valid_skills = programs.skill_examples(
+        [
+            {"task": "Spreadsheet", "expected_skill": "xlsx", "project": False},
+            {"task": "Plain", "expected_skill": None, "project": False},
+            {"task": "Disabled", "expected_skill": "xlsx", "needs_skill": False},
+        ],
+        registry,
+        settings,
+    )
+    assert [ex.needs_skill for ex in valid_skills] == [True, False, False]
+    assert [ex.expected_skill for ex in valid_skills] == ["xlsx", None, None]
+    assert all(ex.project is False for ex in valid_skills)
+
+    for bad_skill, expected in [
+        ({"task": "a", "needs_skill": "false"}, "Row:1: needs_skill"),
+        ({"task": "a", "project": "false"}, "Row:1: project"),
+    ]:
+        with pytest.raises(datasets.DatasetValidationError, match=expected):
+            programs.skill_examples([bad_skill], registry, settings)
+
+    # Agent worker conversion: omitted/null memories, valid strict_json=False, invalid stored rows.
+    examples, agent_map = programs.agent_cases(
+        [
+            {
+                "task": "One",
+                "verifier": {"type": "json", "expected": {"x": 1}, "strict_json": False},
+            },
+            {"task": "Two", "answer": "ok", "memories": None},
+        ],
+        registry,
+    )
+    assert [ex.case_id for ex in examples] == ["row-1", "row-2"]
+    assert agent_map["row-1"].memories == []
+    assert agent_map["row-2"].memories == []
+
+    for bad_agent, expected in [
+        ([{"task": "a", "answer": "a", "memories": "text"}], "Row:1: memories"),
+        ([{"task": "a", "answer": "a", "memories": [""]}], "Row:1: memories.0"),
+        ([{"task": "a", "answer": "a", "memories": [123]}], "Row:1: memories.0"),
+        ([{"task": "a", "answer": "a", "id": "   "}], "Row:1: id"),
+        ([{"task": "a", "answer": "a", "id": 123}], "Row:1: id"),
+        (
+            [{"task": "a", "answer": "a", "id": "row-2"}, {"task": "b", "answer": "b"}],
+            "Row:2: the ID 'row-2' is used twice",
+        ),
+    ]:
+        with pytest.raises((datasets.DatasetValidationError, ValueError), match=expected):
+            programs.agent_cases(bad_agent, registry)
+
+
+async def test_rejected_dataset_upload_returns_422_without_persisting(offline, monkeypatch):
+    begins = 0
+
+    @asynccontextmanager
+    async def fail_begin():
+        nonlocal begins
+        begins += 1
+        raise AssertionError("Rejected dataset uploads must not open a DB write transaction")
+        yield
+
+    monkeypatch.setattr(offline.store, "begin", fail_begin)
+    start_run = AsyncMock()
+    monkeypatch.setattr(optimize_runs, "start", start_run)
+
+    response = await offline.client.post(
+        f"{URL}/datasets",
+        data={"program": "memory", "name": "Bad upload"},
+        files={"file": ("bad.jsonl", b'{"task":"a","worth_saving":"false"}\n')},
+    )
+
+    assert response.status_code == 422
+    assert "Line 1: worth_saving" in response.json()["detail"]
+    assert begins == 0
+    assert offline.store.checkouts == 0
+    start_run.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
