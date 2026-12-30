@@ -38,6 +38,9 @@ function renderSidebar(
 ) {
   const user = userEvent.setup()
   const onCreateInProject = vi.fn()
+  const onNewThread = vi.fn()
+  const onSettings = vi.fn()
+  const onThemeChange = vi.fn()
   const onSignOut = options.onSignOut ?? vi.fn()
   render(
     <MemoryRouter>
@@ -47,7 +50,7 @@ function renderSidebar(
           authMode={options.authMode ?? 'local'}
           onSignOut={onSignOut}
           sessions={sessions} changing={false} error="" running={null} theme="system"
-          onThemeChange={vi.fn()} onSettings={vi.fn()}
+          onThemeChange={onThemeChange} onSettings={onSettings} onNewThread={onNewThread}
           projects={projectRows} onCreateProject={vi.fn()} onRenameProject={vi.fn()} onArchiveProject={vi.fn()}
           onCreateInProject={onCreateInProject}
         />
@@ -55,7 +58,7 @@ function renderSidebar(
       </SidebarProvider>
     </MemoryRouter>,
   )
-  return { user, onCreateInProject, onSignOut }
+  return { user, onCreateInProject, onNewThread, onSettings, onThemeChange, onSignOut }
 }
 
 const projectsNav = () => screen.getByRole('navigation', { name: 'Projects' })
@@ -112,8 +115,18 @@ describe('AppSidebar projects', () => {
     expect(screen.queryByRole('navigation', { name: 'Projects' })).toBeNull()
   })
 
-  it('hides Optimization for non-admins and shows user identity and Sign out in neon_auth mode', async () => {
-    const { user, onSignOut } = renderSidebar(projects, {
+  it('places New thread first in Main navigation and triggers onNewThread on click', async () => {
+    const { user, onNewThread } = renderSidebar()
+    const mainNav = screen.getByRole('navigation', { name: 'Main navigation' })
+    const items = within(mainNav).getAllByRole('listitem')
+    expect(items[0].textContent).toContain('New thread')
+
+    await user.click(within(mainNav).getByRole('button', { name: 'New thread' }))
+    expect(onNewThread).toHaveBeenCalledOnce()
+  })
+
+  it('hides Optimization for non-admins and exposes Settings, Theme, and Log out from the user dropdown in neon_auth mode', async () => {
+    const { user, onSignOut, onSettings } = renderSidebar(projects, {
       authMode: 'neon_auth',
       principal: {
         user_id: 'neon:usr_1',
@@ -126,14 +139,21 @@ describe('AppSidebar projects', () => {
     })
 
     expect(screen.queryByRole('link', { name: 'Optimization' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
     expect(screen.getByText('Alice')).toBeTruthy()
     expect(screen.getByText('alice@example.com')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+
+    const accountTrigger = screen.getByRole('button', { name: /Alice/ })
+    await user.click(accountTrigger)
+    expect(await screen.findByRole('menuitem', { name: 'Settings' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /Theme/ })).toBeTruthy()
+    await user.click(screen.getByRole('menuitem', { name: 'Log out' }))
     expect(onSignOut).toHaveBeenCalledOnce()
+    expect(onSettings).not.toHaveBeenCalled()
   })
 
-  it('shows Optimization for admins and hides Sign out in local mode', () => {
-    renderSidebar(projects, {
+  it('shows Optimization for admins, switches Theme from the submenu, and hides Log out in local mode', async () => {
+    const { user, onThemeChange } = renderSidebar(projects, {
       authMode: 'local',
       principal: {
         user_id: 'fleet:workspace',
@@ -146,5 +166,16 @@ describe('AppSidebar projects', () => {
     })
     expect(screen.getByRole('link', { name: 'Optimization' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Preferences' }))
+    expect(await screen.findByRole('menuitem', { name: 'Settings' })).toBeTruthy()
+    const themeTrigger = screen.getByRole('menuitem', { name: /Theme/ })
+    expect(screen.queryByRole('menuitem', { name: 'Log out' })).toBeNull()
+    themeTrigger.focus()
+    await user.keyboard('{ArrowRight}')
+    const darkOption = await screen.findByRole('menuitemradio', { name: 'Dark' })
+    darkOption.focus()
+    await user.keyboard('{Enter}')
+    expect(onThemeChange).toHaveBeenCalledWith('dark')
   })
 })

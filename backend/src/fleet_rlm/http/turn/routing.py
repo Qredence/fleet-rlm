@@ -5,7 +5,6 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-import dspy
 from mlflow.entities import LiveSpan
 
 from ... import db as store
@@ -80,31 +79,39 @@ async def route_turn_skills(
     pinned = pinned_skills_for_request(registry, turn.pinned_skills)
     if all(skill in pinned for skill in registry.available_skills(effective)):
         return build_selection(pinned, pins=pinned)
-    remaining = turn.deadline - asyncio.get_running_loop().time()
+    loop = asyncio.get_running_loop()
+    remaining = turn.deadline - loop.time()
+    if remaining <= 0:
+        raise TimeoutError("Turn timed out before skill routing")
     seconds = min(_SKILL_ROUTING_SECONDS, remaining / 2)
     model_name = effective.decision_model
     try:
-        with dspy.context(disable_history=True):
-            async with (
-                asyncio.timeout(seconds),
-                open_decision_lm(runtime, turn.account, effective) as lm,
-            ):
-                model_name = lm.model
-                return await select_skills_async(
-                    effective,
-                    registry,
-                    turn.prompt,
-                    turn.pinned_skills,
-                    prior_turns=prior_turns,
-                    project=True,
-                    files=[{"path": file.path, "kind": file.kind} for file in files]
-                    + [
-                        {"path": entry["project_path"], "kind": "input"}
-                        for entry in selected_inputs
-                    ],
-                    decision_lm=lm,
-                    state=state,
-                )
+        async with (
+            asyncio.timeout(seconds),
+            open_decision_lm(runtime, turn.account, effective) as lm,
+        ):
+            model_name = lm.model
+            selection = await select_skills_async(
+                effective,
+                registry,
+                turn.prompt,
+                turn.pinned_skills,
+                prior_turns=prior_turns,
+                project=True,
+                files=[{"path": file.path, "kind": file.kind} for file in files]
+                + [{"path": entry["project_path"], "kind": "input"} for entry in selected_inputs],
+                decision_lm=lm,
+                state=state,
+            )
     except Exception as error:
+        if loop.time() >= turn.deadline:
+            if isinstance(error, TimeoutError):
+                raise
+            raise TimeoutError("Turn timed out during skill routing") from error
+        if (task := asyncio.current_task()) is not None and task.cancelling() > 0:
+            raise asyncio.CancelledError from error
         _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)
         return unavailable_skill_selection(registry, turn.pinned_skills, model_name)
+    if loop.time() >= turn.deadline:
+        raise TimeoutError("Turn timed out during skill routing")
+    return selection

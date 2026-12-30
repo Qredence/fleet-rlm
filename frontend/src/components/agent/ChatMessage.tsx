@@ -1,8 +1,8 @@
-import { FolderUp, Terminal } from 'lucide-react'
+import { FolderUp } from 'lucide-react'
 import { lazy } from 'react'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Button } from '@/components/ui/button'
-import { Message, MessageContent, MessageHeader } from '@/components/ui/message'
+import { Message, MessageContent, MessageFooter } from '@/components/ui/message'
 import type { FleetApi, Session } from '@/lib/api'
 import type { FleetMessage } from '@/lib/messages'
 import { answerDraft, answerText, type SaveDraft } from '@/lib/save-draft'
@@ -60,10 +60,15 @@ function Answer({ message, turn, live, pending, context }: {
   const text = !pending && answerText(message)
   return (
     <>
-      <MessageHeader className="gap-2 px-0">
-        <Terminal className="size-4" aria-hidden="true" /> Fleet
-        {text && (
-          <Button variant="ghost" size="xs" className="ml-auto"
+      <MessageParts
+        parts={message.parts} live={live}
+        preview={openFile} download={download}
+        downloadSource={(id, path) => api.downloadProjectFile(projectId, { id, path })}
+        refine={() => api.refineTurn(session.id, message.id)}
+      />
+      {text && (
+        <MessageFooter className="px-0">
+          <Button variant="ghost" size="xs" className="-ml-1.5"
             aria-label={`Save answer ${turn} to project as a note`}
             onClick={(event) => {
               const trigger = event.currentTarget
@@ -71,14 +76,8 @@ function Answer({ message, turn, live, pending, context }: {
             }}>
             <FolderUp data-icon="inline-start" /> Save to project
           </Button>
-        )}
-      </MessageHeader>
-      <MessageParts
-        parts={message.parts} live={live}
-        preview={openFile} download={download}
-        downloadSource={(id, path) => api.downloadProjectFile(projectId, { id, path })}
-        refine={() => api.refineTurn(session.id, message.id)}
-      />
+        </MessageFooter>
+      )}
     </>
   )
 }

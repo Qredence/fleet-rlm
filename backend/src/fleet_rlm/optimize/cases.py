@@ -6,7 +6,7 @@ from concurrent.futures import Future
 from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field
 from threading import Lock, Thread
-from typing import Any, NoReturn, cast
+from typing import Any, cast
 from uuid import uuid4
 
 import dspy
@@ -153,15 +153,6 @@ def case_loop(settings: Settings) -> Generator[Run]:
             raise state.teardown_errors[0]
 
 
-class _ExecutionRules:
-    """DSPy reads the interpreter's rules when it builds a program. Each run brings its own."""
-
-    execution_instructions = interpreter.DaytonaCodeInterpreter.execution_instructions
-
-    def __call__(self) -> NoReturn:
-        raise RuntimeError("Each case runs in its own sandbox")
-
-
 class AgentCases(dspy.Module):
     """The agent as one DSPy program, so Evaluate scores it and GEPA rewrites its prompts."""
 
@@ -174,8 +165,7 @@ class AgentCases(dspy.Module):
         state: dict[str, Any] | None = None,
     ) -> None:
         super().__init__()
-        with dspy.context(interpreter_factory=_ExecutionRules()):
-            self.rlm = rlm.build_program(settings, [], sub_lm=sub_lm, optimized_state=state)
+        self.rlm = rlm.build_program(settings, [], sub_lm=sub_lm, optimized_state=state)
         # GEPA copies the program for each candidate. A function is shared by the copies.
         self._solve = lambda program, task, case_id: run(
             lambda daytona: solve(settings, sub_lm, program, task, cases[case_id], daytona=daytona)

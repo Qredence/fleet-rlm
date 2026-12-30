@@ -300,17 +300,19 @@ class SkillRouter(dspy.Module):
         return dspy.Prediction(selected_skills=selected, skill_scores=scores)
 
     def forward(self, task: str) -> dspy.Prediction:
-        return self._collect([predictor(task=task) for predictor in self.batches])
+        with dspy.context(disable_history=True):
+            return self._collect([predictor(task=task) for predictor in self.batches])
 
     async def aforward(self, task: str) -> dspy.Prediction:
         lm = _no_retry_lm(dspy.settings.lm)
         kwargs = {"lm": lm} if lm is not None else {}
         try:
-            async with asyncio.TaskGroup() as group:
-                tasks = [
-                    group.create_task(predictor.acall(task=task, **kwargs))
-                    for predictor in self.batches
-                ]
+            with dspy.context(disable_history=True):
+                async with asyncio.TaskGroup() as group:
+                    tasks = [
+                        group.create_task(predictor.acall(task=task, **kwargs))
+                        for predictor in self.batches
+                    ]
         except* Exception as group_error:
             if len(group_error.exceptions) == 1:
                 raise group_error.exceptions[0] from None
@@ -383,7 +385,7 @@ async def select_skills_async(
             pins=tuple(skill.name for skill in pins),
             project=project,
         )
-        with dspy.context(lm=lm):
+        with dspy.context(lm=lm, disable_history=True):
             result = router(task=context) if blocking else await router.acall(task=context)
         automatic = set(result.selected_skills)
         active = pins + tuple(skill for skill in available if skill.name in automatic)

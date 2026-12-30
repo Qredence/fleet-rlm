@@ -534,7 +534,7 @@ def test_a_case_that_stops_with_an_error_scores_zero(settings, local_sandbox, mo
 def test_reanchor_tunes_the_memory_gate(settings, monkeypatch):
     # The gate is sure of 0.45, below its default threshold, for every turn worth saving.
     lm = FakeMemoryLM(remember=0.45).copy(model=EXACT_MODEL)
-    monkeypatch.setattr(dspy, "LM", lambda _model: lm)
+    monkeypatch.setattr(dspy, "LM", lambda _model, **_kwargs: lm)
     result, _ = _run(_job(settings, "memory", _memory_rows()))
 
     assert result["scores"]["after"] > result["scores"]["before"]
@@ -571,7 +571,7 @@ def test_reanchor_tunes_the_skill_selector(settings, monkeypatch):
         return 0.45 if wanted else 0.05
 
     lm = FakeSkillLM(registry, route)
-    monkeypatch.setattr(dspy, "LM", lambda _model: lm)
+    monkeypatch.setattr(dspy, "LM", lambda _model, **_kwargs: lm)
     rows = [
         {
             "task": f"{'Plot a chart' if wanted else 'Say hello'} {index}",
@@ -589,7 +589,7 @@ def test_reanchor_tunes_the_skill_selector(settings, monkeypatch):
 
 
 def test_a_gate_is_tuned_only_for_an_exact_model(settings, monkeypatch):
-    monkeypatch.setattr(dspy, "LM", lambda _model: FakeMemoryLM())
+    monkeypatch.setattr(dspy, "LM", lambda _model, **_kwargs: FakeMemoryLM())
     with pytest.raises(ValueError, match="Choose an exact decision model"):
         _run(_job(settings, "memory", _memory_rows()))
     result, _ = _run(_job(settings, "memory", _memory_rows(), kind="evaluate"))
@@ -1150,6 +1150,146 @@ async def test_memory_approval_stays_independent_of_reanchor_threshold(settings,
     )
     assert below.action == "insert" and below.approved is False
     assert at_threshold.action == "insert" and at_threshold.approved is True
+
+
+def test_worker_tracked_records_redacted_traces_and_keeps_active_callback(
+    settings, trace_uri, monkeypatch
+):
+    import importlib
+    from concurrent.futures import ThreadPoolExecutor
+
+    import mlflow
+    from mlflow.dspy.callback import MlflowCallback
+
+    from fleet_rlm import tracing
+
+    mlflow_dspy_autolog = importlib.import_module("mlflow.dspy.autolog")
+    env_canary = "sk-worker-env-canary-9876543210"
+    provider_canary = "opaque-worker-provider-secret-1234567890"
+    media_canary = "Z" * 128
+    experiment_name = f"worker-trace-{uuid4().hex[:8]}"
+    tracked_settings = settings.model_copy(
+        update={
+            "mlflow_tracking_uri": trace_uri,
+            "mlflow_experiment": experiment_name,
+            "llm_api_key": SecretStr(env_canary),
+        }
+    )
+    job = _job(tracked_settings, "memory", [])
+    job.providers["decision_model"] = llm.RoleModelConfig(
+        model="jev-1.14.0", dialect="typesafe", api_key=provider_canary
+    )
+
+    class EchoLM(DummyLM):
+        def __init__(self):
+            super().__init__([], follow_examples=True)
+
+        def _use_example(self, _messages):
+            answer = f"ok {env_canary} {provider_canary} data:image/png;base64,{media_canary}"
+            return self._format_answer_fields({"answer": answer})
+
+    program = dspy.Predict("question -> answer")
+    devset = [
+        dspy.Example(
+            question=f"q-{i} {env_canary} {provider_canary}",
+            answer="ok",
+        ).with_inputs("question")
+        for i in range(4)
+    ]
+
+    with (
+        dspy.context(track_usage=dspy.settings.track_usage),
+        worker._tracked(tracked_settings, job) as run_id,
+    ):
+        assert run_id is not None
+        active_cb = mlflow_dspy_autolog._active_callback()
+        assert isinstance(active_cb, tracing.FleetMlflowCallback)
+        # Worker threads without ContextVar propagation still inherit bounded capture & secrets
+        # and MUST see FleetMlflowCallback (never an un-redacted stock MlflowCallback).
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            thread_bounded = pool.submit(tracing.bounded_capture).result()
+            thread_payload = pool.submit(
+                tracing.payload, {"secret": provider_canary, "env": env_canary}
+            ).result()
+            thread_callbacks = pool.submit(lambda: list(dspy.settings.callbacks)).result()
+            plain_lm = EchoLM()
+            plain_pred = pool.submit(
+                lambda: dspy.Predict("question -> answer")(
+                    question=f"plain-thread {env_canary} {provider_canary}", lm=plain_lm
+                )
+            ).result()
+        assert plain_pred.answer.startswith("ok ")
+        assert thread_bounded is True
+        assert provider_canary not in json.dumps(thread_payload)
+        assert env_canary not in json.dumps(thread_payload)
+        assert not any(type(cb) is MlflowCallback for cb in thread_callbacks)
+        assert any(isinstance(cb, tracing.FleetMlflowCallback) for cb in thread_callbacks)
+        with dspy.context(lm=EchoLM()):
+            result = dspy.Evaluate(
+                devset=devset,
+                metric=lambda _ex, _pred, _trace=None: 1.0,
+                num_threads=4,
+            )(program)
+            assert result.score == 100.0
+
+        # Nested without_tracing(process_wide=True) suppresses plain-thread callbacks and restores
+        # FleetMlflowCallback cleanly on exit.
+        with tracing.without_tracing(process_wide=True):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                suppressed_callbacks = pool.submit(lambda: list(dspy.settings.callbacks)).result()
+            assert not any(isinstance(cb, MlflowCallback) for cb in suppressed_callbacks)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            restored_callbacks = pool.submit(lambda: list(dspy.settings.callbacks)).result()
+        assert any(isinstance(cb, tracing.FleetMlflowCallback) for cb in restored_callbacks)
+
+    assert not any(isinstance(cb, MlflowCallback) for cb in dspy.settings.callbacks)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        post_thread_callbacks = pool.submit(lambda: list(dspy.settings.callbacks)).result()
+    assert not any(isinstance(cb, MlflowCallback) for cb in post_thread_callbacks)
+    experiment = mlflow.MlflowClient(tracking_uri=trace_uri).get_experiment_by_name(experiment_name)
+    assert experiment is not None
+    traces = mlflow.search_traces(
+        locations=[experiment.experiment_id],
+        return_type="list",
+    )
+    assert len(traces) >= 5
+    serialized = "\n".join(trace.to_json() for trace in traces)
+    assert env_canary not in serialized
+    assert provider_canary not in serialized
+    assert media_canary not in serialized
+
+    # Partial autolog failure after installing stock MlflowCallback must not leave it globally,
+    # even if mlflow.dspy.autolog(disable=True) also raises.
+    def partial_autolog(**kwargs):
+        if not kwargs.get("disable"):
+            dspy.configure(callbacks=[*dspy.settings.callbacks, MlflowCallback()])
+            raise RuntimeError("safe_patch failed")
+        raise RuntimeError("disable also failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mlflow.dspy, "autolog", partial_autolog)
+        with worker._tracked(tracked_settings, job) as partial_run_id:
+            assert partial_run_id is None
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                after_partial = pool.submit(lambda: list(dspy.settings.callbacks)).result()
+            assert not any(isinstance(cb, MlflowCallback) for cb in after_partial)
+
+    # Failed start_run must not leave autolog armed and must suppress spans on worker threads.
+    autolog_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(mlflow.dspy, "autolog", lambda **kwargs: autolog_calls.append(kwargs))
+    monkeypatch.setattr(
+        mlflow, "start_run", lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("mlflow down"))
+    )
+    with worker._tracked(tracked_settings, job) as failed_run_id:
+        assert failed_run_id is None
+        assert autolog_calls == []
+        with ThreadPoolExecutor(max_workers=1) as pool:
+
+            def start_root_span_in_thread() -> object:
+                with tracing.span("fleet.rlm.run", root=True) as root_span:
+                    return root_span
+
+            assert pool.submit(start_root_span_in_thread).result() is None
 
 
 @pytest.fixture

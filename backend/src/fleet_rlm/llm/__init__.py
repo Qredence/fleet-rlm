@@ -18,10 +18,15 @@ from .dialects import PROVIDER_DIALECTS
 from .endpoints import EndpointValidationError, validate_endpoint_url
 from .factory import (
     KEYLESS_API_KEY,
+    OwnedLMs,
     RoleModelConfig,
     build_dspy_lm,
     close_lm,
+    drain_pending_lm_closes,
+    is_ambient_lm,
     is_floating_decision_model,
+    is_timeout_error,
+    iter_error_chain,
     optimizer_secrets,
     parse_provider_model,
     resolve_decision_lm,

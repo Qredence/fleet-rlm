@@ -1,10 +1,10 @@
 import { Settings2 } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger,
 } from '@/components/ui/combobox'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { Slider } from '@/components/ui/slider'
 import type { ChatModel, LLMProviderDialect, ModelCatalog, SessionUpdate } from '@/lib/api'
 import { effortLabels, modelName } from '@/lib/model-name'
 import type { ModelSelectorProps } from './ModelSelector'
@@ -61,7 +61,6 @@ export function ModelPicker({ api, model, disabled, saving, onChange, effort, al
 
   function changeEffort(changes: SessionUpdate) {
     chose.current = true
-    setOpen(false)
     effort?.onChange(changes)
   }
 
@@ -150,23 +149,49 @@ function EffortChoice({ model, disabled, onChange }: {
   disabled: boolean
   onChange: (changes: SessionUpdate) => void
 }) {
-  const labelId = useId()
+  const committedIndex = model.effort ? Math.max(0, model.efforts.indexOf(model.effort) + 1) : 0
+  const draftKey = `${model.id}:${model.effort ?? 'default'}`
+  const [draft, setDraft] = useState<{ key: string; index: number } | null>(null)
+  const [prevDisabled, setPrevDisabled] = useState(disabled)
+  if (prevDisabled !== disabled) {
+    setPrevDisabled(disabled)
+    if (!disabled) setDraft(null)
+  }
+  const value = draft?.key === draftKey ? draft.index : committedIndex
+
+  function commit(index: number) {
+    if (index === committedIndex) {
+      setDraft(null)
+      return
+    }
+    setDraft({ key: draftKey, index })
+    if (index === 0) {
+      onChange({ reasoning_override: null })
+      return
+    }
+    const effort = model.efforts[index - 1]
+    if (effort) onChange({ reasoning_override: { model: model.id, effort } })
+  }
+
   return (
-    <div className="flex shrink-0 flex-col gap-1 border-t p-2">
-      <span id={labelId} className="px-1 text-xs text-muted-foreground">Thinking effort</span>
-      <ToggleGroup
-        aria-labelledby={labelId} size="sm" spacing={0.5} disabled={disabled} className="w-full flex-wrap" value={[model.effort ?? 'default']}
-        onValueChange={([value]) => {
-          const effort = model.efforts.find((item) => item === value)
-          if (value === 'default') onChange({ reasoning_override: null })
-          else if (effort) onChange({ reasoning_override: { model: model.id, effort } })
+    <div className="shrink-0 border-t p-2">
+      <Slider
+        variant="pips"
+        label="Thinking effort"
+        busy={disabled}
+        className="bg-background"
+        value={value}
+        min={0}
+        max={model.efforts.length}
+        step={1}
+        formatValue={(index) => {
+          const effort = index > 0 ? model.efforts[index - 1] : undefined
+          return effort ? effortLabels[effort] : 'Default'
         }}
-      >
-        <ToggleGroupItem value="default" className="px-1.5 text-xs">Default</ToggleGroupItem>
-        {model.efforts.map((effort) => (
-          <ToggleGroupItem key={effort} value={effort} className="px-1.5 text-xs">{effortLabels[effort]}</ToggleGroupItem>
-        ))}
-      </ToggleGroup>
+        onChange={(index) => setDraft({ key: draftKey, index })}
+        onValueCommit={commit}
+        onValueCancel={() => setDraft(null)}
+      />
     </div>
   )
 }

@@ -29,7 +29,7 @@ from dspy.utils.dummies import DummyLM
 from sqlalchemy import create_engine
 from sqlalchemy.exc import DataError
 from starlette.requests import ClientDisconnect
-from support.models import PromptCapture
+from support.models import BlockedModel, IdleInterpreter, PromptCapture
 from support.sandbox import LocalSandbox
 from support.workspace import PAYLOAD, OfflineStorage
 
@@ -42,11 +42,50 @@ from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import dependencies
 from fleet_rlm.http.turn import execution as turns
 from fleet_rlm.http.turn import workspace as turn_workspace
+from fleet_rlm.http.turn.state import TurnPermit
 from fleet_rlm.storage import (
     ObjectStorage,
     StorageError,
     StorageIntegrityError,
 )
+
+
+def chat_connection(path, disconnected, *, spec_version="2.4", fail_send=True):
+    """Build raw ASGI arguments for a chat request whose client leaves at `disconnected`."""
+    request_sent = False
+    sent: list[dict] = []
+
+    async def receive():
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {
+                "type": "http.request",
+                "body": json.dumps(PAYLOAD).encode(),
+                "more_body": False,
+            }
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if fail_send and disconnected.is_set():
+            raise OSError("Client disconnected")
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": spec_version},
+        "method": "POST",
+        "scheme": "https",
+        "path": path,
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"authorization", b"Bearer offline-token"),
+            (b"content-type", b"application/json"),
+        ],
+    }
+    return (scope, receive, send), sent
 
 
 async def test_thread_upload_chat_replay_and_retry_deletion(offline, monkeypatch, tmp_path):
@@ -557,41 +596,13 @@ async def test_disconnect_aborts_context_and_cancels_run(
         id="worker-1", write_stdin=write_stdin, stream_logs=logs, delete=AsyncMock()
     )
     sandbox.process = SimpleNamespace(start=AsyncMock(return_value=worker), kill_all=AsyncMock())
-    request_sent = False
-
-    async def receive():
-        nonlocal request_sent
-        if not request_sent:
-            request_sent = True
-            return {
-                "type": "http.request",
-                "body": json.dumps(PAYLOAD).encode(),
-                "more_body": False,
-            }
-        await disconnected.wait()
-        return {"type": "http.disconnect"}
-
-    sent = []
-
-    async def send(message):
-        if disconnected.is_set() and asgi_version == "2.4":
-            raise OSError("Client disconnected")
-        sent.append(message)
-
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0", "spec_version": asgi_version},
-        "method": "POST",
-        "scheme": "https",
-        "path": f"{offline.base}/chat",
-        "root_path": "",
-        "query_string": b"",
-        "headers": [
-            (b"authorization", b"Bearer offline-token"),
-            (b"content-type", b"application/json"),
-        ],
-    }
-    request = asyncio.create_task(api.app(scope, receive, send))
+    connection, sent = chat_connection(
+        f"{offline.base}/chat",
+        disconnected,
+        spec_version=asgi_version,
+        fail_send=asgi_version == "2.4",
+    )
+    request = asyncio.create_task(api.app(*connection))
     try:
         await asyncio.wait_for(executing.wait(), timeout=3)
         root_id = offline.store.active
@@ -800,6 +811,374 @@ async def test_session_conflict_retries_once_and_releases_capacity(offline, monk
     assert response.status_code == 200 and "Recovered" in response.text
 
 
+async def test_orphan_exiting_before_finalization_keeps_turn_permit():
+    slots = asyncio.BoundedSemaphore(1)
+    await slots.acquire()
+    permit = TurnPermit(slots)
+    worker = asyncio.get_running_loop().create_future()
+    permit.defer_to(worker)
+
+    worker.set_result(None)
+    await asyncio.sleep(0)  # Run worker completion callbacks before finalization.
+    assert slots.locked()
+
+    permit.release()
+    permit.release()
+    assert not slots.locked()
+
+
+async def test_cancelled_blocked_sync_lm_holds_turn_semaphore_until_orphan_exits(
+    offline, monkeypatch, caplog, tmp_path
+):
+    from time import monotonic
+
+    monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
+    monkeypatch.setattr(chat_routes, "_CHAT_ADMISSION_SECONDS", 0.1)
+    offline.sandbox.process = LocalSandbox(tmp_path)
+    slots = asyncio.Semaphore(1)
+    grace = 0.2
+    runtime = replace(
+        api.app.state.runtime,
+        turn_semaphore=slots,
+        settings=offline.settings.model_copy(update={"turn_cancel_grace_seconds": grace}),
+    )
+    api.app.state.runtime = runtime
+
+    blocked = BlockedModel()
+    open_chat_model = turns.open_chat_model
+    monkeypatch.setattr(turns, "open_chat_model", blocked.open_chat_model)
+
+    disconnected = asyncio.Event()
+    connection, sent = chat_connection(f"{offline.base}/chat", disconnected)
+
+    caplog.clear()
+    request_task = asyncio.create_task(api.app(*connection))
+    try:
+        async with asyncio.timeout(3):
+            while not blocked.entered.is_set():
+                await asyncio.sleep(0.01)
+        started_cancel = monotonic()
+        disconnected.set()
+        await asyncio.gather(
+            asyncio.wait_for(request_task, timeout=grace + 2), return_exceptions=True
+        )
+        elapsed = monotonic() - started_cancel
+        assert elapsed < grace + 1.0
+        # The orphaned thread keeps its concurrency slot until exit, while DB/Run finalize now.
+        assert slots._value == 0
+        assert not blocked.closed.is_set()
+        assert runtime.orphaned_turn_workers == 1
+        assert "orphaned_turn_worker" in caplog.text
+        assert offline.finish.await_count == 1
+        assert offline.finish.await_args.kwargs["status"] == "cancelled"
+        assert offline.store.checkouts == 0
+        frames_after_cancel = len(sent)
+
+        # While the orphan is still running, worker concurrency capacity remains accounted for.
+        busy = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+        assert busy.status_code == 503
+    finally:
+        blocked.release.set()
+
+    async with asyncio.timeout(3):
+        while runtime.orphaned_turn_workers > 0:
+            await asyncio.sleep(0.01)
+    assert slots._value == 1
+    assert blocked.closed.is_set()
+    assert runtime.orphaned_turn_workers == 0
+    assert offline.finish.await_count == 1
+    assert len(sent) == frames_after_cancel
+
+    # Once the orphan exits, capacity is restored cleanly for subsequent turns.
+    monkeypatch.setattr(turns, "open_chat_model", open_chat_model)
+    monkeypatch.setattr(
+        agent,
+        "run_workspace_task",
+        AsyncMock(
+            return_value=dspy.Prediction(answer="Admitted", history=dspy.History(messages=[]))
+        ),
+    )
+    admitted = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+    assert admitted.status_code == 200 and "Admitted" in admitted.text
+    assert slots._value == 1
+    assert offline.finish.await_count == 2
+
+
+async def test_turn_deadline_blocked_sync_lm_times_out_and_defers_lm_close(
+    offline, monkeypatch, caplog
+):
+    from time import monotonic
+
+    monkeypatch.setattr(chat_routes, "_CHAT_ADMISSION_SECONDS", 0.1)
+    slots = asyncio.Semaphore(1)
+    grace = 0.2
+    deadline_settings = offline.settings.model_copy(update={"turn_cancel_grace_seconds": grace})
+    # Turn admission computes deadline = loop.time() + stale_run_timeout_seconds - margin (>= 5s).
+    deadline_settings.stale_run_timeout_seconds = 5.8  # type: ignore[assignment]
+    runtime = replace(api.app.state.runtime, turn_semaphore=slots, settings=deadline_settings)
+    api.app.state.runtime = runtime
+
+    blocked = BlockedModel()
+    monkeypatch.setattr(turns, "open_chat_model", blocked.open_chat_model)
+    monkeypatch.setattr(
+        turns,
+        "make_interpreter_factory",
+        lambda *_args, **_kwargs: IdleInterpreter,
+    )
+
+    caplog.clear()
+    started = monotonic()
+    try:
+        response = await asyncio.wait_for(
+            offline.client.post(f"{offline.base}/chat", json=PAYLOAD), timeout=grace + 3.0
+        )
+        elapsed = monotonic() - started
+        assert blocked.entered.is_set()
+        assert response.status_code == 200
+        assert "Turn timed out" in response.text
+        assert elapsed < grace + 1.5
+        assert slots._value == 0
+        assert not blocked.closed.is_set()
+        assert runtime.orphaned_turn_workers == 1
+        assert "orphaned_turn_worker" in caplog.text
+        assert offline.finish.await_count == 1
+        assert offline.finish.await_args.kwargs["status"] == "failed"
+        assert offline.finish.await_args.kwargs["retire_sandbox_id"] == "test-sandbox"
+        assert offline.store.checkouts == 0
+        busy = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+        assert busy.status_code == 503
+    finally:
+        blocked.release.set()
+
+    async with asyncio.timeout(3):
+        while runtime.orphaned_turn_workers > 0:
+            await asyncio.sleep(0.01)
+    assert slots._value == 1
+    assert blocked.closed.is_set()
+    assert runtime.orphaned_turn_workers == 0
+    assert offline.finish.await_count == 1
+
+
+async def test_daytona_client_timeout_retires_sandbox_and_reports_turn_timed_out(
+    offline, monkeypatch, tmp_path
+):
+    sandbox = LocalSandbox(tmp_path)
+    offline.sandbox.process = sandbox
+    original_start = sandbox.start
+
+    async def start_with_timeout(*args, **kwargs):
+        handle = await original_start(*args, **kwargs)
+
+        async def always_timeout(*, cursor, encoding):
+            del cursor, encoding
+            raise interpreter.ClientTimeoutError("stream timed out")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(handle, "stream_logs", always_timeout)
+        return handle
+
+    monkeypatch.setattr(sandbox, "start", start_with_timeout)
+    response = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+    assert response.status_code == 200
+    assert "Turn timed out" in response.text
+    final = offline.finish.await_args.kwargs
+    assert final["status"] == "failed"
+    assert final["retire_sandbox_id"] == "test-sandbox"
+    (details,) = [part for part in final["ui_parts"] if part["type"] == "data-turn-details"]
+    assert details["data"]["completion"] == "timeout"
+    offline.daytona.v2.delete.assert_awaited_once_with("test-sandbox", timeout=30)
+
+
+class FailingAbortInterpreter(IdleInterpreter):
+    async def abort(self) -> None:
+        raise interpreter.SandboxCleanupError("root kill failed")
+
+
+async def test_turn_deadline_cleanup_exception_group_reports_timeout_and_retires_sandbox(
+    offline, monkeypatch
+):
+    deadline_settings = offline.settings.model_copy(update={"turn_cancel_grace_seconds": 0.2})
+    deadline_settings.stale_run_timeout_seconds = 5.4  # type: ignore[assignment]
+    api.app.state.runtime = replace(api.app.state.runtime, settings=deadline_settings)
+
+    blocked = BlockedModel()
+    monkeypatch.setattr(turns, "open_chat_model", blocked.open_chat_model)
+
+    monkeypatch.setattr(
+        turns,
+        "make_interpreter_factory",
+        lambda *_args, **_kwargs: FailingAbortInterpreter,
+    )
+
+    try:
+        response = await asyncio.wait_for(
+            offline.client.post(f"{offline.base}/chat", json=PAYLOAD), timeout=3.0
+        )
+        assert response.status_code == 200
+        assert "Turn timed out" in response.text
+        final = offline.finish.await_args.kwargs
+        assert final["status"] == "failed"
+        assert final["retire_sandbox_id"] == "test-sandbox"
+        (details,) = [part for part in final["ui_parts"] if part["type"] == "data-turn-details"]
+        assert details["data"]["completion"] == "timeout"
+        offline.daytona.v2.delete.assert_awaited_once_with("test-sandbox", timeout=30)
+    finally:
+        blocked.release.set()
+    async with asyncio.timeout(3):
+        while api.app.state.runtime.orphaned_turn_workers > 0:
+            await asyncio.sleep(0.01)
+
+
+async def test_disconnect_cleanup_exception_group_stays_cancelled_and_retires_sandbox(
+    offline, monkeypatch
+):
+    monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
+    api.app.state.runtime = replace(
+        api.app.state.runtime,
+        settings=offline.settings.model_copy(update={"turn_cancel_grace_seconds": 0.2}),
+    )
+
+    blocked = BlockedModel()
+    monkeypatch.setattr(turns, "open_chat_model", blocked.open_chat_model)
+
+    monkeypatch.setattr(
+        turns,
+        "make_interpreter_factory",
+        lambda *_args, **_kwargs: FailingAbortInterpreter,
+    )
+
+    disconnected = asyncio.Event()
+    connection, _sent = chat_connection(f"{offline.base}/chat", disconnected)
+    request_task = asyncio.create_task(api.app(*connection))
+    try:
+        async with asyncio.timeout(3):
+            while not blocked.entered.is_set():
+                await asyncio.sleep(0.01)
+        disconnected.set()
+        await asyncio.gather(asyncio.wait_for(request_task, timeout=3.0), return_exceptions=True)
+        final = offline.finish.await_args.kwargs
+        assert final["status"] == "cancelled"
+        assert final["retire_sandbox_id"] == "test-sandbox"
+        (details,) = [part for part in final["ui_parts"] if part["type"] == "data-turn-details"]
+        assert details["data"]["completion"] == "cancelled"
+        offline.daytona.v2.delete.assert_awaited_once_with("test-sandbox", timeout=30)
+    finally:
+        blocked.release.set()
+    async with asyncio.timeout(3):
+        while api.app.state.runtime.orphaned_turn_workers > 0:
+            await asyncio.sleep(0.01)
+
+
+async def test_deadline_and_concurrent_disconnect_during_cleanup_stays_cancelled(
+    offline, monkeypatch
+):
+    monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
+    deadline_settings = offline.settings.model_copy(update={"turn_cancel_grace_seconds": 0.2})
+    deadline_settings.stale_run_timeout_seconds = 5.3  # type: ignore[assignment]
+    api.app.state.runtime = replace(api.app.state.runtime, settings=deadline_settings)
+
+    blocked = BlockedModel()
+    abort_started = asyncio.Event()
+    allow_abort = asyncio.Event()
+
+    class SlowFailingAbortInterpreter(IdleInterpreter):
+        async def abort(self) -> None:
+            abort_started.set()
+            await allow_abort.wait()
+            raise interpreter.SandboxCleanupError("root kill failed")
+
+    monkeypatch.setattr(turns, "open_chat_model", blocked.open_chat_model)
+    monkeypatch.setattr(
+        turns,
+        "make_interpreter_factory",
+        lambda *_args, **_kwargs: SlowFailingAbortInterpreter,
+    )
+
+    disconnected = asyncio.Event()
+    connection, _sent = chat_connection(f"{offline.base}/chat", disconnected)
+    request_task = asyncio.create_task(api.app(*connection))
+    try:
+        # Wait until turn deadline triggers abort(), then disconnect concurrently.
+        await asyncio.wait_for(abort_started.wait(), timeout=3.0)
+        disconnected.set()
+        await asyncio.sleep(0.1)
+        allow_abort.set()
+        await asyncio.gather(asyncio.wait_for(request_task, timeout=3.0), return_exceptions=True)
+        final = offline.finish.await_args.kwargs
+        assert final["status"] == "cancelled"
+        assert final["retire_sandbox_id"] == "test-sandbox"
+        (details,) = [part for part in final["ui_parts"] if part["type"] == "data-turn-details"]
+        assert details["data"]["completion"] == "cancelled"
+        offline.daytona.v2.delete.assert_awaited_once_with("test-sandbox", timeout=30)
+    finally:
+        allow_abort.set()
+        blocked.release.set()
+    async with asyncio.timeout(3):
+        while api.app.state.runtime.orphaned_turn_workers > 0:
+            await asyncio.sleep(0.01)
+
+
+async def test_double_cancel_during_grace_wait_still_tracks_orphan_and_defers_lm_close(
+    settings,
+):
+    from fleet_rlm import llm
+
+    blocked = BlockedModel()
+    root_aborted = asyncio.Event()
+    owned_lms = llm.OwnedLMs()
+    owned_lms.track(blocked.lm)
+    active_orphans = 0
+
+    def track_orphan(worker: asyncio.Future[object]) -> int:
+        nonlocal active_orphans
+        owned_lms.defer_to(worker)
+        active_orphans += 1
+
+        def release(_done: asyncio.Future[object]) -> None:
+            nonlocal active_orphans
+            active_orphans -= 1
+
+        worker.add_done_callback(release)
+        return active_orphans
+
+    long_grace = settings.model_copy(update={"turn_cancel_grace_seconds": 5.0})
+    workspace = agent.Workspace(
+        long_grace,
+        inputs=agent.WorkspaceInputs(task="Double cancel", files_manifest=[], memories=[]),
+        root_lm=blocked.lm,
+        sub_lm=blocked.lm,
+        run_id="double-cancel",
+        emit=AsyncMock(),
+        interpreter_factory=lambda **kwargs: IdleInterpreter(root_aborted.set, **kwargs),
+        on_orphan_worker=track_orphan,
+    )
+
+    task = asyncio.create_task(agent.run_workspace_task(workspace))
+    try:
+        async with asyncio.timeout(3):
+            while not blocked.entered.is_set():
+                await asyncio.sleep(0.01)
+        # First cancel enters _cancel_and_cleanup, aborts root, and waits on the 5s grace period.
+        task.cancel()
+        await asyncio.wait_for(root_aborted.wait(), timeout=2.0)
+        await asyncio.sleep(0)
+        # Second cancel interrupts the grace wait before TimeoutError fires.
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1.0)
+        assert active_orphans == 1
+        assert owned_lms.is_deferred(blocked.lm)
+        assert not blocked.closed.is_set()
+    finally:
+        blocked.release.set()
+
+    async with asyncio.timeout(3):
+        while active_orphans > 0:
+            await asyncio.sleep(0.01)
+    assert blocked.closed.is_set()
+    assert active_orphans == 0
+
+
 async def test_quota_exceeded_triggers_user_scoped_stale_reap_once(offline, monkeypatch):
     from fleet_rlm.config import WORKSPACE_USER_ID
 
@@ -867,38 +1246,8 @@ async def test_queued_client_disconnect_never_admits_root(
     api.app.state.runtime = replace(api.app.state.runtime, turn_semaphore=semaphore)
     admit = AsyncMock()
     monkeypatch.setattr(db, "start_run", admit)
-    sent = []
-    request_sent = False
-
-    async def receive():
-        nonlocal request_sent
-        if not request_sent:
-            request_sent = True
-            return {
-                "type": "http.request",
-                "body": json.dumps(PAYLOAD).encode(),
-                "more_body": False,
-            }
-        await disconnected.wait()
-        return {"type": "http.disconnect"}
-
-    async def send(message):
-        sent.append(message)
-
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0", "spec_version": "2.4"},
-        "method": "POST",
-        "scheme": "https",
-        "path": f"{offline.base}/chat",
-        "root_path": "",
-        "query_string": b"",
-        "headers": [
-            (b"authorization", b"Bearer offline-token"),
-            (b"content-type", b"application/json"),
-        ],
-    }
-    request = asyncio.create_task(api.app(scope, receive, send))
+    connection, sent = chat_connection(f"{offline.base}/chat", disconnected, fail_send=False)
+    request = asyncio.create_task(api.app(*connection))
     try:
         await asyncio.wait_for(queued.wait(), timeout=2)
         if slot_available_at_disconnect:
@@ -1358,6 +1707,10 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
 
     with monkeypatch.context() as patch:
         patch.setattr(memories_api, "refine_turn", AsyncMock(side_effect=TimeoutError()))
+        assert (await save_procedure()).status_code == 504
+        patch.setattr(
+            memories_api, "refine_turn", AsyncMock(side_effect=dspy.LMTimeoutError("timed out"))
+        )
         assert (await save_procedure()).status_code == 504
     assert (await save_procedure()).status_code == 502
     save_memory.assert_not_awaited()

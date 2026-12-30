@@ -8,8 +8,10 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import time
 from contextlib import aclosing
+from contextvars import Context, ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -21,6 +23,7 @@ import mlflow
 import pytest
 from daytona.v2.errors import QueueTimeoutError, SandboxTerminalStateError
 from daytona.v2.filesystem import AsyncFileSystemService
+from dspy.clients.base_lm import GLOBAL_HISTORY
 from dspy.lm15 import (
     ImagePart,
     Message,
@@ -31,7 +34,7 @@ from dspy.lm15 import (
 from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreterError, FinalOutput
 from dspy.utils.dummies import DummyLM
 from pydantic import ValidationError
-from support.models import write_skill
+from support.models import PromptCapture, write_skill
 from support.sandbox import LocalSandbox
 
 from fleet_rlm import llm
@@ -53,13 +56,19 @@ from fleet_rlm.interpreter import (
     make_interpreter_factory,
     prepare_sandbox,
     retire_session_sandbox,
+    sandbox_cleanup_failed,
 )
-from fleet_rlm.memory import consolidate_memory
-from fleet_rlm.rlm import TurnTelemetry, build_program
+from fleet_rlm.memory import (
+    ProcedureDraft,
+    consolidate_memory,
+    recommend_procedure_scope,
+    refine_turn,
+)
+from fleet_rlm.rlm import TurnTelemetry, build_program, default_agent_adapter
 from fleet_rlm.rlm.program import (
     _SUBMISSION_GUIDANCE,
 )
-from fleet_rlm.skills import SkillRegistry, select_skills
+from fleet_rlm.skills import SkillRegistry, route, select_skills, select_skills_async
 from fleet_rlm.tools import (
     PythonExecCompletedEvent,
     PythonExecFailedEvent,
@@ -79,6 +88,11 @@ from fleet_rlm.workspace_files import (
     read_browsable_workspace_file,
     reconcile_managed_workspace,
     verify_staged_files,
+)
+
+TINY_PNG = (
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
 
 
@@ -112,6 +126,8 @@ async def test_a_child_gets_neither_the_conversation_nor_the_instructions(settin
             }
         ]
     )
+    root_capture = PromptCapture()
+    root.callbacks.append(root_capture)
     telemetry = TurnTelemetry()
     result = await run_workspace_task(
         Workspace(
@@ -137,7 +153,8 @@ async def test_a_child_gets_neither_the_conversation_nor_the_instructions(settin
     assert len(result.history.messages) == 2
     assert telemetry.child_rlms == telemetry.python_errors == 1
     assert (telemetry.root_actions, telemetry.completion) == (2, "submit")
-    assert "dspy.RLM(" in json.dumps(root.get_convo(0))
+    assert "dspy.RLM(" in root_capture.first_text()
+    assert root.history == [] and sub.history == []
     assert len(sandbox.contexts) == 2 and set(sandbox.contexts) == set(sandbox.deleted)
 
 
@@ -219,6 +236,8 @@ async def test_a_turn_runs_an_optimized_state_without_changing_it(
     if max_iters == 3:
         actions.insert(0, {"plan": "Check", "code": "print('verified')"})
     root_lm = DummyLM(actions)
+    root_capture = PromptCapture()
+    root_lm.callbacks.append(root_capture)
     sub_lm = DummyLM([{"text": "unused"}])
     telemetry = TurnTelemetry()
 
@@ -239,7 +258,8 @@ async def test_a_turn_runs_an_optimized_state_without_changing_it(
         )
     )
     assert prediction.answer == "ok"
-    prompt = json.dumps(root_lm.get_convo(0)[0])
+    prompt = json.dumps(root_capture.messages(0))
+    assert root_lm.history == []
     assert "Failed to deep copy attribute '_user_tools'" not in caplog.text
     assert "Preloaded optimized workspace prompt" in prompt
     assert "On the penultimate" in prompt and "submit by the last action" in prompt
@@ -253,17 +273,13 @@ async def test_nested_rlm_timeout_recovers_wire_input_without_replaying_action(s
     configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 3})
     loop = asyncio.get_running_loop()
     factory = make_interpreter_factory(sandbox, configured, loop)
-    tiny_png = (
-        "data:image/png;base64,"
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    )
     root_lm = DummyLM(
         [
             {
                 "plan": "Delegate image inspection to a nested RLM",
                 "code": (
                     "import dspy\n"
-                    f"img = dspy.Image(url={tiny_png!r})\n"
+                    f"img = dspy.Image(url={TINY_PNG!r})\n"
                     "res = dspy.RLM('img, task -> answer', max_iters=3)(img=img, task='recover')\n"
                     "SUBMIT(res.answer, [])"
                 ),
@@ -427,7 +443,7 @@ async def test_live_two_turn_csv(tmp_path):
         mlflow.dspy.autolog(disable=True)
 
 
-async def test_blank_submit_retries_plain_and_fails_cleanly_when_wired(settings, tmp_path):
+async def test_blank_submit_retries_plain_and_wired_and_nested_empty_allowed(settings, tmp_path):
     # Plain (non-wired) blank SUBMIT retries in-loop and submits cleanly on step 2.
     plain_sandbox = LocalSandbox(tmp_path)
     plain_events = []
@@ -463,8 +479,7 @@ async def test_blank_submit_retries_plain_and_fails_cleanly_when_wired(settings,
         for event in plain_events
     )
 
-    # Wired (skill turn) blank SUBMIT ends RLM.forward(), flushes PythonExecFailedEvent so UI
-    # never hangs in input-streaming, emits no submission frame, and raises CodeExecutionError.
+    # Wired (skill turn) blank SUBMIT also retries cleanly in-loop without crashing the turn.
     wired_sandbox = LocalSandbox(tmp_path)
     write_skill(tmp_path, "report-skill")
     selection = select_skills(settings, SkillRegistry.load(tmp_path), "Answer", ["report-skill"])
@@ -475,33 +490,455 @@ async def test_blank_submit_retries_plain_and_fails_cleanly_when_wired(settings,
 
     stream = UiStream("wired-empty-submit", send)
     wired_events = []
+    wired_telemetry = TurnTelemetry()
 
     async def wired_emit(run_id, event):
         wired_events.append(event)
         await stream.publish(run_id, event)
 
-    with pytest.raises(dspy.CodeExecutionError, match="final answer"):
-        await run_workspace_task(
-            Workspace(
-                settings,
-                inputs=WorkspaceInputs(task="Answer", files_manifest=[], memories=[]),
-                interpreter_factory=make_interpreter_factory(
-                    wired_sandbox, settings, asyncio.get_running_loop()
-                ),
-                run_id="wired-empty-submit",
-                emit=wired_emit,
-                selection=selection,
-                root_lm=DummyLM(
-                    [{"plan": "Accidentally submit blank answer", "code": "SUBMIT('   ', [])"}]
-                ),
-                sub_lm=DummyLM([]),
-            )
+    wired_result = await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Answer", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                wired_sandbox, settings, asyncio.get_running_loop()
+            ),
+            run_id="wired-empty-submit",
+            emit=wired_emit,
+            selection=selection,
+            telemetry=wired_telemetry,
+            root_lm=DummyLM(
+                [
+                    {"plan": "Accidentally submit blank answer", "code": "SUBMIT('   ', [])"},
+                    {
+                        "plan": "Submit real answer",
+                        "code": "SUBMIT('See [report](a.pdf) [1].', [])",
+                    },
+                ]
+            ),
+            sub_lm=DummyLM([]),
         )
-    assert any(isinstance(event, PythonExecFailedEvent) for event in wired_events)
-    assert not any(
-        isinstance(event, PythonExecCompletedEvent) and event.submission for event in wired_events
     )
-    assert not [frame for frame in frames if frame.get("type") == "data-python-submission"]
+    assert wired_result.answer == "See [report](a.pdf) [1]."
+    assert wired_telemetry.completion == "submit"
+    assert wired_telemetry.python_errors == 1
+    assert any(
+        isinstance(event, PythonExecFailedEvent) and "nonempty answer" in event.error
+        for event in wired_events
+    )
+    assert len([f for f in frames if f.get("type") == "data-python-submission"]) == 1
+
+    # Nested dspy.RLM with an empty answer="" succeeds without DaytonaCodeInterpreter interference.
+    nested_sandbox = LocalSandbox(tmp_path)
+    nested_result = await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Allow empty nested", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                nested_sandbox, settings, asyncio.get_running_loop()
+            ),
+            run_id="nested-empty-answer",
+            emit=AsyncMock(),
+            root_lm=DummyLM(
+                [
+                    {
+                        "plan": "Spawn nested RLM returning empty string",
+                        "code": (
+                            "import dspy\n"
+                            "res = dspy.RLM('task -> answer')(task='empty')\n"
+                            "assert res.answer == ''\n"
+                            "SUBMIT('nested-empty-ok', [])"
+                        ),
+                    }
+                ]
+            ),
+            sub_lm=DummyLM([{"plan": "Submit empty", "code": "SUBMIT('')"}]),
+        )
+    )
+    assert nested_result.answer == "nested-empty-ok"
+
+
+async def test_non_reasoning_lm_xml_adapter_parses_plan_and_code_in_one_call(settings, tmp_path):
+    requests = []
+
+    class NonReasoningEngine:
+        def complete(self, request):
+            requests.append(request)
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(
+                    "<plan>\nCompute the sum and submit\n</plan>\n\n"
+                    "<code>\n# compute sum\nSUBMIT(str(3 + 4), [])\n</code>"
+                ),
+                finish_reason="stop",
+                usage=Usage(input_tokens=10, output_tokens=12, total_tokens=22),
+            )
+
+    root_lm = dspy.BaseLM(
+        model="openai/gpt-4o-mini",
+        model_type="chat",
+        cache=False,
+        engine=NonReasoningEngine(),
+    )
+    assert root_lm.supports_reasoning is False
+
+    result = await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Add 3 and 4", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+            ),
+            run_id="non-reasoning-xml",
+            emit=AsyncMock(),
+            root_lm=root_lm,
+            sub_lm=DummyLM([]),
+        )
+    )
+    assert result.answer == "7"
+    assert len(requests) == 1
+    system_text = requests[0].system or ""
+    assert "<plan>" in system_text and "<code>" in system_text
+    assert "For XML start with <code>" not in system_text
+    assert isinstance(default_agent_adapter(), dspy.XMLAdapter)
+    assert default_agent_adapter().use_native_function_calling is True
+
+
+async def test_concurrent_nested_rlms_timeout_reset_never_replays_actions(settings, tmp_path):
+    sandbox = LocalSandbox(tmp_path)
+    configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 2})
+    loop = asyncio.get_running_loop()
+    factory = make_interpreter_factory(sandbox, configured, loop)
+
+    class RoutingSubEngine:
+        def __init__(self) -> None:
+            self.steps = {"childA": 0, "childB": 0}
+
+        def complete(self, request):
+            prompt_text = " ".join(
+                part.text
+                for message in request.messages
+                for part in message.parts
+                if isinstance(part, TextPart)
+            )
+            label = "childA" if "childA" in prompt_text else "childB"
+            step = self.steps[label]
+            self.steps[label] += 1
+            if step == 0:
+                code = (
+                    "import time\n"
+                    "assert type(img).__name__ == 'Image'\n"
+                    f"with open('{label}.txt', 'a', encoding='utf-8') as f:\n"
+                    "    f.write('ran\\n')\n"
+                    "time.sleep(5)"
+                )
+            else:
+                code = (
+                    f"with open('{label}.txt', encoding='utf-8') as f:\n"
+                    "    runs = len(f.read().splitlines())\n"
+                    f"SUBMIT(f'{label}:{{type(img).__name__}}:{{runs}}')"
+                )
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(
+                    f"<plan>\nStep {step}\n</plan>\n\n<code>\n{code}\n</code>"
+                ),
+                finish_reason="stop",
+                usage=Usage(),
+            )
+
+    sub_lm = dspy.BaseLM(
+        model="openai/gpt-4o-mini", model_type="chat", cache=False, engine=RoutingSubEngine()
+    )
+    root_lm = DummyLM(
+        [
+            {
+                "plan": "Spawn two concurrent nested RLMs that both hit timeout reset",
+                "code": (
+                    "import concurrent.futures, dspy\n"
+                    f"img = dspy.Image(url={TINY_PNG!r})\n"
+                    "def run_child(label):\n"
+                    "    rlm = dspy.RLM('img, task -> answer', max_iters=3)\n"
+                    "    return rlm(img=img, task=label).answer\n"
+                    "with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:\n"
+                    "    out = sorted(pool.map(run_child, ['childA', 'childB']))\n"
+                    "SUBMIT(','.join(out), [])"
+                ),
+            }
+        ]
+    )
+
+    result = await run_workspace_task(
+        Workspace(
+            configured,
+            inputs=WorkspaceInputs(
+                task="Concurrent nested timeout", files_manifest=[], memories=[]
+            ),
+            interpreter_factory=factory,
+            run_id="concurrent-nested-timeout",
+            emit=AsyncMock(),
+            root_lm=root_lm,
+            sub_lm=sub_lm,
+        )
+    )
+    assert result.answer == "childA:Image:1,childB:Image:1"
+    assert len(sandbox.contexts) == 5 and set(sandbox.contexts) == set(sandbox.deleted)
+
+
+async def test_root_tool_succeeds_during_active_nested_rlm_while_nested_is_blocked(
+    settings, tmp_path
+):
+    sandbox = LocalSandbox(tmp_path)
+    loop = asyncio.get_running_loop()
+    factory = make_interpreter_factory(sandbox, settings, loop)
+    child_active = asyncio.Event()
+    release_child = asyncio.Event()
+    root_calls = 0
+
+    async def root_secret() -> str:
+        """Root-only session tool."""
+        nonlocal root_calls
+        root_calls += 1
+        return "root-secret-ok"
+
+    async def wait_child() -> str:
+        """Coordinate child active window with root thread."""
+        child_active.set()
+        await asyncio.wait_for(release_child.wait(), timeout=5)
+        return "child-released"
+
+    async def sync_root_after_child() -> str:
+        """Wait until the nested RLM is running before invoking root_secret."""
+        await asyncio.wait_for(child_active.wait(), timeout=5)
+        return "ready"
+
+    async def release() -> str:
+        """Let the waiting nested RLM continue."""
+        release_child.set()
+        return "done"
+
+    root_lm = DummyLM(
+        [
+            {
+                "plan": "Run root_secret concurrently with an active nested RLM",
+                "code": (
+                    "import concurrent.futures, dspy\n"
+                    "def run_child():\n"
+                    "    rlm = dspy.RLM('task -> answer', tools=[root_secret, wait_child])\n"
+                    "    return rlm(task='c').answer\n"
+                    "def run_root():\n"
+                    "    sync_root_after_child()\n"
+                    "    value = root_secret()\n"
+                    "    release()\n"
+                    "    return value\n"
+                    "with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:\n"
+                    "    f_child = pool.submit(run_child)\n"
+                    "    f_root = pool.submit(run_root)\n"
+                    "    SUBMIT(f'{f_root.result()}|{f_child.result()}', [])"
+                ),
+            }
+        ]
+    )
+    sub_lm = DummyLM(
+        [
+            {
+                "plan": "Wait while active, then verify root_secret is unavailable in child",
+                "code": (
+                    "status = wait_child()\n"
+                    "try:\n"
+                    "    root_secret()\n"
+                    "    direct = 'UNEXPECTED'\n"
+                    "except NameError as exc:\n"
+                    "    direct = type(exc).__name__\n"
+                    "try:\n"
+                    "    __dspy_tool_call__(tool='root_secret', arguments={})\n"
+                    "    bridge_kw = 'UNEXPECTED'\n"
+                    "except Exception as exc:\n"
+                    "    bridge_kw = f'{type(exc).__name__}:{exc}'\n"
+                    "try:\n"
+                    "    __dspy_tool_call__('root_secret', {})\n"
+                    "    bridge_pos = 'UNEXPECTED'\n"
+                    "except Exception as exc:\n"
+                    "    bridge_pos = f'{type(exc).__name__}:{exc}'\n"
+                    "try:\n"
+                    "    __dspy_tool_call__(123, {})\n"
+                    "    bridge_bad = 'UNEXPECTED'\n"
+                    "except Exception as exc:\n"
+                    "    bridge_bad = f'{type(exc).__name__}:{exc}'\n"
+                    "SUBMIT(f'{status}:{direct}:{bridge_kw}|{bridge_pos}|{bridge_bad}')"
+                ),
+            }
+        ]
+    )
+    selection = SimpleNamespace(
+        active_skills=(), allowed_tools=("wait_child", "sync_root_after_child", "release")
+    )
+    result = await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Concurrent root tool", files_manifest=[], memories=[]),
+            interpreter_factory=factory,
+            run_id="root-vs-nested-tools",
+            emit=AsyncMock(),
+            root_lm=root_lm,
+            sub_lm=sub_lm,
+            selection=selection,
+            host_tools={
+                "wait_child": wait_child,
+                "sync_root_after_child": sync_root_after_child,
+                "release": release,
+            },
+            session_tools=[dspy.Tool(root_secret)],
+        )
+    )
+    assert root_calls == 1
+    assert result.answer.startswith("root-secret-ok|child-released:NameError:")
+    assert result.answer.count("only available in the root workspace") == 2
+    assert "requires a valid tool name" in result.answer
+    assert "UNEXPECTED" not in result.answer
+
+
+def test_legacy_pyodide_optimized_state_refreshes_to_daytona_instructions(settings):
+    from fleet_rlm.config import DAYTONA_EXECUTION_INSTRUCTIONS
+
+    legacy_program = build_program(settings, [])
+    legacy_instructions = (legacy_program.generate_action.signature.instructions or "").replace(
+        DAYTONA_EXECUTION_INSTRUCTIONS, dspy.PythonInterpreter.execution_instructions
+    )
+    assert "Pyodide/WebAssembly" in legacy_instructions
+    legacy_program.generate_action.signature = (
+        legacy_program.generate_action.signature.with_instructions(legacy_instructions)
+    )
+    legacy_state = legacy_program.dump_state()
+
+    restored = build_program(settings, [], optimized_state=legacy_state)
+    instructions = restored.generate_action.signature.instructions or ""
+    assert DAYTONA_EXECUTION_INSTRUCTIONS in instructions
+    assert "Pyodide/WebAssembly" not in instructions
+
+
+async def test_double_cancel_during_nested_abort_still_aborts_root_and_reports_cleanup_error(
+    settings,
+):
+    nested_started = asyncio.Event()
+    release_nested = asyncio.Event()
+    root_aborted = False
+    order: list[str] = []
+
+    class SlowNestedInterpreter:
+        async def abort(self) -> None:
+            order.append("nested-start")
+            nested_started.set()
+            await release_nested.wait()
+            order.append("nested-end")
+
+    class FailingRootInterpreter:
+        async def abort(self) -> None:
+            nonlocal root_aborted
+            root_aborted = True
+            order.append("root")
+            raise SandboxCleanupError("root kill failed")
+
+    from fleet_rlm.agent import _Run
+
+    loop = asyncio.get_running_loop()
+    workspace = Workspace(
+        settings.model_copy(update={"turn_cancel_grace_seconds": 0.1}),
+        inputs=WorkspaceInputs(task="cancel", files_manifest=[], memories=[]),
+        root_lm=DummyLM([]),
+        sub_lm=DummyLM([]),
+        run_id="double-cancel-nested",
+        emit=AsyncMock(),
+        interpreter_factory=lambda **_kwargs: FailingRootInterpreter(),
+    )
+    run = _Run(workspace, loop)
+    run._nested_interpreters.append(SlowNestedInterpreter())
+    run._root_interpreter = FailingRootInterpreter()
+    worker: asyncio.Future[dspy.Prediction] = loop.create_future()
+    worker.set_result(dspy.Prediction(answer="done", artifact_paths=[]))
+
+    cleanup_task = asyncio.create_task(run._cancel_and_cleanup(worker))
+    await asyncio.wait_for(nested_started.wait(), timeout=2)
+    # Second cancellation while nested abort is still running must not skip root.abort().
+    cleanup_task.cancel()
+    await asyncio.sleep(0)
+    release_nested.set()
+    with pytest.raises(ExceptionGroup) as caught:
+        await asyncio.wait_for(cleanup_task, timeout=2)
+    assert root_aborted is True
+    assert order == ["nested-start", "nested-end", "root"]
+    assert any(isinstance(exc, SandboxCleanupError) for exc in caught.value.exceptions)
+
+
+async def test_guest_syntax_error_raises_syntax_error_and_single_source_telemetry(
+    settings, tmp_path
+):
+    sandbox = LocalSandbox(tmp_path)
+    loop = asyncio.get_running_loop()
+    factory = make_interpreter_factory(sandbox, settings, loop)
+
+    # Direct DaytonaCodeInterpreter raises Python SyntaxError with readable traceback (not JSON).
+    worker = factory()
+    try:
+        with pytest.raises(SyntaxError) as caught:
+            await asyncio.to_thread(worker.execute, "def broken(:\n")
+        assert "SyntaxError" in str(caught.value)
+        assert not str(caught.value).startswith("{")
+    finally:
+        await asyncio.to_thread(worker.shutdown)
+
+    # In a full turn, guest SyntaxError increments telemetry.python_errors exactly once.
+    telemetry = TurnTelemetry()
+    result = await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Recover syntax", files_manifest=[], memories=[]),
+            interpreter_factory=factory,
+            run_id="syntax-telemetry",
+            emit=AsyncMock(),
+            telemetry=telemetry,
+            root_lm=DummyLM(
+                [
+                    {"plan": "Emit syntax error", "code": "def broken(:\n"},
+                    {"plan": "Fix and submit", "code": "SUBMIT('syntax-fixed', [])"},
+                ]
+            ),
+            sub_lm=DummyLM([]),
+        )
+    )
+    assert result.answer == "syntax-fixed"
+    assert telemetry.root_actions == 2
+    assert telemetry.python_errors == 1
+    assert telemetry.completion == "submit"
+
+    # Hitting max_iters sets completion="iteration_limit" via _RunObserver extract callback flag.
+    extract_settings = settings.model_copy(update={"rlm_max_iters": 1})
+    extract_telemetry = TurnTelemetry()
+    extracted = await run_workspace_task(
+        Workspace(
+            extract_settings,
+            inputs=WorkspaceInputs(task="Extract fallback", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                LocalSandbox(tmp_path), extract_settings, loop
+            ),
+            run_id="extract-telemetry",
+            emit=AsyncMock(),
+            telemetry=extract_telemetry,
+            root_lm=DummyLM(
+                [
+                    {"plan": "Explore only", "code": "print('inspected')"},
+                    {"answer": "extracted-answer", "artifact_paths": []},
+                ]
+            ),
+            sub_lm=DummyLM([]),
+        )
+    )
+    assert extracted.answer == "extracted-answer"
+    assert extract_telemetry.completion == "iteration_limit"
+    assert extract_telemetry.root_actions == 1
+    assert extract_telemetry.python_errors == 0
 
 
 async def test_multimodal_llm_query_sends_image_part_and_redacts_ui_prompt(
@@ -1496,3 +1933,253 @@ async def test_verify_staged_files_rejects_tampered_symlink_fifo_and_size_mismat
     os.mkfifo(fifo)
     await rejected({str(fifo): (good[0], 0)})
     await verify_staged_files(sandbox, files, timeout=10)
+
+
+async def test_daytona_client_timeout_chains_timeout_error_across_transport_and_startup(
+    settings, tmp_path, monkeypatch
+):
+    sandbox = LocalSandbox(tmp_path)
+    loop = asyncio.get_running_loop()
+
+    # 1. Exhausted stream_logs retries on ClientTimeoutError chain TimeoutError.
+    interpreter = make_interpreter_factory(sandbox, settings, loop)()
+    await asyncio.to_thread(interpreter.start)
+    handle = interpreter._handle
+    assert handle is not None
+    attempts = 0
+
+    async def always_timeout(*, cursor, encoding):
+        nonlocal attempts
+        del cursor, encoding
+        attempts += 1
+        raise ClientTimeoutError("stream timed out")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(handle, "stream_logs", always_timeout)
+    try:
+        with pytest.raises(CodeInterpreterError, match="transport failed or timed out") as caught:
+            await asyncio.to_thread(interpreter.execute, "print(1)")
+        assert attempts == 3
+        assert llm.is_timeout_error(caught.value) is True
+        assert isinstance(caught.value.__cause__, TimeoutError)
+        assert isinstance(caught.value.__cause__.__cause__, ClientTimeoutError)
+    finally:
+        await interpreter.abort()
+
+    # 2. Direct ClientTimeoutError on write_stdin also chains TimeoutError.
+    interpreter2 = make_interpreter_factory(sandbox, settings, loop)()
+    await asyncio.to_thread(interpreter2.start)
+    handle2 = interpreter2._handle
+    assert handle2 is not None
+    monkeypatch.setattr(
+        handle2, "write_stdin", AsyncMock(side_effect=ClientTimeoutError("stdin timed out"))
+    )
+    try:
+        with pytest.raises(CodeInterpreterError, match="transport failed or timed out") as caught2:
+            await asyncio.to_thread(interpreter2.execute, "print(1)")
+        assert llm.is_timeout_error(caught2.value) is True
+        assert isinstance(caught2.value.__cause__, TimeoutError)
+        assert isinstance(caught2.value.__cause__.__cause__, ClientTimeoutError)
+    finally:
+        await interpreter2.abort()
+
+    # 3. Exhausted DaytonaConnectionError retries are NOT misclassified as TimeoutError.
+    interpreter3 = make_interpreter_factory(sandbox, settings, loop)()
+    await asyncio.to_thread(interpreter3.start)
+    handle3 = interpreter3._handle
+    assert handle3 is not None
+
+    async def always_disconnect(*, cursor, encoding):
+        del cursor, encoding
+        raise DaytonaConnectionError("connection dropped")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(handle3, "stream_logs", always_disconnect)
+    try:
+        with pytest.raises(CodeInterpreterError, match="transport failed or timed out") as caught3:
+            await asyncio.to_thread(interpreter3.execute, "print(1)")
+        assert llm.is_timeout_error(caught3.value) is False
+    finally:
+        await interpreter3.abort()
+
+    # 4. ClientTimeoutError during worker startup chains TimeoutError too.
+    failing_sandbox = SimpleNamespace(
+        id="timeout-start-sandbox",
+        process=SimpleNamespace(
+            start=AsyncMock(side_effect=ClientTimeoutError("start timed out")),
+            kill_all=AsyncMock(),
+        ),
+    )
+    interpreter4 = make_interpreter_factory(failing_sandbox, settings, loop)()
+    with pytest.raises(CodeInterpreterError, match="startup failed") as caught4:
+        await asyncio.to_thread(interpreter4.start)
+    assert llm.is_timeout_error(caught4.value) is True
+    assert isinstance(caught4.value.__cause__, TimeoutError)
+    assert isinstance(caught4.value.__cause__.__cause__, ClientTimeoutError)
+
+    # 5. Wedged sandbox where stream_logs AND kill_all both fail preserves timeout AND cleanup flag.
+    interpreter5 = make_interpreter_factory(sandbox, settings, loop)()
+    await asyncio.to_thread(interpreter5.start)
+    handle5 = interpreter5._handle
+    assert handle5 is not None
+    monkeypatch.setattr(handle5, "stream_logs", always_timeout)
+    monkeypatch.setattr(
+        sandbox, "kill_all", AsyncMock(side_effect=ClientTimeoutError("kill_all timed out"))
+    )
+    with pytest.raises(ExceptionGroup, match="timed out and cleanup failed") as caught5:
+        await asyncio.to_thread(interpreter5.execute, "print(1)")
+    assert llm.is_timeout_error(caught5.value) is True
+    assert sandbox_cleanup_failed(caught5.value) is True
+
+    # 6. sandbox_cleanup_failed traverses __context__ chains, not only __cause__.
+    def _raise_outer_during_teardown() -> None:
+        try:
+            raise SandboxCleanupError("cleanup failed")
+        finally:
+            raise RuntimeError("outer teardown error")
+
+    with pytest.raises(RuntimeError, match="outer teardown error") as chained:
+        _raise_outer_during_teardown()
+    assert sandbox_cleanup_failed(chained.value) is True
+
+
+async def test_workspace_worker_runs_on_daemon_thread_and_preserves_context(settings, tmp_path):
+    sentinel: ContextVar[str] = ContextVar("worker_context_sentinel", default="unset")
+    observed: dict[str, object] = {}
+
+    class ObservingEngine:
+        def complete(self, request):
+            current = threading.current_thread()
+            observed["daemon"] = current.daemon
+            observed["name"] = current.name
+            observed["context"] = sentinel.get()
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(
+                    "<plan>\nDone\n</plan>\n<code>\nSUBMIT('ok', [])\n</code>"
+                ),
+                finish_reason="stop",
+                usage=Usage(),
+            )
+
+    root_lm = dspy.BaseLM(
+        model="openai/gpt-4o-mini", model_type="chat", cache=False, engine=ObservingEngine()
+    )
+    sandbox = LocalSandbox(tmp_path)
+    loop = asyncio.get_running_loop()
+    token = sentinel.set("propagated-value")
+    try:
+        result = await run_workspace_task(
+            Workspace(
+                settings,
+                inputs=WorkspaceInputs(task="Check thread", files_manifest=[], memories=[]),
+                run_id="daemon-check",
+                interpreter_factory=make_interpreter_factory(sandbox, settings, loop),
+                emit=AsyncMock(),
+                root_lm=root_lm,
+                sub_lm=root_lm,
+            )
+        )
+    finally:
+        sentinel.reset(token)
+
+    assert result.answer == "ok"
+    assert observed["daemon"] is True
+    assert str(observed["name"]).startswith("fleet-rlm-")
+    assert observed["context"] == "propagated-value"
+
+
+async def test_dspy_boundaries_disable_history_in_clean_context(settings, tmp_path):
+    write_skill(tmp_path, "table", "Analyze tabular CSV files")
+    registry = SkillRegistry.load(tmp_path)
+    before_global = len(GLOBAL_HISTORY)
+
+    async def exercise_boundaries() -> None:
+        assert dspy.settings.disable_history is False
+
+        # 1. agent.run_workspace_task
+        root_lm = DummyLM([{"plan": "Done", "code": "SUBMIT('verified', [])"}])
+        sandbox = LocalSandbox(tmp_path / "sandbox")
+        (tmp_path / "sandbox").mkdir()
+        result = await run_workspace_task(
+            Workspace(
+                settings,
+                inputs=WorkspaceInputs(task="Say verified", files_manifest=[], memories=[]),
+                run_id="boundary-history",
+                interpreter_factory=make_interpreter_factory(
+                    sandbox, settings, asyncio.get_running_loop()
+                ),
+                emit=AsyncMock(),
+                root_lm=root_lm,
+                sub_lm=root_lm,
+            )
+        )
+        assert result.answer == "verified"
+        assert root_lm.history == []
+
+        # 2. skills.select_skills_async, select_skills, and direct SkillRouter calls
+        skill_field = route._field_name(registry.skills[0])
+        skill_lm = DummyLM([{skill_field: {"noul": 0.9}}] * 4)
+        selected_async = await select_skills_async(
+            settings, registry, "Analyze CSV", decision_lm=skill_lm
+        )
+        selected_sync = select_skills(settings, registry, "Analyze CSV", decision_lm=skill_lm)
+        router = route.build_skill_selector(registry.skills, decision_model=skill_lm.model)
+        with dspy.context(lm=skill_lm):
+            direct_sync = router(task="Analyze CSV")
+            direct_async = await router.acall(task="Analyze CSV")
+        assert [s.name for s in selected_async.active_skills] == ["table"]
+        assert [s.name for s in selected_sync.active_skills] == ["table"]
+        assert direct_sync.selected_skills == ["table"]
+        assert direct_async.selected_skills == ["table"]
+        assert skill_lm.history == []
+
+        # 3. memory.consolidate_memory, refine_turn, and recommend_procedure_scope
+        gate_lm = DummyLM(
+            [
+                {
+                    "worth_saving": {"noul": 0.95},
+                    "action": {
+                        "probabilities": {"insert": 0.9, "update": 0.05, "skip": 0.05},
+                        "confidence": 0.9,
+                    },
+                },
+                {
+                    "scope": {
+                        "probabilities": {"global": 0.9, "session": 0.1},
+                        "confidence": 0.9,
+                    }
+                },
+            ]
+        )
+        distill_lm = DummyLM(
+            [
+                {"content": "User prefers euros.", "supersedes_id": None},
+                {
+                    "memory": {
+                        "content": "Reuse opened snippets.",
+                        "evidence_ref": "rlm.root_actions",
+                        "skill_name": "table",
+                    }
+                },
+            ]
+        )
+        candidate = await consolidate_memory(
+            settings,
+            "Always use euros.",
+            "Understood.",
+            [],
+            sub_lm=distill_lm,
+            decision_lm=gate_lm,
+        )
+        assert candidate.action == "insert" and candidate.content == "User prefers euros."
+        draft = await refine_turn("Analyze CSV", ["table"], {"rlm.root_actions": 2}, lm=distill_lm)
+        assert isinstance(draft, ProcedureDraft)
+        scope = await recommend_procedure_scope(draft, lm=gate_lm)
+        assert scope == "global"
+        assert gate_lm.history == []
+        assert distill_lm.history == []
+
+    await asyncio.create_task(exercise_boundaries(), context=Context())
+    assert len(GLOBAL_HISTORY) == before_global

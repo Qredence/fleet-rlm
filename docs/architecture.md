@@ -51,8 +51,9 @@ The [database](../backend/src/fleet_rlm/db/) owns sessions, one run per turn, fi
 ### Execution evidence and publication
 
 [The program builder](../backend/src/fleet_rlm/rlm/program.py) constructs one `dspy.RLM`
-from `WorkspaceTask` for serving and evaluation. It restores optimized instructions,
-refreshes the interpreter rules and tool descriptions, and applies missing submission
+from `WorkspaceTask` for serving and evaluation. It supplies Daytona execution
+instructions via the active interpreter factory, restores optimized instructions,
+refreshes dynamic tool descriptions, and applies missing submission
 guidance once. The saved program contains the `generate_action` and `extract`
 predictors without per-request tools or bound LMs. Both paths share action and Python error accounting,
 completion detection, recursion depth limits, and DSPy's native `max_llm_calls` allowance.
@@ -100,7 +101,13 @@ The [dataset package](../backend/src/fleet_rlm/datasets/) defines the row and ve
 
 ## Tracing
 
-The [Fleet capture policy](../backend/src/fleet_rlm/tracing.py) keeps DSPy autologging under one independent `fleet.turn` per admitted chat. The root has a 768-byte request and response preview, MLflow session metadata, and searchable `fleet.run_id`, `fleet.trace.kind`, `fleet.outcome` and `fleet.error.stage` tags. The separate `fleet.memory.consolidate` trace carries the same run and session IDs and a `fleet.parent_trace_id` when the chat trace was recorded; **Save as procedure** records a separate `fleet.memory.refine` trace with the source turn's run and session IDs. Threads never read a trace back, so chat works the same without an MLflow server.
+The [Fleet capture policy](../backend/src/fleet_rlm/tracing.py) registers a process-wide
+MLflow callback via `dspy.utils.register_callback` so interactive chat and memory turns
+stay under independent `fleet.turn` / `fleet.memory.*` traces without calling
+`mlflow.dspy.autolog()` inside server tasks, while isolated optimizer subprocesses keep
+single-run autologging with Fleet's redacting callback. The root has a 768-byte request and
+response preview, MLflow session metadata, and searchable `fleet.run_id`, `fleet.trace.kind`,
+`fleet.outcome` and `fleet.error.stage` tags. The separate `fleet.memory.consolidate` trace carries the same run and session IDs and a `fleet.parent_trace_id` when the chat trace was recorded; **Save as procedure** records a separate `fleet.memory.refine` trace with the source turn's run and session IDs. Threads never read a trace back, so chat works the same without an MLflow server.
 
 Interactive traces keep redacted model messages and replies plus tool arguments and results, including Python code and output. Each input and output is capped at 16 KiB of serialized UTF-8. Wrapper and adapter spans carry structure and timing. The callback attaches reported token usage to model spans for MLflow to aggregate. DSPy cache hits contribute no billed tokens, and unavailable usage is marked on the model span. Fleet spans record error classes and omit exception bodies, stacks, and binary attachments.
 

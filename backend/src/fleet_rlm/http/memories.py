@@ -6,7 +6,6 @@ from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-import dspy
 import mlflow
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -20,8 +19,9 @@ from ..auth import Principal
 from ..config import Settings
 from ..db.core import lock_session
 from ..db.projects import assert_project_member, lock_active_project
+from ..llm import is_timeout_error
 from ..runtime import Runtime
-from ..tracing import active_span, record, root_trace
+from ..tracing import active_span, record, record_trace_failure, root_trace
 from .access import AccountDep, PrincipalDep
 from .dependencies import DbDep, RuntimeDep
 from .models import effective_settings, open_decision_lm, open_sub_lm
@@ -381,16 +381,6 @@ async def _suggest_procedure_scope(
         return "session"
 
 
-def _record_refinement_error(outcome: str, error: BaseException) -> None:
-    if active := active_span():
-        record(active.set_status, "ERROR")
-        record(active.set_attribute, "error.type", type(error).__name__)
-        record(
-            mlflow.update_current_trace,
-            tags={"fleet.outcome": outcome, "fleet.error.stage": "memory_refine"},
-        )
-
-
 async def _run_refinement(
     runtime: Runtime,
     account: Account,
@@ -402,16 +392,13 @@ async def _run_refinement(
     observations: dict[str, Any],
 ) -> tuple[memories_api.ProcedureDraft, store.MemoryScope] | None:
     tags = {"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "memory_refine"}
-    with (
-        root_trace(
-            runtime.settings,
-            "fleet.memory.refine",
-            enabled=runtime.tracing_enabled,
-            session_id=str(turn.session_id),
-            tags=tags,
-            secrets=keys,
-        ),
-        dspy.context(disable_history=True),
+    with root_trace(
+        runtime.settings,
+        "fleet.memory.refine",
+        enabled=runtime.tracing_enabled,
+        session_id=str(turn.session_id),
+        tags=tags,
+        secrets=keys,
     ):
         try:
             try:
@@ -430,12 +417,11 @@ async def _run_refinement(
                 runtime, account, effective, run.id, draft
             )
         except asyncio.CancelledError as error:
-            _record_refinement_error("cancelled", error)
+            record_trace_failure("cancelled", error, stage="memory_refine")
             raise
         except Exception as error:
-            _record_refinement_error(
-                "timeout" if isinstance(error, TimeoutError) else "failed", error
-            )
+            outcome = "timeout" if is_timeout_error(error) else "failed"
+            record_trace_failure(outcome, error, stage="memory_refine")
             raise
         if active_span() is not None:
             record(mlflow.update_current_trace, tags={"fleet.outcome": "completed"})
@@ -477,9 +463,9 @@ async def refine_turn(
         refined = await _run_refinement(
             runtime, account, keys, effective, turn, run, skills, observations
         )
-    except TimeoutError as error:
-        raise HTTPException(504, "Saving the procedure timed out. Try again.") from error
     except Exception as error:
+        if is_timeout_error(error):
+            raise HTTPException(504, "Saving the procedure timed out. Try again.") from error
         _LOG.warning("Refinement failed for %s (%s)", run.id, type(error).__name__)
         raise HTTPException(502, "Fleet could not save a procedure. Try again.") from error
     if refined is None:

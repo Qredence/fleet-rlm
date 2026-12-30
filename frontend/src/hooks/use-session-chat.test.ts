@@ -37,10 +37,15 @@ function fakeChat() {
 const history: FleetMessage[] = [{ id: 'm1', role: 'user', parts: [{ type: 'text', text: 'Earlier' }] }]
 const authFetch = vi.fn<typeof fetch>()
 
-function renderChat(initialMessages: FleetMessage[] | null = history) {
+function renderChat(
+  initialMessages: FleetMessage[] | null = history,
+  onStopped = vi.fn(),
+) {
   const recentStops = { current: new Map<string, number>() }
-  const view = renderHook(() => useSessionChat({ id: 's1', authFetch, initialMessages, recentStops, onAccepted: vi.fn(), onComplete: vi.fn() }))
-  return { ...view, recentStops }
+  const view = renderHook(() => useSessionChat({
+    id: 's1', authFetch, initialMessages, recentStops, onAccepted: vi.fn(), onComplete: vi.fn(), onStopped,
+  }))
+  return { ...view, recentStops, onStopped }
 }
 
 describe('useSessionChat', () => {
@@ -125,8 +130,8 @@ describe('useSessionChat', () => {
     expect(onStart).not.toHaveBeenCalled()
   })
 
-  it('cancels a send that is still loading the chat client', async () => {
-    const { result } = renderChat()
+  it('cancels a send that is still loading the chat client without firing onStopped', async () => {
+    const { result, onStopped } = renderChat()
     const onStart = vi.fn()
 
     let sending!: Promise<void>
@@ -136,6 +141,7 @@ describe('useSessionChat', () => {
     act(() => result.current.stop())
     expect(result.current.preparing).toBe(false)
     expect(result.current.isBusy()).toBe(false)
+    expect(onStopped).not.toHaveBeenCalled()
 
     await act(() => sending)
     expect(stream.createStreamingChat).not.toHaveBeenCalled()
@@ -144,12 +150,13 @@ describe('useSessionChat', () => {
   })
 
   it('stops a streaming turn and records the stop for retry', async () => {
-    const { result, recentStops } = renderChat()
+    const { result, recentStops, onStopped } = renderChat()
 
     await startTurn(result)
     act(() => result.current.stop())
 
     expect(current.chat.stop).toHaveBeenCalledOnce()
+    expect(onStopped).toHaveBeenCalledOnce()
     expect(recentStops.current.has('s1')).toBe(true)
 
     const { consumeRecentStop } = stream.createStreamingChat.mock.calls[0][0] as ChatOptions
@@ -168,14 +175,37 @@ describe('useSessionChat', () => {
     expect(consumeRecentStop()).toBe(false)
   })
 
-  it('stops the pending turn on unmount', async () => {
-    const { result, unmount, recentStops } = renderChat()
+  it('stops the pending turn on unmount and notifies onStopped', async () => {
+    const { result, unmount, recentStops, onStopped } = renderChat()
 
     await startTurn(result)
     unmount()
 
     expect(current.chat.stop).toHaveBeenCalledOnce()
+    expect(onStopped).toHaveBeenCalledOnce()
     expect(recentStops.current.has('s1')).toBe(true)
+  })
+
+  it('stops an active stream chat on unmount even after pending send settled', async () => {
+    const { result, unmount, onStopped } = renderChat()
+
+    let sending!: Promise<void>
+    act(() => {
+      sending = result.current.send('Hello', [], vi.fn())
+    })
+    await waitFor(() => expect(current.chat.sendMessage).toHaveBeenCalled())
+    await act(async () => {
+      current.finish()
+      await sending
+    })
+    act(() => {
+      result.current.setSnapshot({ messages: history, status: 'streaming', error: undefined })
+    })
+    expect(result.current.active).toBe(true)
+
+    unmount()
+    expect(current.chat.stop).toHaveBeenCalledOnce()
+    expect(onStopped).toHaveBeenCalledOnce()
   })
 
   it('reports a send failure and accepts the next send', async () => {

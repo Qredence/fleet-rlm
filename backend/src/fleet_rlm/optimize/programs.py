@@ -64,7 +64,7 @@ def _counted(metric: Callable[..., Any], on_case: Callable[[], object]) -> Calla
 
 def _lm(job: Job, settings: Settings, role: ModelRole) -> dspy.LM:
     if provider := job.providers.get(role):
-        return llm.role_lm(provider)
+        return llm.role_lm(provider, settings=settings, gate=(role == "decision_model"))
     if role == "decision_model":
         return cast(dspy.LM, llm.resolve_decision_lm(settings))
     return llm.settings_lm(settings, getattr(settings, role))

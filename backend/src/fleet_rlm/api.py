@@ -70,19 +70,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     try:
         await store.check_schema_revision(engine)
         await store.reap_stale_runs(sessionmaker, settings.stale_run_timeout_seconds)
-        # Never call dspy.configure(...) here: locking the async task owner breaks
-        # mlflow.dspy.autolog()'s background initialization task.
         dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
         skills = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
         turn_semaphore = asyncio.Semaphore(settings.max_concurrent_turns_per_worker)
         await _warm_neon_gateway_catalog(settings)
         async with AsyncExitStack() as clients:
+            clients.enter_context(dspy.context(disable_history=True))
             lm = llm.settings_lm(settings, settings.llm_model)
             clients.push_async_callback(llm.close_lm, lm)
             sub_lm = llm.settings_lm(settings, settings.sub_llm_model)
             clients.push_async_callback(llm.close_lm, sub_lm)
             decision_lm = llm.resolve_decision_lm(settings, allow_sync_discovery=False)
-            clients.push_async_callback(llm.close_lm, decision_lm)
+            if not llm.is_ambient_lm(decision_lm):
+                clients.push_async_callback(llm.close_lm, decision_lm)
             storage = clients.enter_context(closing(ObjectStorage(settings)))
             daytona = await clients.enter_async_context(make_daytona_client(settings))
             auth_verifier = None
@@ -114,6 +114,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                 await clients.enter_async_context(
                     tracking_client(runtime, optimize_runs.experiment(settings))
                 )
+            # LIFO: drain orphaned turn workers before tearing down MLflow tracking and shared LMs.
+            clients.push_async_callback(
+                runtime.drain_orphaned_workers, settings.turn_cancel_grace_seconds
+            )
             clients.push_async_callback(optimize_runs.stop_all, runtime.optimizations)
             app.state.runtime = runtime
             await sweep_objects(runtime)

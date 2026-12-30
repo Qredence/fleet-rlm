@@ -13,13 +13,14 @@ type PendingSend = {
   onAccepted: () => void
 }
 
-export function useSessionChat({ id, authFetch, initialMessages, recentStops, onAccepted, onComplete }: {
+export function useSessionChat({ id, authFetch, initialMessages, recentStops, onAccepted, onComplete, onStopped }: {
   id: string
   authFetch: AuthFetch
   initialMessages: FleetMessage[] | null
   recentStops: RefObject<Map<string, number>>
   onAccepted: () => void
   onComplete: () => void
+  onStopped?: () => void
 }) {
   const [stream, setStream] = useState<{ chat: StreamingChat; Observer: typeof ChatObserver }>()
   const [snapshot, setSnapshot] = useState<ChatSnapshot>()
@@ -27,26 +28,50 @@ export function useSessionChat({ id, authFetch, initialMessages, recentStops, on
   const [waitingForStop, setWaitingForStop] = useState(false)
   const [sendError, setSendError] = useState('')
   const pending = useRef<PendingSend | null>(null)
+  const streamChatRef = useRef<StreamingChat | undefined>(undefined)
+  const activeRef = useRef(false)
+  const onAcceptedRef = useRef(onAccepted)
+  const onStoppedRef = useRef(onStopped)
 
   const stopStream = useCallback((chat: StreamingChat) => {
     recentStops.current.set(id, Date.now())
     void chat.stop()
   }, [id, recentStops])
 
+  const status = snapshot?.status ?? 'ready'
+  const active = preparing || status === 'submitted' || status === 'streaming'
+
+  useEffect(() => {
+    streamChatRef.current = stream?.chat
+    activeRef.current = active
+    onAcceptedRef.current = onAccepted
+    onStoppedRef.current = onStopped
+  })
+
   function stop() {
     const request = pending.current
     if (request?.chat) {
       stopStream(request.chat)
+      onStopped?.()
     } else if (request) {
       pending.current = null
       setPreparing(false)
+    } else if (stream?.chat && active) {
+      stopStream(stream.chat)
+      onStopped?.()
     }
   }
 
   useEffect(() => () => {
     const request = pending.current
     pending.current = null
-    if (request?.chat) stopStream(request.chat)
+    if (request?.chat) {
+      stopStream(request.chat)
+      onStoppedRef.current?.()
+    } else if (streamChatRef.current && activeRef.current) {
+      stopStream(streamChatRef.current)
+      onStoppedRef.current?.()
+    }
   }, [stopStream])
 
   async function send(text: string, pinned: string[], onRequestAccepted: () => void, selected: string[] = [], threads: string[] = []) {
@@ -62,7 +87,7 @@ export function useSessionChat({ id, authFetch, initialMessages, recentStops, on
         // The import can finish after Stop or after switching sessions.
         if (pending.current !== request) return
         chat = createStreamingChat({
-          id, authFetch, messages: initialMessages, onAccepted, onComplete,
+          id, authFetch, messages: initialMessages, onAccepted: () => onAcceptedRef.current(), onComplete,
           onRequestAccepted: () => {
             const active = pending.current
             if (active) {
@@ -105,8 +130,6 @@ export function useSessionChat({ id, authFetch, initialMessages, recentStops, on
     }
   }
 
-  const status = snapshot?.status ?? 'ready'
-  const active = preparing || status === 'submitted' || status === 'streaming'
   return {
     messages: snapshot?.messages ?? initialMessages ?? [], status, error: snapshot?.error,
     active, preparing, waitingForStop, sendError, stream, setSnapshot, send, stop,

@@ -218,7 +218,10 @@ describe('ProjectPage', () => {
     })
     const chooseHigh = async (model: string) => {
       await user.click(await screen.findByRole('combobox', { name: `Model: ${model}` }))
-      await user.click(await screen.findByRole('button', { name: 'High' }))
+      const effortSlider = await screen.findByRole('slider', { name: 'Thinking effort' })
+      effortSlider.focus()
+      await user.keyboard('{End}')
+      await user.keyboard('{Escape}')
       expect(await screen.findByRole('combobox', { name: `Model: ${model}, thinking effort: High` })).toBeTruthy()
     }
     await chooseHigh('GPT-5')

@@ -154,6 +154,10 @@ uv pip compile backend/snapshot/requirements.in --python-version 3.13 \
 
 Record the source revision, image ID, region, and architecture. Set the ready `img_…` ID as `FLEET_DAYTONA_IMAGE` in staging and verify a fresh session. Check `daytona org limits` and the current sandbox inventory against expected concurrent cold sessions across workers. Reduce `FLEET_MAX_CONCURRENT_TURNS_PER_WORKER` if capacity is tight. Existing workspaces whose guest DSPy version mismatches the host are automatically deleted and replaced on reuse (`StaleImageError`); other workspaces age out under the configured lifecycle. Follow the [Daytona v2 staging and rollout checks](../daytona-v2-migration.md) to promote the tested backend and image together.
 
+## Set the turn timeout
+
+Set `FLEET_STALE_RUN_TIMEOUT_SECONDS` at least seven seconds above `FLEET_TURN_CANCEL_GRACE_SECONDS`. Startup rejects smaller differences so each turn has at least five seconds for execution and two seconds for cleanup in addition to the cancellation grace period. A detached worker keeps its turn slot until both finalization and worker exit.
+
 ## Limit artifact publication
 
 Artifact discovery visits at most 10,000 entries and hashes at most 2 GiB

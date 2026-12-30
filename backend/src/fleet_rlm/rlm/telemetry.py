@@ -6,12 +6,7 @@ from typing import Literal
 
 import dspy
 
-_TRAJECTORY_ERROR_PREFIXES = (
-    "[Error] SyntaxError",
-    "[Error] Missing output fields",
-    "[Error] FINAL returned",
-    "[Type Error]",
-)
+_TRAJECTORY_ERROR_PREFIXES = ("[Error]", "[Type Error]")
 
 
 @dataclass
@@ -30,17 +25,16 @@ class TurnTelemetry:
         if len(self.error_samples) < 5:
             self.error_samples.append(message[:160])
 
-    def record_completion(self, result: dspy.Prediction, *, local: bool = False) -> None:
+    def record_completion(self, result: dspy.Prediction, *, used_extract: bool) -> None:
         trajectory = getattr(result, "trajectory", []) or []
         self.root_actions = len(trajectory)
-        # Syntax errors and rejected SUBMITs occur outside the interpreter callback.
-        # Local runs have no callback, so all [Error] and [Type Error] steps are counted here.
-        prefixes = ("[Error]", "[Type Error]") if local else _TRAJECTORY_ERROR_PREFIXES
+        self.python_errors = 0
+        self.error_samples = []
         for step in trajectory:
             output = str(step.get("output", "")) if isinstance(step, Mapping) else ""
-            if output.startswith(prefixes):
+            if output.startswith(_TRAJECTORY_ERROR_PREFIXES):
                 self.python_error(output)
-        if getattr(result, "final_reasoning", None) == "Extract forced final output":
+        if used_extract:
             self.completion = "iteration_limit"
             return
         if trajectory and isinstance(trajectory[-1], Mapping):

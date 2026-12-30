@@ -12,7 +12,7 @@ import type { Removal } from '@/components/RemoveKnowledgeDialog'
 import { buttonVariants } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import type { EditorDraftStore } from '@/hooks/use-editor-drafts'
-import { useProjectKnowledge, useProjectSearch, type Conversations, type Knowledge } from '@/hooks/use-project-knowledge'
+import { SKILLS_CHANGED_EVENT, useProjectKnowledge, useProjectSearch, type Conversations, type Knowledge } from '@/hooks/use-project-knowledge'
 import type { useProjectFiles } from '@/hooks/use-projects'
 import { errorMessage, type FleetApi, type Memory, type Project, type ProjectFile } from '@/lib/api'
 import { contextTrail, fileName, placeKey, projectFolder, threadFolder, type ContextPlace } from '@/lib/context-place'
@@ -237,8 +237,7 @@ export function ProjectContext({
                   } })}
                   onRemoveSkill={(text, name) => confirmRemoval({ ...text, run: async () => {
                     await api.removeProjectSkill(project.id, name)
-                    shared.refresh()
-                    window.dispatchEvent(new Event('fleet-skills-changed'))
+                    window.dispatchEvent(new Event(SKILLS_CHANGED_EVENT))
                     if (place.kind === 'skill' && place.name === name) go({ kind: 'skills' })
                   } })}
                 />

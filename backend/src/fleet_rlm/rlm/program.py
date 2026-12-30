@@ -9,11 +9,41 @@ import dspy
 from dspy import CodeExecutionError
 
 from .. import llm
-from ..config import Settings
+from ..config import DAYTONA_EXECUTION_INSTRUCTIONS, Settings
+
+
+def default_agent_adapter() -> dspy.XMLAdapter:
+    """Return Fleet's production XML adapter with native function calling enabled."""
+    return dspy.XMLAdapter(use_native_function_calling=True)
+
+
+class _DefaultExecutionRules:
+    """Defer to the active run's interpreter factory, or supply only Daytona's instructions."""
+
+    @property
+    def execution_instructions(self) -> str:
+        active = dspy.settings.interpreter_factory
+        if active is not None and active is not self:
+            instructions = getattr(active, "execution_instructions", "")
+            return instructions if isinstance(instructions, str) else ""
+        return DAYTONA_EXECUTION_INSTRUCTIONS
+
+    def __call__(self) -> Any:
+        active = dspy.settings.interpreter_factory
+        if active is not None and active is not self:
+            return active()
+        raise RuntimeError("Each run supplies its own Daytona interpreter")
 
 
 class WorkspaceTask(dspy.Signature):
     """Solve the task using the workspace, selected Skill instructions, and relevant memories.
+    In this app, Fleet means Fleet-RLM.
+
+    Apply relevant approved procedures and facts from `memories` while honoring the current
+    task, selected Skills, and tool limits. The user's requested output format takes precedence
+    over recalled preferences. When asked for only the result of a selected procedure, return
+    that result alone. Follow `project_instructions` unless the current task, a selected Skill,
+    or a tool limit requires otherwise.
 
     For another thread's answer, skip local history and saved results. In the same cell
     that reads the files, use a content keyword and inspect the actual exchange:
@@ -43,41 +73,33 @@ class WorkspaceTask(dspy.Signature):
 
     task: str = dspy.InputField(
         desc=(
-            "The user's request in Fleet-RLM, the agent workspace you power. In this app, Fleet "
-            "means Fleet-RLM. You can analyze uploaded workspace files, run sandboxed Python, "
-            "create artifacts, and use Agent Skills."
+            "The user's request in Fleet-RLM (analyze files, run sandboxed Python, "
+            "create artifacts, and apply Skills)."
         )
     )
     files_manifest: list[dict] = dspy.InputField(desc="Available workspace files and metadata.")
     memories: list[str] = dspy.InputField(
         desc=(
-            "Approved facts and procedures relevant to this task. Use a procedure when it applies "
-            "and follow the current task, skill instructions, and tool limits. The user’s "
-            "requested output format takes precedence over recalled preferences. When asked for "
-            "only the result of a selected procedure, return that result alone. If the preview is "
-            "truncated, read the full memories variable in bounded slices."
+            "Approved facts and procedures relevant to this task; read the full variable "
+            "in bounded slices if truncated."
         )
     )
     active_skills: str = dspy.InputField(
         desc=(
-            "Selected Agent Skill instructions as a plain string. Read any omitted sections "
-            "from active_skills with print in bounded slices before applying them."
+            "Selected Agent Skill instructions as a plain string; read omitted sections "
+            "with print in bounded slices."
         )
     )
     prior_turns: list[dict[str, str]] = dspy.InputField(
         desc=(
-            "Saved turns. For a relevant turn with user_run_id, call "
-            "open_prior_user_message(turn['user_run_id']) and read the full Daytona file "
-            "before answering. user_excerpt is incomplete."
+            "Chronological saved turns in this thread "
+            "(user, assistant, or user_excerpt with user_run_id)."
         )
     )
     project_instructions: str = dspy.InputField(
-        desc=(
-            "Reviewed instructions for this project. Follow them unless "
-            "the current task, a selected Skill or a tool limit requires otherwise."
-        )
+        desc="Reviewed instructions configured for this project."
     )
-    answer: str = dspy.OutputField(desc="The verified answer to the current request.")
+    answer: str = dspy.OutputField(desc="The verified, nonempty answer to the current request.")
     artifact_paths: list[str] = dspy.OutputField(
         desc="Only final files requested in this turn. Return [] for an answer alone."
     )
@@ -91,13 +113,16 @@ def _refresh_loaded_instructions(program: dspy.RLM, fresh_tool_docs: str) -> Non
     action_signature = program.generate_action.signature
     assert action_signature is not None
     current_instructions = action_signature.instructions or ""
-    base_instructions = strip_dynamic_tool_docs(current_instructions)
-    stock_rules = _format_env_block(dspy.PythonInterpreter.execution_instructions)
-    active_instructions = getattr(dspy.resolve_interpreter_factory(), "execution_instructions", "")
-    runtime_rules = _format_env_block(
-        active_instructions if isinstance(active_instructions, str) else ""
-    )
-    instructions = base_instructions.replace(stock_rules, runtime_rules, 1) + fresh_tool_docs
+    base = strip_dynamic_tool_docs(current_instructions)
+    runtime_rules = _format_env_block(_DefaultExecutionRules().execution_instructions)
+    for candidate in (
+        _format_env_block(dspy.PythonInterpreter.execution_instructions),
+        _format_env_block(DAYTONA_EXECUTION_INSTRUCTIONS),
+    ):
+        if candidate and candidate != runtime_rules and candidate in base:
+            base = base.replace(candidate, runtime_rules, 1)
+            break
+    instructions = base + fresh_tool_docs
     if instructions != current_instructions:
         program.generate_action.signature = action_signature.with_instructions(instructions)
 
@@ -118,6 +143,8 @@ def _construct_rlm(
         max_output_chars=max_output_chars,
         sub_lm=cast(dspy.LM | None, sub_lm),
         tools=list(tools),
+        # Stateless, so copies of the program never hold a turn's own interpreter factory.
+        interpreter_factory=_DefaultExecutionRules(),
     )
     if state is not None:
         initial_signature = program.generate_action.signature
@@ -153,9 +180,8 @@ def build_program(
     assert signature is not None
     code_field: dict[str, Any] = {
         "desc": (
-            "Python source as plain text in the required field, never a tool invocation. "
-            "Import before use. Keep loaded objects in variables. Once inputs are understood, "
-            "compute, check and call SUBMIT in this same cell."
+            "Plain Python source to execute in Daytona "
+            "(import before use; no Markdown fences or tool-call syntax)."
         )
     }
     program.generate_action.signature = signature.with_updated_fields("code", **code_field)
@@ -194,10 +220,9 @@ _ACTION_GUIDANCE = (
     "the source of each unit and leave unsupported causes unresolved.\n"
 )
 _ACTION_FORMAT_GUIDANCE = (
-    "Follow the adapter's response format. For XML start with <code>, then a # comment that names "
-    "the step, and end with </code>. For JSON put Python in the code string. Write all calls, "
-    "including SUBMIT, as Python inside that field. Omit provider markup and Markdown fences. "
-    "The requested output format applies to the answer string passed to SUBMIT."
+    "Write all Python calls, including SUBMIT, directly inside the required code field, "
+    "starting with a brief # comment naming the step. Omit provider markup and Markdown "
+    "fences. The user's requested output format applies to the answer string passed to SUBMIT."
 )
 
 

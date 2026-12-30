@@ -48,6 +48,7 @@ export type NeonAuthClient = VanillaBetterAuthClient & {
 
 export const BEARER_TOKEN_KEY = 'fleet-rlm.bearer-token'
 export const LEGACY_SESSION_KEY = 'fleet-rlm.session'
+export const LAST_PROJECT_STORAGE_KEY = 'fleet-rlm.last-project'
 export const PROACTIVE_REFRESH_MARGIN_MS = 60_000
 
 const AUTH_MODES = new Set<string>(['local', 'bearer', 'neon_auth'])
@@ -110,6 +111,7 @@ export function clearBrowserAuthStorage(): void {
   memoryBearerToken = ''
   try {
     localStorage.removeItem(LEGACY_SESSION_KEY)
+    localStorage.removeItem(LAST_PROJECT_STORAGE_KEY)
   } catch {
     // Ignore storage failures.
   }

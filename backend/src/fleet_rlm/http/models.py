@@ -5,7 +5,7 @@ import os
 import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Annotated, Any, cast
+from typing import Annotated, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -142,19 +142,32 @@ async def _resolve_chat_model(
 
 
 @asynccontextmanager
+async def _closing_owned(
+    lm: dspy.BaseLM, owned: bool, owned_lms: llm.OwnedLMs | None
+) -> AsyncGenerator[None]:
+    """Close a request-owned LM on exit unless an orphaned worker still needs it."""
+    if owned and owned_lms is not None:
+        owned_lms.track(lm)
+    try:
+        yield
+    finally:
+        if owned and (owned_lms is None or not owned_lms.is_deferred(lm)):
+            await llm.close_lm(lm)
+
+
+@asynccontextmanager
 async def open_chat_model(
     runtime: Runtime,
     account: Account,
     effective: Settings,
     override: str | None,
     preference: dict | None = None,
+    *,
+    owned_lms: llm.OwnedLMs | None = None,
 ) -> AsyncGenerator[tuple[dspy.BaseLM, str]]:
     lm, label, owned = await _resolve_chat_model(runtime, account, effective, override, preference)
-    try:
+    async with _closing_owned(lm, owned, owned_lms):
         yield lm, label
-    finally:
-        if owned:
-            await llm.close_lm(lm)
 
 
 def registered_model_reference(selected: str) -> tuple[UUID, str]:
@@ -219,23 +232,12 @@ async def _registered_chat_model(
     effort: ReasoningEffort | None = None,
     *,
     allow_prompt_cache: bool = True,
+    gate: bool = False,
 ):
     provider, name = await _registered_model(runtime, account, selected)
     spec = await _provider_spec(account, effective, provider)
     role = llm.resolve_provider_role_config(effective, spec, name, reasoning_effort=effort)
-    options: dict[str, Any] = {}
-    if role.reasoning_effort is not None:
-        options["reasoning_effort"] = role.reasoning_effort
-    if not allow_prompt_cache:
-        options["prompt_cache"] = None
-    lm = llm.build_dspy_lm(
-        role.dialect,
-        role.api_mode,
-        role.model,
-        role.api_key,
-        role.base_url,
-        **options,
-    )
+    lm = llm.role_lm(role, settings=effective, gate=gate, allow_prompt_cache=allow_prompt_cache)
     return lm, f"{provider.name} · {name}"
 
 
@@ -253,14 +255,15 @@ async def _resolve_sub_lm(
 
 @asynccontextmanager
 async def open_sub_lm(
-    runtime: Runtime, account: Account, effective: Settings
+    runtime: Runtime,
+    account: Account,
+    effective: Settings,
+    *,
+    owned_lms: llm.OwnedLMs | None = None,
 ) -> AsyncGenerator[dspy.BaseLM]:
     lm, owned = await _resolve_sub_lm(runtime, account, effective)
-    try:
+    async with _closing_owned(lm, owned, owned_lms):
         yield lm
-    finally:
-        if owned:
-            await llm.close_lm(lm)
 
 
 def chat_model_label(name: str) -> str:
@@ -339,6 +342,7 @@ async def primary_chat_model(
             role.api_mode,
             role.model,
             base_url=role.base_url,
+            settings=effective,
         )
     else:
         name = re.split(r"[/:]", selected, maxsplit=1)[-1]
@@ -389,17 +393,27 @@ async def validate_decision_model(runtime: Runtime, account: Account, selection:
     raise ValueError("Select a compatible TypeSafe Jev decision model")
 
 
+def _resolve_effective_decision_lm(effective: Settings) -> tuple[dspy.BaseLM, bool]:
+    lm = llm.resolve_decision_lm(effective)
+    return lm, not llm.is_ambient_lm(lm)
+
+
 async def _resolve_decision_lm(
     runtime: Runtime, account: Account, effective: Settings
 ) -> tuple[dspy.BaseLM, bool]:
     account.require_own_model(effective.decision_model)
     if effective.decision_model.startswith("provider/"):
         lm, _ = await _registered_chat_model(
-            runtime, account, effective, effective.decision_model, allow_prompt_cache=False
+            runtime,
+            account,
+            effective,
+            effective.decision_model,
+            allow_prompt_cache=False,
+            gate=True,
         )
         return lm, True
     if effective.decision_model != runtime.settings.decision_model:
-        return await asyncio.to_thread(llm.resolve_decision_lm, effective), True
+        return await asyncio.to_thread(_resolve_effective_decision_lm, effective)
     return runtime.decision_lm, False
 
 
@@ -408,11 +422,8 @@ async def open_decision_lm(
     runtime: Runtime, account: Account, effective: Settings
 ) -> AsyncGenerator[dspy.BaseLM]:
     lm, owned = await _resolve_decision_lm(runtime, account, effective)
-    try:
+    async with _closing_owned(lm, owned, None):
         yield lm
-    finally:
-        if owned:
-            await llm.close_lm(lm)
 
 
 def cached_models(provider: store.LLMProvider) -> list[llm.ProviderModel]:

@@ -26,6 +26,7 @@ from dspy import CodeInterpreterError
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
 from ..config import Settings
+from ..llm import iter_error_chain
 from ..resources import guest_script
 
 _LOG = logging.getLogger(__name__)
@@ -63,11 +64,7 @@ class SandboxCleanupError(CodeInterpreterError):
 
 
 def sandbox_cleanup_failed(error: BaseException) -> bool:
-    if isinstance(error, SandboxCleanupError):
-        return True
-    if isinstance(error, BaseExceptionGroup) and any(map(sandbox_cleanup_failed, error.exceptions)):
-        return True
-    return error.__cause__ is not None and sandbox_cleanup_failed(error.__cause__)
+    return any(isinstance(item, SandboxCleanupError) for item in iter_error_chain(error))
 
 
 async def _create_sandbox(

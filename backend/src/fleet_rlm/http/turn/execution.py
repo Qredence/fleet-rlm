@@ -4,6 +4,7 @@ import asyncio
 import logging
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
+from typing import Any
 
 import dspy
 import mlflow
@@ -11,7 +12,7 @@ from fastapi import BackgroundTasks
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
-from ... import agent, memory, rlm, tools, ui_stream, workspace_files
+from ... import agent, llm, memory, rlm, tools, ui_stream, workspace_files
 from ... import db as store
 from ...accounts import open_daytona
 from ...activity import RunActivity
@@ -114,6 +115,11 @@ class _Outcome:
             answer=None,
             error_type=type(error).__name__ if error is not None else None,
         )
+
+
+def _being_cancelled() -> bool:
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
 
 
 class TurnExecution:
@@ -310,6 +316,7 @@ class TurnExecution:
                 sandbox, selection.active_skills, timeout=timeout
             )
         self.stage = "rlm"
+        owned_lms = llm.OwnedLMs()
         root_lm, self.primary_model = await staged.enter_async_context(
             open_chat_model(
                 self.runtime,
@@ -317,14 +324,27 @@ class TurnExecution:
                 settings,
                 session.model_override,
                 session.reasoning_override,
+                owned_lms=owned_lms,
             )
         )
         sub_lm = await staged.enter_async_context(
-            open_sub_lm(self.runtime, self.turn.account, settings)
+            open_sub_lm(
+                self.runtime,
+                self.turn.account,
+                settings,
+                owned_lms=owned_lms,
+            )
         )
         # A key replaced since admission is not among the turn's `account_keys`.
         for lm in (root_lm, sub_lm):
             self.activity.protect(*model_option_secrets(lm, None))
+
+        def hand_off_worker(worker: asyncio.Future[Any]) -> int:
+            # Hand off close ownership and turn permit until the orphaned worker exits.
+            owned_lms.defer_to(worker)
+            self.turn.permit.defer_to(worker)
+            return self.runtime.track_orphaned_worker(worker)
+
         return await agent.run_workspace_task(
             agent.Workspace(
                 settings,
@@ -371,6 +391,7 @@ class TurnExecution:
                 optimized_state=prepared.versions.get("agent"),
                 telemetry=self.telemetry,
                 activity=self.activity,
+                on_orphan_worker=hand_off_worker,
             )
         )
 
@@ -391,12 +412,17 @@ class TurnExecution:
         return artifacts
 
     async def respond(self) -> _Answer:
-        with dspy.context(disable_history=True):
-            async with asyncio.timeout_at(self.turn.deadline), AsyncExitStack() as staged:
+        deadline = asyncio.timeout_at(self.turn.deadline)
+        try:
+            async with deadline, AsyncExitStack() as staged:
                 prepared = await self.prepare()
                 routed = await self.route(prepared, staged)
                 result = await self.invoke(prepared, routed, staged)
                 artifacts = await self.publish(prepared)
+        except Exception as error:
+            if deadline.expired() and not _being_cancelled() and not llm.is_timeout_error(error):
+                raise TimeoutError("Turn timed out") from error
+            raise
         frames = self.activity_stream.close()
         draft = self.stream.snapshot(self.root_id)
         if artifacts:
@@ -425,13 +451,16 @@ class TurnExecution:
         }
 
     def failure(self, error: Exception) -> _Outcome:
-        timed_out = isinstance(error, TimeoutError)
-        if timed_out or sandbox_cleanup_failed(error):
+        cancelled = _being_cancelled()
+        is_timeout = llm.is_timeout_error(error)
+        if is_timeout or sandbox_cleanup_failed(error):
             self.turn.sandbox_for_cleanup = self.sandbox_id
-        # DSPy chains XML and field validation errors under AdapterParseError.
-        cause = error if isinstance(error, dspy.AdapterParseError) else error.__cause__ or error
-        task = asyncio.current_task()
-        cancelled = task is not None and task.cancelling() > 0
+        # DSPy chains XML, validation, and provider errors under AdapterParseError / LMError.
+        cause = (
+            error
+            if isinstance(error, (dspy.AdapterParseError, dspy.LMError))
+            else error.__cause__ or error
+        )
         return _Outcome(
             "cancelled" if cancelled else "failed",
             self.stage,
@@ -444,7 +473,7 @@ class TurnExecution:
                 is_admin=self.turn.is_admin,
                 own_keys=self.turn.account.owner is not None,
             ),
-            timed_out=timed_out,
+            timed_out=is_timeout and not cancelled,
         )
 
     async def write(

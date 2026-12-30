@@ -113,9 +113,10 @@ class ProcedureScopeGate(dspy.Signature):
 async def recommend_procedure_scope(
     draft: ProcedureDraft, *, lm: dspy.BaseLM
 ) -> Literal["session", "global"]:
-    prediction = await dspy.Predict(ProcedureScopeGate).acall(
-        content=draft.content, skill_name=draft.skill_name, lm=lm
-    )
+    with dspy.context(disable_history=True):
+        prediction = await dspy.Predict(ProcedureScopeGate).acall(
+            content=draft.content, skill_name=draft.skill_name, lm=lm
+        )
     return "global" if prediction.scope.value == "global" else "session"
 
 
@@ -217,7 +218,7 @@ class UngroundedMemoryError(ValueError):
 async def _json_predict(signature: type[dspy.Signature], *, lm: dspy.BaseLM, **inputs: Any) -> Any:
     call = partial(dspy.Predict(signature).acall, **inputs, config={"cache": False})
     # Thinking models often miss the default format, and the second call takes too long.
-    with dspy.context(lm=lm, adapter=dspy.JSONAdapter()):
+    with dspy.context(lm=lm, adapter=dspy.JSONAdapter(), disable_history=True):
         try:
             return await call()
         except AdapterParseError:
@@ -401,7 +402,7 @@ async def consolidate_memory(
     inputs = {"task": task[:2000], "answer": answer[:4000], "existing_memories": recent}
     lm = resolve_decision_lm(settings, decision_lm)
     gate = memory_gate(state, lm.model)
-    with dspy.context(lm=lm):
+    with dspy.context(lm=lm, disable_history=True):
         decision = await gate.acall(**inputs, lm=lm)
     worth_saving, probability, action = _memory_decision(decision)
     if not worth_saving or action == "skip":
