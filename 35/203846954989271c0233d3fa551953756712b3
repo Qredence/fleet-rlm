@@ -1,0 +1,19 @@
+backend/src/fleet_rlm/optimize/worker.py
+  s_56cbfa4911a087::t_1fcb47caca76bd 29,169,172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "35203846954989271c0233d3fa551953756712b3",
+  "prompts": {},
+  "sessions": {
+    "s_56cbfa4911a087": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "35bad9e4-a16e-4913-955c-56be54eeea34",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
