@@ -278,7 +278,7 @@ def _direct_route(lm: dspy.LM, fallback_name: str) -> tuple[str, bool]:
 def _supports_reasoning(lm: dspy.LM) -> bool:
     try:
         return bool(lm.supports_reasoning)
-    except (dspy.DSPyError, ImportError):
+    except dspy.DSPyError, ImportError:
         return False
 
 

@@ -93,7 +93,7 @@ class ModelCallUsage:
         self._token: Token[tuple[str, ModelCallUsage] | None] | None = None
 
     @staticmethod
-    def shared(call_id: str) -> "ModelCallUsage | None":
+    def shared(call_id: str) -> ModelCallUsage | None:
         """Return the usage another callback already opened for this call."""
         current = model_call_usage.get()
         return current[1] if current is not None and current[0] == call_id else None
@@ -276,7 +276,7 @@ _LM15_MEDIA_PARTS = (
     dspy.lm15.BinaryPart,
 )
 _CALLBACK_LOCK = Lock()
-_REGISTERED_CALLBACK: "FleetMlflowCallback | None" = None
+_REGISTERED_CALLBACK: FleetMlflowCallback | None = None
 _CALLBACK_REFS = 0
 
 

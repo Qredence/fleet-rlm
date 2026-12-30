@@ -403,13 +403,13 @@ class Settings(BaseSettings):
             )
 
     @model_validator(mode="after")
-    def validate_turn_budget(self) -> "Settings":
+    def validate_turn_budget(self) -> Settings:
         if self.stale_run_timeout_seconds < self.turn_cancel_grace_seconds + 2 + 5:
             raise ValueError("Reserve 5 seconds for execution after cancellation grace and cleanup")
         return self
 
     @model_validator(mode="after")
-    def require_shared_credentials(self) -> "Settings":
+    def require_shared_credentials(self) -> Settings:
         if self.neon_auth_jwks_url and not self.neon_auth_base_url:
             raise ValueError("NEON_AUTH_JWKS_URL requires NEON_AUTH_BASE_URL")
         if self.neon_auth_base_url and self.api_bearer_token is not None:
@@ -428,7 +428,7 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def require_llm_credentials(self) -> "Settings":
+    def require_llm_credentials(self) -> Settings:
         has_key = self.llm_api_key is not None
         has_base = bool(self.llm_base_url and self.llm_base_url.strip())
         has_gateway_url = bool(self.neon_ai_gateway_base_url)
@@ -474,7 +474,7 @@ class Settings(BaseSettings):
         return self.llm_api_key.get_secret_value() if self.llm_api_key is not None else ""
 
     @model_validator(mode="after")
-    def require_named_fixture_experiment(self) -> "Settings":
+    def require_named_fixture_experiment(self) -> Settings:
         if self.mlflow_full_trace_capture and self.mlflow_experiment.strip() in {
             "",
             "Default",

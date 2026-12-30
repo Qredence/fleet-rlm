@@ -47,7 +47,7 @@ On generated 1.059M-token file sets, too large for GPT-6 Luna’s context window
 
 | Requirement | Details |
 | --- | --- |
-| **uv** | [Install uv](https://docs.astral.sh/uv/). It also provides Python 3.14 (3.13 is also supported) |
+| **uv** | [Install uv](https://docs.astral.sh/uv/). It also provides Python 3.14 |
 | **Neon** | Postgres 18, a private Object Storage bucket, and optional branch-scoped AI Gateway |
 | **API keys** | Daytona v2 and either Neon AI Gateway or an LLM provider |
 | **Optional** | TypeSafe for automatic skill selection and memory (or via Neon AI Gateway), Tavily for web research |

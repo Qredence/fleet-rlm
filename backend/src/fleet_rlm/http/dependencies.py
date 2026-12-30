@@ -163,7 +163,7 @@ async def stream_temp_download(
     path = await asyncio.to_thread(_create_temp_file, prefix)
     try:
         await fetch(path)
-    except (Exception, asyncio.CancelledError):
+    except Exception, asyncio.CancelledError:
         await asyncio.to_thread(path.unlink, missing_ok=True)
         raise
     encoded = quote(filename, safe="")

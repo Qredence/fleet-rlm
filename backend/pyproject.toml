@@ -3,7 +3,7 @@ name = "fleet-rlm"
 version = "0.20.0"
 description = "Stateless recursive agent workspace powered by DSPy 3.5 RLM, Daytona sandboxes, Neon Postgres 18, and MLflow"
 readme = "README.md"
-requires-python = ">=3.13,<3.15"
+requires-python = ">=3.14,<3.15"
 license = "MIT"
 license-files = ["LICENSE", "skills/THIRD_PARTY_NOTICES.md"]
 authors = [{ name = "Qredence" }]
@@ -24,7 +24,6 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Typing :: Typed",
@@ -44,6 +43,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.1.9,<2.2",
     "alembic>=1.20.1,<2",
     "psycopg[binary]>=3.3.9,<3.4",
+    "pydantic==2.14.4",
     "pydantic-settings>=2.16.3,<3",
     "python-dotenv>=1.2,<2",
     "rich-toolkit>=0.20,<0.21",
@@ -83,8 +83,13 @@ dev = [
 entrypoint = "fleet_rlm.api:app"
 
 [tool.ruff]
-target-version = "py313"
+target-version = "py314"
 line-length = 100
+
+# Remove these overrides when the Daytona image moves to Python 3.14.
+[tool.ruff.per-file-target-version]
+"skills/**/*.py" = "py313"
+"src/fleet_rlm/guest/**/*.py" = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
@@ -115,7 +120,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.ty.environment]
-python-version = "3.13"
+python-version = "3.14"
 
 [tool.ty.src]
 include = ["src", "alembic"]

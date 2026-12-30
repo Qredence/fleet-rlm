@@ -4,7 +4,7 @@ For installation and local startup, start with the [README](../../README.md) and
 
 ## Run Fleet from PyPI
 
-The `fleet-rlm` package contains the FastAPI backend, the web app, migrations, bundled skills, and sandbox image inputs. Versions up to 0.16.0 don't include the web app. It runs on Python 3.14 (primary) and Python 3.13 (`>=3.13,<3.15`). Name one with `--python`, and uv downloads it if needed. Without it, uv may use an older Python and install an old Fleet release. Run the commands from the directory that will hold `.env`.
+The `fleet-rlm` package contains the FastAPI backend, the web app, migrations, bundled skills, and sandbox image inputs. Versions up to 0.16.0 don't include the web app. It runs on Python 3.14. Pass `--python 3.14`, and uv downloads it if needed. Without it, uv may use an older Python and install an old Fleet release. Run the commands from the directory that will hold `.env`.
 
 ```sh
 uv tool install --python 3.14 fleet-rlm
@@ -306,7 +306,7 @@ The [rehearsal runner](../../scripts/neon/rehearse_roles.py) creates a 24-hour c
 ## Publish a release
 
 1. Merge a pull request that sets `version` in `backend/pyproject.toml`, updates `uv.lock`, and moves the changelog's Unreleased entries under the new version. When a dependency cap changes, raise the cap and the lock together.
-2. Wait for CI on that `main` commit. `wheel-check` builds the package, checks its PyPI page, and installs it on Python 3.13 and 3.14.
+2. Wait for CI on that `main` commit. `wheel-check` builds the package, checks its PyPI page, and installs it on Python 3.14.
 3. In CircleCI, run the pipeline that uses [`.circleci/deploy.yml`](../../.circleci/deploy.yml) on `main`. Set `release_version` to the version, such as `0.17.0`, and `release_sha` to the full hash of the commit at the head of `main`. It stops if either doesn't match, or if PyPI already has the version.
 4. After `pypi-canary` passes, tag the commit as `v<version>` and create the GitHub release from its changelog section.
 

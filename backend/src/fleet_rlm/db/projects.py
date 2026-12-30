@@ -118,7 +118,7 @@ class Policy(BaseModel, extra="forbid"):
     default_pins: list[SkillName] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode="after")
-    def _bounded(self) -> "Policy":
+    def _bounded(self) -> Policy:
         if len(self.instructions.encode()) > 2048:
             raise ValueError("Project instructions exceed 2 KiB")
         allowed = self.skill_allowlist
@@ -409,7 +409,7 @@ async def freshness(
 
 async def _file_verdicts(
     db: AsyncSession, project_id: UUID, pin: int, rows: list[ProjectFile]
-) -> "_Verdicts":
+) -> _Verdicts:
     known = await _ancestors(db, project_id, rows)
     heads = dict(
         (

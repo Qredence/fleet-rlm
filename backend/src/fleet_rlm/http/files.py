@@ -225,7 +225,7 @@ async def browse_workspace(
                 workspace = await list_workspace_files(sandbox, timeout=timeout)
             except WorkspaceBrowseLimit as error:
                 raise HTTPException(413, str(error)) from error
-            except (DaytonaError, TimeoutError, RuntimeError, ValueError):
+            except DaytonaError, TimeoutError, RuntimeError, ValueError:
                 workspace = []
     entries = {
         record.path: WorkspaceEntry(

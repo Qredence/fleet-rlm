@@ -206,7 +206,7 @@ def offer_update(tk: RichToolkit) -> bool:
         response = httpx.get(PYPI_URL, timeout=2, follow_redirects=True)
         latest = response.raise_for_status().json()["info"]["version"]
         newer = _release(latest) > _release(current)
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+    except httpx.HTTPError, ValueError, KeyError, TypeError:
         return False  # Offline, prerelease, or an unexpected answer never blocks startup.
     if not newer:
         return False
@@ -417,8 +417,8 @@ def optimize(
 
 
 async def _optimize(
-    settings: Settings, request: "Request", log: Callable[[str], None]
-) -> "OptimizationRun":
+    settings: Settings, request: Request, log: Callable[[str], None]
+) -> OptimizationRun:
     from sqlalchemy.orm import undefer
 
     from . import db as store
@@ -444,7 +444,7 @@ async def _optimize(
         await engine.dispose()
 
 
-def _show_optimization(run: "OptimizationRun") -> None:
+def _show_optimization(run: OptimizationRun) -> None:
     before, after = run.scores["before"], run.scores.get("after")
     if after is not None:
         typer.echo(f"Held-out score: {before} -> {after} ({len(run.cases)} cases)")

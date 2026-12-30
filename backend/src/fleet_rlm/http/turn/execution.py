@@ -106,7 +106,7 @@ class _Outcome:
     message: str | None = None
     timed_out: bool = False
 
-    def unsaved(self, error: Exception | None = None) -> "_Outcome":
+    def unsaved(self, error: Exception | None = None) -> _Outcome:
         """The same turn after the database did not take its outcome."""
         return replace(
             self,

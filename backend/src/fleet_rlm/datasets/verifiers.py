@@ -151,7 +151,7 @@ class ArtifactVerifier(_Verifier):
         AfterValidator(_nonempty),
         BeforeValidator(lambda value: value or {}),
     ] = Field(default={}, validate_default=True)
-    answer_verifier: Annotated["Verifier | None", Field(discriminator="type")] = None
+    answer_verifier: Annotated[Verifier | None, Field(discriminator="type")] = None
 
 
 type Verifier = (

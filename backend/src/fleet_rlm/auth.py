@@ -95,7 +95,7 @@ def _parse_ban_expires(raw: Any) -> datetime | None:
     if isinstance(raw, (int, float)):
         try:
             return datetime.fromtimestamp(float(raw), tz=UTC)
-        except (OverflowError, OSError, ValueError):
+        except OverflowError, OSError, ValueError:
             return None
     if isinstance(raw, str):
         cleaned = raw.strip()

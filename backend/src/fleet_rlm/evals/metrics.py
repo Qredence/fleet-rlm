@@ -144,7 +144,7 @@ def _predictor_feedback(pred_name: str | None, pred_trace: Any, outcome: RlmCase
         fenced = re.search(r"```(?:python|py)?[^\S\n]*\n(.*?)```", code, re.IGNORECASE | re.DOTALL)
         try:
             syntax = ast.parse((fenced[1] if fenced else code).strip())
-        except (SyntaxError, ValueError):
+        except SyntaxError, ValueError:
             pass
         else:
             if any(

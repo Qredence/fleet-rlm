@@ -22,7 +22,7 @@ A clear and concise description of what you expected to happen.
 **Environment (please complete the following information):**
 
 - OS: [e.g. macOS]
-- Python version: [supported: 3.11–3.13]
+- Python version: [supported: 3.14]
 - Project version or commit SHA:
 - Database type/version, if relevant:
 - Daytona configuration status (do not include credential values):

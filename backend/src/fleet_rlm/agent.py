@@ -161,7 +161,7 @@ def _validate_root_submission(output: FinalOutput) -> None:
         raise CodeExecutionError("SUBMIT requires a nonempty answer. Submit the answer text.")
 
 
-async def _abort_all(interpreters: Sequence["_AbortableInterpreter"]) -> list[Exception]:
+async def _abort_all(interpreters: Sequence[_AbortableInterpreter]) -> list[Exception]:
     results = await asyncio.gather(
         *(interp.abort() for interp in interpreters), return_exceptions=True
     )
@@ -177,7 +177,7 @@ def _drain_orphaned_worker(done: asyncio.Future[Any]) -> None:
 class _RunObserver(BaseCallback):
     """Observe root RLM predictions, extract fallback, and direct llm_query calls."""
 
-    def __init__(self, run: "_Run", action_predictor: Any, extract_predictor: Any) -> None:
+    def __init__(self, run: _Run, action_predictor: Any, extract_predictor: Any) -> None:
         self._run = run
         self._action_predictor = action_predictor
         self._extract_predictor = extract_predictor
@@ -302,7 +302,7 @@ class _Run:
             workspace.interpreter_factory, "execution_instructions", ""
         )
 
-    def __deepcopy__(self, _memo: dict[int, Any]) -> "_Run":
+    def __deepcopy__(self, _memo: dict[int, Any]) -> _Run:
         return self
 
     def mark_extract_used(self) -> None:
