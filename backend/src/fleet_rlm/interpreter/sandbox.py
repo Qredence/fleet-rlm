@@ -100,6 +100,7 @@ async def _create_sandbox(
                 "block_all": True,
                 "allow_domains": settings.daytona_network_allow_domains,
             },
+            # Diagnostic metadata only; reuse always probes the guest runtime.
             labels={"fleet-runtime": "v2", "fleet-dspy": version("dspy")},
         )
     except SandboxTerminalStateError as error:
@@ -144,7 +145,7 @@ async def run_script(
 
 
 class StaleImageError(SandboxStartupError):
-    """The guest environment predates the current dependency lock."""
+    """The guest Python or locked package versions do not match the host runtime."""
 
 
 async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> None:

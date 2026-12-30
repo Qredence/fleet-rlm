@@ -27,7 +27,7 @@ To install into a virtual environment instead, run `uv venv --python 3.14 && uv 
 
 A failed check lets you edit the step, retry, or continue. Answers are saved to `.env` (owner-only) after each step, and other lines in the file are kept. Running `init` again shows a summary, so you can edit one step, recheck every service, or finish. To finish, pick any of: build the sandbox image, apply migrations, or start Fleet.
 
-`sandbox` builds the image `fleet-rlm-<version>-dspy-<dspy-version>` from the packaged `Dockerfile`, lock, and skills, then records it as `FLEET_DAYTONA_IMAGE`. Rerunning `sandbox` reuses a ready image. After an upgrade, `serve` asks you to rebuild if the configured image name is from another version.
+`sandbox` builds the image `fleet-rlm-<version>-dspy-<dspy-version>-py314` from the packaged `Dockerfile`, lock, and skills, then records it as `FLEET_DAYTONA_IMAGE`. Rerunning `sandbox` reuses a ready image. After an upgrade, `serve` asks you to rebuild if the configured image name is from another version.
 
 In an interactive terminal, `serve` offers to install a newer PyPI release with uv (`uv tool upgrade` for a `uv tool` install). It loads `./.env` into the environment, so keys outside the `FLEET_` prefix such as `TYPESAFE_API_KEY` reach the API; variables already set win. Set `FLEET_NO_UPDATE_CHECK=1` to skip the check. The API and the web app share one address, and Fleet accepts no requests from pages on another one. Other settings are listed in the [backend environment example](../../backend/.env.example).
 
@@ -152,7 +152,7 @@ uv pip compile backend/snapshot/requirements.in --python-version 3.14 \
   --only-binary :all: -o backend/snapshot/requirements.lock
 ```
 
-Record the source revision, image ID, region, and architecture. Set the ready `img_…` ID as `FLEET_DAYTONA_IMAGE` in staging and verify a fresh session. Check `daytona org limits` and the current sandbox inventory against expected concurrent cold sessions across workers. Reduce `FLEET_MAX_CONCURRENT_TURNS_PER_WORKER` if capacity is tight. Existing workspaces whose guest DSPy version mismatches the host are automatically deleted and replaced on reuse (`StaleImageError`); other workspaces age out under the configured lifecycle. Follow the [Daytona v2 staging and rollout checks](../daytona-v2-migration.md) to promote the tested backend and image together.
+Record the source revision, image ID, region, and architecture. Set the ready `img_…` ID as `FLEET_DAYTONA_IMAGE` in staging and verify a fresh session. Check `daytona org limits` and the current sandbox inventory against expected concurrent cold sessions across workers. Reduce `FLEET_MAX_CONCURRENT_TURNS_PER_WORKER` if capacity is tight. Existing workspaces whose guest Python 3.14, DSPy, or Pydantic version mismatches the host are automatically deleted and replaced on reuse (`StaleImageError`); other workspaces age out under the configured lifecycle. Follow the [Daytona v2 staging and rollout checks](../daytona-v2-migration.md) to promote the tested backend and image together.
 
 ## Set the turn timeout
 

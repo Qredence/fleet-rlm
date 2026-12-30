@@ -6,6 +6,7 @@ import os
 import stat
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager
+from importlib.metadata import version as installed_version
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -115,12 +116,30 @@ def test_serve_exports_provider_keys_from_the_env_file(
     assert os.environ["TAVILY_API_KEY"] == "from-shell"
 
 
+def test_image_name_includes_python_314_suffix() -> None:
+    expected = f"fleet-rlm-{installed_version('fleet-rlm')}-dspy-{installed_version('dspy')}-py314"
+    assert image_name() == expected
+
+
 @pytest.mark.parametrize(
-    "configured",
-    ["fleet-rlm-0.15.0", "fleet-rlm-0.16.0rc1-dspy-3.5.0"],
+    ("configured", "expects_warning"),
+    [
+        ("fleet-rlm-0.15.0", True),
+        ("fleet-rlm-0.16.0rc1-dspy-3.5.0", True),
+        (
+            f"fleet-rlm-{installed_version('fleet-rlm')}-dspy-{installed_version('dspy')}",
+            True,
+        ),
+        (
+            f"fleet-rlm-{installed_version('fleet-rlm')}-dspy-{installed_version('dspy')}-py313",
+            True,
+        ),
+        (image_name(), False),
+        ("img_operator_123", False),
+    ],
 )
 def test_serve_starts_uvicorn_when_no_update_is_taken(
-    workdir: Path, monkeypatch: pytest.MonkeyPatch, configured: str
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, configured: str, expects_warning: bool
 ) -> None:
     import uvicorn
 
@@ -134,8 +153,15 @@ def test_serve_starts_uvicorn_when_no_update_is_taken(
 
     assert result.exit_code == 0, result.output
     assert served[0]["port"] == 9000
-    assert f"Sandboxes use {configured}" in result.output
-    assert "http://127.0.0.1:9000" in result.output
+    output = " ".join(result.output.split())
+    if expects_warning:
+        assert f"Sandboxes use {configured}" in output
+        assert image_name() in output
+    else:
+        assert "Sandboxes use" not in output
+        assert Settings().daytona_image == configured
+        assert dotenv_values(workdir / ".env")["FLEET_DAYTONA_IMAGE"] == configured
+    assert "http://127.0.0.1:9000" in output
 
 
 def test_image_context_matches_the_dockerfile_paths(tmp_path: Path) -> None:
@@ -150,9 +176,11 @@ def test_image_context_matches_the_dockerfile_paths(tmp_path: Path) -> None:
 
 def test_sandbox_lock_satisfies_its_requirements() -> None:
     snapshot = Path(__file__).resolve().parents[1] / "snapshot"
+    lock_lines = (snapshot / "requirements.lock").read_text().splitlines()
+    assert any(line.startswith("#") and "--python-version 3.14" in line for line in lock_lines)
     pins = dict(
         line.split(" ")[0].split("==")
-        for line in (snapshot / "requirements.lock").read_text().splitlines()
+        for line in lock_lines
         if "==" in line and not line.startswith((" ", "#"))
     )
     stale = [
@@ -163,6 +191,14 @@ def test_sandbox_lock_satisfies_its_requirements() -> None:
         if not requirement.specifier.contains(pins[requirement.name])
     ]
     assert not stale, "Refresh requirements.lock as described in the operating runbook"
+    for package in ("dspy", "pydantic"):
+        assert pins[package] == installed_version(package)
+
+    dockerfile = (snapshot / "Dockerfile").read_text()
+    assert "python:3.14-slim@sha256:" in dockerfile
+    assert "/usr/local/bin/pip3.14" in dockerfile
+    assert "ln -s pip /usr/local/bin/pip3.14" in dockerfile
+    assert "pip3.13" not in dockerfile
 
 
 @pytest.mark.parametrize(
@@ -209,6 +245,7 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
     monkeypatch.setattr(interpreter, "make_daytona_client", client)
     monkeypatch.setattr(interpreter, "ephemeral_sandbox", box)
     name = image_name()
+    assert name.endswith("-py314")
     _configure()
 
     result = runner.invoke(cli.app, ["sandbox"])

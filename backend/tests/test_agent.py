@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import hashlib
@@ -12,6 +13,7 @@ import threading
 import time
 from contextlib import aclosing
 from contextvars import Context, ContextVar
+from importlib.metadata import version as installed_version
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -33,13 +35,17 @@ from dspy.lm15 import (
 )
 from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreterError, FinalOutput
 from dspy.utils.dummies import DummyLM
+from fastapi import BackgroundTasks
 from pydantic import ValidationError
 from support.models import PromptCapture, write_skill
 from support.sandbox import LocalSandbox
 
 from fleet_rlm import llm
+from fleet_rlm.accounts import SERVER_ACCOUNT
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
+from fleet_rlm.http.turn import execution as turn_execution
+from fleet_rlm.http.turn import workspace as turn_workspace
 from fleet_rlm.interpreter import (
     ClientTimeoutError,
     DaytonaConnectionError,
@@ -56,6 +62,7 @@ from fleet_rlm.interpreter import (
     make_interpreter_factory,
     prepare_sandbox,
     retire_session_sandbox,
+    reusable_session_sandbox,
     sandbox_cleanup_failed,
 )
 from fleet_rlm.memory import (
@@ -64,6 +71,7 @@ from fleet_rlm.memory import (
     recommend_procedure_scope,
     refine_turn,
 )
+from fleet_rlm.resources import guest_script
 from fleet_rlm.rlm import TurnTelemetry, build_program, default_agent_adapter
 from fleet_rlm.rlm.program import (
     _SUBMISSION_GUIDANCE,
@@ -1636,38 +1644,56 @@ async def test_retire_session_sandbox_skips_deleting_and_guards_live_failures(tm
         await retire_session_sandbox(daytona, started.id)
 
 
-@pytest.mark.parametrize("mismatch", ["missing", "python", "pydantic"])
-async def test_prepare_sandbox_rejects_stale_runtime_and_cleans_up(settings, tmp_path, mismatch):
-    sandbox = LocalSandbox(tmp_path)
+def _probe_runner(tmp_path: Path, mismatch: str | None = None):
+    """Run guest/prepare_workspace.py against tmp_path, optionally simulating a stale runtime."""
+    setup = {
+        None: "",
+        "missing": "importlib.metadata.version = lambda pkg: _missing(pkg)",
+        "missing_pydantic": (
+            "importlib.metadata.version = lambda pkg: "
+            "_missing(pkg) if pkg == 'pydantic' else _version(pkg)"
+        ),
+        "python": "sys.version_info = (3, 13, 0)",
+        "dspy": (
+            "importlib.metadata.version = lambda pkg: '0' if pkg == 'dspy' else _version(pkg)"
+        ),
+        "pydantic": (
+            "importlib.metadata.version = lambda pkg: '0' if pkg == 'pydantic' else _version(pkg)"
+        ),
+    }[mismatch]
 
-    async def run_incompatible_guest(*, argv, timeout, execution_timeout):
+    async def run_guest(*, argv, timeout, execution_timeout):
         assert argv[:3] == ["python", "-I", "-c"]
-        setup = {
-            "missing": "importlib.metadata.version = lambda pkg: _missing(pkg)",
-            "python": "sys.version_info = (3, 13, 0)",
-            "pydantic": (
-                "importlib.metadata.version = lambda pkg: "
-                "'0' if pkg == 'pydantic' else _version(pkg)"
-            ),
-        }[mismatch]
-        harness = (
-            "import importlib.metadata, sys\n"
-            "_version = importlib.metadata.version\n"
-            "def _missing(pkg):\n"
-            "    raise importlib.metadata.PackageNotFoundError(pkg)\n"
-            f"{setup}\n"
-            f"sys.argv = {['probe', *argv[4:]]!r}\n"
-            f"exec(compile({argv[3]!r}, '<probe>', 'exec'))\n"
-        )
-        process = await asyncio.create_subprocess_exec(
-            sys.executable, "-c", harness, stdout=asyncio.subprocess.PIPE
-        )
+        assert argv[6:] == ["/workspace/files", "/workspace/artifacts"]
+        guest_args = [*argv[4:6], str(tmp_path / "files"), str(tmp_path / "artifacts")]
+        if mismatch is None:
+            command = [sys.executable, "-I", "-c", argv[3], *guest_args]
+        else:
+            harness = (
+                "import importlib.metadata, sys\n"
+                "_version = importlib.metadata.version\n"
+                "def _missing(pkg):\n"
+                "    raise importlib.metadata.PackageNotFoundError(pkg)\n"
+                f"{setup}\n"
+                f"sys.argv = {['probe', *guest_args]!r}\n"
+                f"exec(compile({argv[3]!r}, '<probe>', 'exec'))\n"
+            )
+            command = [sys.executable, "-c", harness]
+        process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE)
         stdout, _ = await process.communicate()
         return SimpleNamespace(exit_code=process.returncode, stdout=stdout.decode())
 
-    sandbox.process = SimpleNamespace(run=run_incompatible_guest)
+    return run_guest
+
+
+@pytest.mark.parametrize("mismatch", ["missing", "missing_pydantic", "python", "dspy", "pydantic"])
+async def test_prepare_sandbox_rejects_stale_runtime_and_cleans_up(settings, tmp_path, mismatch):
+    sandbox = LocalSandbox(tmp_path)
+    sandbox.process = SimpleNamespace(run=_probe_runner(tmp_path, mismatch))
     with pytest.raises(StaleImageError, match=r"Python 3\.14 and matching DSPy and Pydantic"):
         await prepare_sandbox(sandbox)
+    assert not (tmp_path / "files").exists()
+    assert not (tmp_path / "artifacts").exists()
 
     daytona = SimpleNamespace(
         v2=SimpleNamespace(
@@ -1680,6 +1706,109 @@ async def test_prepare_sandbox_rejects_stale_runtime_and_cleans_up(settings, tmp
         async with ephemeral_sandbox(daytona, settings):
             pytest.fail("a stale image must not yield")
     daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+
+
+async def test_prepare_sandbox_accepts_python_314_and_creates_workspace_dirs(tmp_path):
+    ast.parse(guest_script("prepare_workspace"), feature_version=(3, 13))
+    sandbox = LocalSandbox(tmp_path)
+    sandbox.process = SimpleNamespace(run=_probe_runner(tmp_path))
+
+    await prepare_sandbox(sandbox)
+
+    sandbox.refresh_data.assert_awaited_once()
+    assert (tmp_path / "files").is_dir()
+    assert (tmp_path / "artifacts").is_dir()
+
+
+async def test_reusable_session_sandbox_probes_started_vm_despite_matching_dspy_label(tmp_path):
+    stale = LocalSandbox(tmp_path / "stale")
+    assert stale.state == "started"
+    assert stale.labels["fleet-dspy"] == installed_version("dspy")
+    stale.process = SimpleNamespace(run=_probe_runner(tmp_path / "stale", "python"))
+    stale_daytona = SimpleNamespace(
+        v2=SimpleNamespace(get=AsyncMock(return_value=stale), delete=AsyncMock())
+    )
+
+    assert await reusable_session_sandbox(stale_daytona, stale.id) is None
+    stale_daytona.v2.get.assert_awaited_once_with(stale.id)
+    stale_daytona.v2.delete.assert_awaited_once_with(stale.id, timeout=30)
+    stale.refresh_data.assert_not_awaited()
+    assert not (tmp_path / "stale" / "files").exists()
+
+    ready = LocalSandbox(tmp_path / "ready")
+    assert ready.state == "started"
+    assert ready.labels["fleet-dspy"] == installed_version("dspy")
+    ready.process = SimpleNamespace(run=_probe_runner(tmp_path / "ready"))
+    ready_daytona = SimpleNamespace(
+        v2=SimpleNamespace(get=AsyncMock(return_value=ready), delete=AsyncMock())
+    )
+
+    assert await reusable_session_sandbox(ready_daytona, ready.id) is ready
+    ready_daytona.v2.get.assert_awaited_once_with(ready.id)
+    ready_daytona.v2.delete.assert_not_awaited()
+    ready.refresh_data.assert_not_awaited()
+    assert (tmp_path / "ready" / "files").is_dir()
+    assert (tmp_path / "ready" / "artifacts").is_dir()
+
+
+@pytest.mark.parametrize("recovering", [False, True])
+async def test_chat_sandbox_discards_stale_allocation_before_rebind_and_hydrate(
+    settings, tmp_path, monkeypatch, recovering
+):
+    sandbox = LocalSandbox(tmp_path)
+    sandbox.process = SimpleNamespace(run=_probe_runner(tmp_path, "python"))
+    daytona = SimpleNamespace(
+        v2=SimpleNamespace(
+            create=AsyncMock(return_value=sandbox),
+            find_by_name=AsyncMock(return_value=[SimpleNamespace(id=sandbox.id)]),
+            get=AsyncMock(return_value=sandbox),
+            delete=AsyncMock(),
+        )
+    )
+    session = SimpleNamespace(
+        id=uuid4(),
+        daytona_sandbox_id=None,
+        pending_sandbox_name="fleet-pending" if recovering else None,
+        sandbox_user_id=SERVER_ACCOUNT.owner,
+        sandbox_needs_cleanup=False,
+    )
+    reserve = AsyncMock(return_value=("fleet-pending", recovering))
+    rebind = AsyncMock()
+    hydrate = AsyncMock()
+    monkeypatch.setattr(turn_workspace.store, "reserve_session_sandbox", reserve)
+    monkeypatch.setattr(turn_workspace.store, "rebind_session_sandbox", rebind)
+    monkeypatch.setattr(turn_execution, "hydrate_workspace", hydrate)
+
+    runtime = SimpleNamespace(sessionmaker=object(), settings=settings)
+    turn = SimpleNamespace(
+        run_id=uuid4(),
+        session_id=session.id,
+        account=SERVER_ACCOUNT,
+        account_keys=(),
+        sandbox_for_cleanup=None,
+    )
+    execution = turn_execution.TurnExecution(
+        runtime, turn, asyncio.Queue(), BackgroundTasks(), trace=None
+    )
+    execution.daytona = daytona
+
+    with pytest.raises(StaleImageError, match=r"Python 3\.14 and matching DSPy and Pydantic"):
+        await execution.open_sandbox(session, settings)
+
+    if recovering:
+        daytona.v2.find_by_name.assert_awaited_once_with(
+            "fleet-pending", region=settings.daytona_region
+        )
+        daytona.v2.get.assert_awaited_once_with(sandbox.id)
+        daytona.v2.create.assert_not_awaited()
+    else:
+        daytona.v2.create.assert_awaited_once()
+        daytona.v2.find_by_name.assert_not_awaited()
+    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+    rebind.assert_not_awaited()
+    hydrate.assert_not_awaited()
+    assert not (tmp_path / "files").exists()
+    assert not (tmp_path / "artifacts").exists()
 
 
 @pytest.fixture
