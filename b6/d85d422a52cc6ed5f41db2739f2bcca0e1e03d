@@ -1,0 +1,24 @@
+backend/src/fleet_rlm/api.py
+  h_f276322eb5eb9f 77-99,101-113,115-117,119-126
+backend/src/fleet_rlm/http/access.py
+  h_f276322eb5eb9f 6,178-181
+backend/src/fleet_rlm/runtime.py
+  h_f276322eb5eb9f 5,39,47-62
+backend/src/fleet_rlm/tracing.py
+  h_f276322eb5eb9f 10,12-13,18-19,106-111,118-121,160-163,244-269,271-296,300-315,317,319-335,337-346,348-350,355-372,379-380,384-385,387,414,417-418,420,422,452-453,455-459,465-467,486,500,577,589-631,633,635-642,644-647,650-704,706-707,718-725,729,733-793,798,803-804,806-808,810,812,815-817,821-822,826-838,847,850,853,857-865,867-869,873,920,924-927,931,943-945,972-973,980-982
+backend/tests/conftest.py
+  h_f276322eb5eb9f 348-349,353-354
+backend/tests/test_tracing.py
+  h_f276322eb5eb9f 127-133,136,145-148,168-170,182,293,336,343-501,845-1054
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b6d85d422a52cc6ed5f41db2739f2bcca0e1e03d",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
