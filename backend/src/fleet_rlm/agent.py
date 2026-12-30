@@ -497,6 +497,7 @@ class _Run:
                 lm=workspace.root_lm,
                 interpreter_factory=self,
                 adapter=workspace.adapter,
+                disable_history=True,
             ),
         ):
             _trace_rlm_request(span, workspace.run_id, workspace.inputs.task)

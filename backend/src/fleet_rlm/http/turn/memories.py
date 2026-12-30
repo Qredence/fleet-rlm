@@ -8,7 +8,6 @@ from collections.abc import Sequence
 from contextvars import Context
 from uuid import UUID
 
-import dspy
 import mlflow
 
 from ... import db as store
@@ -53,16 +52,13 @@ async def consolidate_turn(
         tags = {"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "memory"}
         if trace_id:
             tags["fleet.parent_trace_id"] = trace_id
-        with (
-            root_trace(
-                runtime.settings,
-                "fleet.memory.consolidate",
-                enabled=runtime.tracing_enabled,
-                session_id=str(turn.session_id),
-                tags=tags,
-                secrets=turn.account_keys,
-            ),
-            dspy.context(disable_history=True),
+        with root_trace(
+            runtime.settings,
+            "fleet.memory.consolidate",
+            enabled=runtime.tracing_enabled,
+            session_id=str(turn.session_id),
+            tags=tags,
+            secrets=turn.account_keys,
         ):
             await _consolidate_memory(runtime, turn, answer, memories)
 

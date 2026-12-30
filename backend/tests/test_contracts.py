@@ -17,6 +17,7 @@ import dspy
 import pytest
 from dspy.utils import DummyLM
 from pydantic import SecretStr, TypeAdapter
+from support.models import PromptCapture
 from support.sandbox import LocalSandbox
 
 from fleet_rlm import api, memory, resources, rlm, skills, tools, ui_stream
@@ -165,6 +166,10 @@ async def test_turn_messages(web_settings, registry, selection, tmp_path, golden
             {"plan": "Finish", "code": "SUBMIT(str(2 + 5))"},
         ]
     )
+    root_capture = PromptCapture()
+    child_capture = PromptCapture()
+    root.callbacks.append(root_capture)
+    child.callbacks.append(child_capture)
     workspace = Workspace(
         web_settings,
         inputs=WorkspaceInputs(
@@ -201,12 +206,13 @@ async def test_turn_messages(web_settings, registry, selection, tmp_path, golden
     result = await run_workspace_task(workspace)
 
     assert result.answer == "7"
+    assert root.history == [] and child.history == []
     golden(
         "turn_messages",
         {
-            "root": root.history[-1]["messages"],
-            "child": child.history[-1]["messages"],
-            "llm_query": child.history[1]["messages"],
+            "root": root_capture.messages(-1),
+            "child": child_capture.messages(-1),
+            "llm_query": child_capture.messages(1),
         },
     )
 

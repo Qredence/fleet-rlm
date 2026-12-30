@@ -6,7 +6,6 @@ from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-import dspy
 import mlflow
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -393,16 +392,13 @@ async def _run_refinement(
     observations: dict[str, Any],
 ) -> tuple[memories_api.ProcedureDraft, store.MemoryScope] | None:
     tags = {"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "memory_refine"}
-    with (
-        root_trace(
-            runtime.settings,
-            "fleet.memory.refine",
-            enabled=runtime.tracing_enabled,
-            session_id=str(turn.session_id),
-            tags=tags,
-            secrets=keys,
-        ),
-        dspy.context(disable_history=True),
+    with root_trace(
+        runtime.settings,
+        "fleet.memory.refine",
+        enabled=runtime.tracing_enabled,
+        session_id=str(turn.session_id),
+        tags=tags,
+        secrets=keys,
     ):
         try:
             try:

@@ -10,6 +10,7 @@ import os
 import sys
 import time
 from contextlib import aclosing
+from contextvars import Context
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -21,6 +22,7 @@ import mlflow
 import pytest
 from daytona.v2.errors import QueueTimeoutError, SandboxTerminalStateError
 from daytona.v2.filesystem import AsyncFileSystemService
+from dspy.clients.base_lm import GLOBAL_HISTORY
 from dspy.lm15 import (
     ImagePart,
     Message,
@@ -31,7 +33,7 @@ from dspy.lm15 import (
 from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreterError, FinalOutput
 from dspy.utils.dummies import DummyLM
 from pydantic import ValidationError
-from support.models import write_skill
+from support.models import PromptCapture, write_skill
 from support.sandbox import LocalSandbox
 
 from fleet_rlm import llm
@@ -54,12 +56,17 @@ from fleet_rlm.interpreter import (
     prepare_sandbox,
     retire_session_sandbox,
 )
-from fleet_rlm.memory import consolidate_memory
+from fleet_rlm.memory import (
+    ProcedureDraft,
+    consolidate_memory,
+    recommend_procedure_scope,
+    refine_turn,
+)
 from fleet_rlm.rlm import TurnTelemetry, build_program, default_agent_adapter
 from fleet_rlm.rlm.program import (
     _SUBMISSION_GUIDANCE,
 )
-from fleet_rlm.skills import SkillRegistry, select_skills
+from fleet_rlm.skills import SkillRegistry, route, select_skills, select_skills_async
 from fleet_rlm.tools import (
     PythonExecCompletedEvent,
     PythonExecFailedEvent,
@@ -117,6 +124,8 @@ async def test_a_child_gets_neither_the_conversation_nor_the_instructions(settin
             }
         ]
     )
+    root_capture = PromptCapture()
+    root.callbacks.append(root_capture)
     telemetry = TurnTelemetry()
     result = await run_workspace_task(
         Workspace(
@@ -142,7 +151,8 @@ async def test_a_child_gets_neither_the_conversation_nor_the_instructions(settin
     assert len(result.history.messages) == 2
     assert telemetry.child_rlms == telemetry.python_errors == 1
     assert (telemetry.root_actions, telemetry.completion) == (2, "submit")
-    assert "dspy.RLM(" in json.dumps(root.get_convo(0))
+    assert "dspy.RLM(" in root_capture.first_text()
+    assert root.history == [] and sub.history == []
     assert len(sandbox.contexts) == 2 and set(sandbox.contexts) == set(sandbox.deleted)
 
 
@@ -224,6 +234,8 @@ async def test_a_turn_runs_an_optimized_state_without_changing_it(
     if max_iters == 3:
         actions.insert(0, {"plan": "Check", "code": "print('verified')"})
     root_lm = DummyLM(actions)
+    root_capture = PromptCapture()
+    root_lm.callbacks.append(root_capture)
     sub_lm = DummyLM([{"text": "unused"}])
     telemetry = TurnTelemetry()
 
@@ -244,7 +256,8 @@ async def test_a_turn_runs_an_optimized_state_without_changing_it(
         )
     )
     assert prediction.answer == "ok"
-    prompt = json.dumps(root_lm.get_convo(0)[0])
+    prompt = json.dumps(root_capture.messages(0))
+    assert root_lm.history == []
     assert "Failed to deep copy attribute '_user_tools'" not in caplog.text
     assert "Preloaded optimized workspace prompt" in prompt
     assert "On the penultimate" in prompt and "submit by the last action" in prompt
@@ -1918,3 +1931,98 @@ async def test_verify_staged_files_rejects_tampered_symlink_fifo_and_size_mismat
     os.mkfifo(fifo)
     await rejected({str(fifo): (good[0], 0)})
     await verify_staged_files(sandbox, files, timeout=10)
+
+
+async def test_dspy_boundaries_disable_history_in_clean_context(settings, tmp_path):
+    write_skill(tmp_path, "table", "Analyze tabular CSV files")
+    registry = SkillRegistry.load(tmp_path)
+    before_global = len(GLOBAL_HISTORY)
+
+    async def exercise_boundaries() -> None:
+        assert dspy.settings.disable_history is False
+
+        # 1. agent.run_workspace_task
+        root_lm = DummyLM([{"plan": "Done", "code": "SUBMIT('verified', [])"}])
+        sandbox = LocalSandbox(tmp_path / "sandbox")
+        (tmp_path / "sandbox").mkdir()
+        result = await run_workspace_task(
+            Workspace(
+                settings,
+                inputs=WorkspaceInputs(task="Say verified", files_manifest=[], memories=[]),
+                run_id="boundary-history",
+                interpreter_factory=make_interpreter_factory(
+                    sandbox, settings, asyncio.get_running_loop()
+                ),
+                emit=AsyncMock(),
+                root_lm=root_lm,
+                sub_lm=root_lm,
+            )
+        )
+        assert result.answer == "verified"
+        assert root_lm.history == []
+
+        # 2. skills.select_skills_async, select_skills, and direct SkillRouter calls
+        skill_field = route._field_name(registry.skills[0])
+        skill_lm = DummyLM([{skill_field: {"noul": 0.9}}] * 4)
+        selected_async = await select_skills_async(
+            settings, registry, "Analyze CSV", decision_lm=skill_lm
+        )
+        selected_sync = select_skills(settings, registry, "Analyze CSV", decision_lm=skill_lm)
+        router = route.build_skill_selector(registry.skills, decision_model=skill_lm.model)
+        with dspy.context(lm=skill_lm):
+            direct_sync = router(task="Analyze CSV")
+            direct_async = await router.acall(task="Analyze CSV")
+        assert [s.name for s in selected_async.active_skills] == ["table"]
+        assert [s.name for s in selected_sync.active_skills] == ["table"]
+        assert direct_sync.selected_skills == ["table"]
+        assert direct_async.selected_skills == ["table"]
+        assert skill_lm.history == []
+
+        # 3. memory.consolidate_memory, refine_turn, and recommend_procedure_scope
+        gate_lm = DummyLM(
+            [
+                {
+                    "worth_saving": {"noul": 0.95},
+                    "action": {
+                        "probabilities": {"insert": 0.9, "update": 0.05, "skip": 0.05},
+                        "confidence": 0.9,
+                    },
+                },
+                {
+                    "scope": {
+                        "probabilities": {"global": 0.9, "session": 0.1},
+                        "confidence": 0.9,
+                    }
+                },
+            ]
+        )
+        distill_lm = DummyLM(
+            [
+                {"content": "User prefers euros.", "supersedes_id": None},
+                {
+                    "memory": {
+                        "content": "Reuse opened snippets.",
+                        "evidence_ref": "rlm.root_actions",
+                        "skill_name": "table",
+                    }
+                },
+            ]
+        )
+        candidate = await consolidate_memory(
+            settings,
+            "Always use euros.",
+            "Understood.",
+            [],
+            sub_lm=distill_lm,
+            decision_lm=gate_lm,
+        )
+        assert candidate.action == "insert" and candidate.content == "User prefers euros."
+        draft = await refine_turn("Analyze CSV", ["table"], {"rlm.root_actions": 2}, lm=distill_lm)
+        assert isinstance(draft, ProcedureDraft)
+        scope = await recommend_procedure_scope(draft, lm=gate_lm)
+        assert scope == "global"
+        assert gate_lm.history == []
+        assert distill_lm.history == []
+
+    await asyncio.create_task(exercise_boundaries(), context=Context())
+    assert len(GLOBAL_HISTORY) == before_global

@@ -61,12 +61,30 @@ class PromptCapture(BaseCallback):
 
     def __init__(self) -> None:
         self.requests: list[dspy.lm15.Request] = []
+        self.prompts: list[dspy.lm15.Request | str] = []
 
     def on_lm_start(self, call_id: str, instance: Any, inputs: dict[str, Any]) -> None:
         del call_id, instance
         prompt = inputs.get("prompt")
         if isinstance(prompt, dspy.lm15.Request):
             self.requests.append(prompt)
+            self.prompts.append(prompt)
+        elif isinstance(prompt, str):
+            self.prompts.append(prompt)
+
+    def messages(self, index: int) -> list[dict[str, str]]:
+        prompt = self.prompts[index]
+        if isinstance(prompt, str):
+            return [{"role": "user", "content": prompt}]
+        entries: list[dict[str, str]] = []
+        if prompt.system is not None:
+            entries.append({"role": "system", "content": prompt.system})
+        for message in prompt.messages:
+            text = "".join(
+                part.text for part in message.parts if isinstance(part, dspy.lm15.TextPart)
+            )
+            entries.append({"role": message.role, "content": text})
+        return entries
 
     def last_user_text(self) -> str:
         return "".join(

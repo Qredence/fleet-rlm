@@ -3,7 +3,6 @@
 import secrets
 from typing import Annotated
 
-import dspy
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -175,10 +174,6 @@ class WorkspaceAccess:
                     )
                     await response(scope, receive, send)
                     return
-        if scope["type"] == "http":
-            with dspy.context(disable_history=True):
-                await self.app(scope, receive, send)
-            return
         await self.app(scope, receive, send)
 
 
