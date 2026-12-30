@@ -152,8 +152,12 @@
       "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_key='saved-key'",
       "listed": {
         "label": "claude-sonnet-4-6",
-        "efforts": [],
-        "effort": null
+        "efforts": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "effort": "low"
       }
     },
     "optimizer": {

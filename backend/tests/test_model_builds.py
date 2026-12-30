@@ -1,5 +1,6 @@
 """Which DSPy model each source of a choice builds, for chats and for optimizer runs."""
 
+import os
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -182,7 +183,10 @@ def _startup_models(settings) -> dict:
 
 
 async def test_every_source_builds_the_same_models(saved, golden, monkeypatch):
-    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    # DSPy reads provider addresses and keys from the host, which must not change the record.
+    for variable in list(os.environ):
+        if variable.endswith(("_BASE_URL", "_API_BASE", "_API_KEY", "_AUTH_TOKEN")):
+            monkeypatch.delenv(variable)
     other = _settings(llm_model="openai/other", sub_llm_model="openai/other", llm_api_key="other")
     other = other.model_copy(update={"decision_model": "typesafe:jev-1.0.0"})
     built = {}
