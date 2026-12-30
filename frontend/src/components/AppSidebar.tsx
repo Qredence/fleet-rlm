@@ -71,9 +71,9 @@ function FooterAccountMenu({
           side="top"
           align="start"
           trigger={(
-            <SidebarMenuButton size={isNeonAuth && secondaryEmail ? 'lg' : 'default'}>
+            <SidebarMenuButton>
               {isNeonAuth ? (
-                <span className="grid min-w-0 flex-1 text-left leading-tight">
+                <span className="flex min-w-0 flex-1 items-baseline gap-2 text-left">
                   <span className="truncate font-medium text-foreground">{displayName}</span>
                   {secondaryEmail && <span className="truncate text-xs text-muted-foreground">{secondaryEmail}</span>}
                 </span>

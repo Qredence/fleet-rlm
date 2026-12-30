@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, renderHook } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project } from '@/lib/api'
 import { clearBrowserAuthStorage } from '@/lib/auth'
 import { LAST_PROJECT_STORAGE_KEY, useLastProject } from './use-last-project'
@@ -11,6 +11,7 @@ const project = (id: string, name: string, archived_at: string | null = null): P
 })
 
 describe('useLastProject', () => {
+  afterEach(cleanup)
   beforeEach(() => {
     localStorage.clear()
   })
@@ -56,5 +57,26 @@ describe('useLastProject', () => {
     const archived = project('archived-p', 'Old', '2026-12-20T00:00:00Z')
     const { result } = renderHook(() => useLastProject([archived], undefined))
     expect(result.current).toBeUndefined()
+  })
+
+  it('does not overwrite navigation in another tab', () => {
+    const projects = [project('p1', 'Alpha'), project('p2', 'Beta')]
+    renderHook(() => useLastProject(projects, projects[0]))
+    act(() => {
+      localStorage.setItem(LAST_PROJECT_STORAGE_KEY, 'p2')
+      window.dispatchEvent(new StorageEvent('storage', { key: LAST_PROJECT_STORAGE_KEY }))
+    })
+    expect(localStorage.getItem(LAST_PROJECT_STORAGE_KEY)).toBe('p2')
+  })
+
+  it('uses the latest project when only writes fail', () => {
+    const projects = [project('p1', 'Alpha'), project('p2', 'Beta')]
+    localStorage.setItem(LAST_PROJECT_STORAGE_KEY, 'p1')
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new Error('quota') })
+    const { result, rerender } = renderHook((active: boolean) => useLastProject(projects, active ? projects[1] : undefined), { initialProps: true })
+    write.mockRestore()
+    rerender(false)
+    expect(result.current?.id).toBe('p2')
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key: LAST_PROJECT_STORAGE_KEY })))
   })
 })

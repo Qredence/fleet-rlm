@@ -99,6 +99,15 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
       }).catch((failure) => {
         if (request.signal.aborted) return
         setListError(errorMessage(failure))
+        const now = Date.now()
+        for (const [id, deadline] of stoppedUntil.current) {
+          if (now < deadline) continue
+          const restore = (item: Session): Session => item.id === id && item.last_run_status === 'cancelled'
+            ? { ...item, last_run_status: 'running' }
+            : item
+          setSessions((items) => items?.map(restore) ?? null)
+          setLookup((current) => current?.session ? { ...current, session: restore(current.session) } : current)
+        }
         advanceReconcile()
       })
     }

@@ -5,9 +5,11 @@ import { LAST_PROJECT_STORAGE_KEY } from '@/lib/auth'
 export { LAST_PROJECT_STORAGE_KEY }
 
 let fallbackProjectId = ''
+let writeFailed = false
 const listeners = new Set<() => void>()
 
 function readStoredProjectId(): string {
+  if (writeFailed) return fallbackProjectId
   try {
     return localStorage.getItem(LAST_PROJECT_STORAGE_KEY) ?? ''
   } catch {
@@ -20,8 +22,9 @@ function writeStoredProjectId(id: string) {
   try {
     if (id) localStorage.setItem(LAST_PROJECT_STORAGE_KEY, id)
     else localStorage.removeItem(LAST_PROJECT_STORAGE_KEY)
+    writeFailed = false
   } catch {
-    // Storage can be unavailable in private contexts; in-memory state still works.
+    writeFailed = true
   }
   for (const listener of listeners) listener()
 }
@@ -29,7 +32,10 @@ function writeStoredProjectId(id: string) {
 function subscribeLastProject(listener: () => void) {
   listeners.add(listener)
   const onStorage = (event: StorageEvent) => {
-    if (event.key === LAST_PROJECT_STORAGE_KEY || event.key === null) listener()
+    if (event.key === LAST_PROJECT_STORAGE_KEY || event.key === null) {
+      writeFailed = false
+      listener()
+    }
   }
   window.addEventListener('storage', onStorage)
   return () => {
@@ -50,8 +56,11 @@ export function useLastProject(
   const hasStored = Boolean(storedId && activeProjects.some(({ id }) => id === storedId))
 
   useEffect(() => {
-    if (activeId && activeId !== storedId) writeStoredProjectId(activeId)
-    else if (!activeId && loaded && storedId && !hasStored) writeStoredProjectId('')
+    if (activeId && activeId !== readStoredProjectId()) writeStoredProjectId(activeId)
+  }, [activeId])
+
+  useEffect(() => {
+    if (!activeId && loaded && storedId && !hasStored) writeStoredProjectId('')
   }, [activeId, loaded, storedId, hasStored])
 
   const preferredId = activeId || storedId
