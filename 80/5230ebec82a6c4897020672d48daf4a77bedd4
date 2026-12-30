@@ -1,0 +1,70 @@
+.circleci/continue-config.yml
+  h_f276322eb5eb9f 144,150
+.github/ISSUE_TEMPLATE/bug_report.md
+  h_f276322eb5eb9f 25
+CHANGELOG.md
+  h_f276322eb5eb9f 7-8
+README.md
+  h_f276322eb5eb9f 50
+backend/README.md
+  h_f276322eb5eb9f 13,25
+backend/pyproject.toml
+  h_f276322eb5eb9f 6,46,86,89-93,123
+backend/src/fleet_rlm/agent.py
+  h_f276322eb5eb9f 164,180,305
+backend/src/fleet_rlm/auth.py
+  h_f276322eb5eb9f 98
+backend/src/fleet_rlm/cli.py
+  h_f276322eb5eb9f 209,420-421,447
+backend/src/fleet_rlm/config.py
+  h_f276322eb5eb9f 406,412,431,477
+backend/src/fleet_rlm/datasets/verifiers.py
+  h_f276322eb5eb9f 154
+backend/src/fleet_rlm/db/projects.py
+  h_f276322eb5eb9f 121,412
+backend/src/fleet_rlm/evals/judge.py
+  h_f276322eb5eb9f 32
+backend/src/fleet_rlm/evals/metrics.py
+  h_f276322eb5eb9f 147
+backend/src/fleet_rlm/evals/verifiers.py
+  h_f276322eb5eb9f 380
+backend/src/fleet_rlm/http/dependencies.py
+  h_f276322eb5eb9f 166
+backend/src/fleet_rlm/http/files.py
+  h_f276322eb5eb9f 228
+backend/src/fleet_rlm/http/models.py
+  h_f276322eb5eb9f 281
+backend/src/fleet_rlm/http/turn/execution.py
+  h_f276322eb5eb9f 109
+backend/src/fleet_rlm/interpreter/code.py
+  h_f276322eb5eb9f 300
+backend/src/fleet_rlm/llm/catalog.py
+  h_f276322eb5eb9f 246
+backend/src/fleet_rlm/llm/credentials.py
+  h_f276322eb5eb9f 44
+backend/src/fleet_rlm/skills/registry.py
+  h_f276322eb5eb9f 34,55,65
+backend/src/fleet_rlm/skills/route.py
+  h_f276322eb5eb9f 276
+backend/src/fleet_rlm/tracing.py
+  h_f276322eb5eb9f 96,279
+backend/src/fleet_rlm/workspace_files/artifacts.py
+  h_f276322eb5eb9f 94
+backend/uv.lock
+  h_f276322eb5eb9f 3,5-7,580,615
+docs/architecture.md
+  h_f276322eb5eb9f 118,124
+docs/runbooks/operating-fleet-rlm.md
+  h_f276322eb5eb9f 7,309
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "805230ebec82a6c4897020672d48daf4a77bedd4",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
