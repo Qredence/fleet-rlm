@@ -800,6 +800,343 @@ async def test_session_conflict_retries_once_and_releases_capacity(offline, monk
     assert response.status_code == 200 and "Recovered" in response.text
 
 
+async def test_cancelled_blocked_sync_lm_releases_turn_semaphore_within_grace(
+    offline, monkeypatch, caplog, tmp_path
+):
+    from time import monotonic
+
+    from dspy.lm15 import Message, Response, Usage
+
+    monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
+    offline.sandbox.process = LocalSandbox(tmp_path)
+    slots = asyncio.Semaphore(1)
+    grace = 0.2
+    runtime = replace(
+        api.app.state.runtime,
+        turn_semaphore=slots,
+        settings=offline.settings.model_copy(update={"turn_cancel_grace_seconds": grace}),
+    )
+    api.app.state.runtime = runtime
+
+    entered = threading.Event()
+    release_lm = threading.Event()
+    closed_owned = threading.Event()
+
+    class BlockedEngine:
+        def complete(self, request):
+            entered.set()
+            release_lm.wait(timeout=10)
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(
+                    "<plan>\nLate\n</plan>\n<code>\nSUBMIT('late', [])\n</code>"
+                ),
+                finish_reason="stop",
+                usage=Usage(),
+            )
+
+    class OwnedBlockedLM(dspy.BaseLM):
+        def close(self):
+            closed_owned.set()
+
+    owned_lm = OwnedBlockedLM(
+        model="openai/gpt-4o-mini", model_type="chat", cache=False, engine=BlockedEngine()
+    )
+
+    @asynccontextmanager
+    async def fake_open_chat_model(*_args, owned_lms=None, **_kwargs):
+        if owned_lms is not None:
+            owned_lms.track(owned_lm)
+        try:
+            yield owned_lm, "blocked · gpt-4o-mini"
+        finally:
+            if owned_lms is None or not owned_lms.is_deferred(owned_lm):
+                owned_lm.close()
+
+    monkeypatch.setattr(turns, "open_chat_model", fake_open_chat_model)
+
+    disconnected = asyncio.Event()
+    request_sent = False
+    sent: list[dict] = []
+
+    async def receive():
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {
+                "type": "http.request",
+                "body": json.dumps(PAYLOAD).encode(),
+                "more_body": False,
+            }
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if disconnected.is_set():
+            raise OSError("Client disconnected")
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "method": "POST",
+        "scheme": "https",
+        "path": f"{offline.base}/chat",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"authorization", b"Bearer offline-token"),
+            (b"content-type", b"application/json"),
+        ],
+    }
+
+    caplog.clear()
+    request_task = asyncio.create_task(api.app(scope, receive, send))
+    try:
+        async with asyncio.timeout(3):
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+        started_cancel = monotonic()
+        disconnected.set()
+        await asyncio.gather(
+            asyncio.wait_for(request_task, timeout=grace + 2), return_exceptions=True
+        )
+        elapsed = monotonic() - started_cancel
+        assert elapsed < grace + 1.0
+        assert slots._value == 1
+        assert not closed_owned.is_set()
+        assert runtime.orphaned_turn_workers == 1
+        assert "orphaned_turn_worker" in caplog.text
+        assert offline.finish.await_count == 1
+        assert offline.finish.await_args.kwargs["status"] == "cancelled"
+        frames_after_cancel = len(sent)
+    finally:
+        release_lm.set()
+
+    async with asyncio.timeout(3):
+        while runtime.orphaned_turn_workers > 0:
+            await asyncio.sleep(0.01)
+    assert closed_owned.is_set()
+    assert runtime.orphaned_turn_workers == 0
+    assert offline.finish.await_count == 1
+    assert len(sent) == frames_after_cancel
+
+
+async def test_turn_deadline_blocked_sync_lm_times_out_and_defers_lm_close(
+    offline, monkeypatch, caplog
+):
+    from time import monotonic
+
+    from dspy.lm15 import Message, Response, Usage
+
+    slots = asyncio.Semaphore(1)
+    grace = 0.2
+    deadline_settings = offline.settings.model_copy(update={"turn_cancel_grace_seconds": grace})
+    # Turn admission computes deadline = loop.time() + stale_run_timeout_seconds - margin (>= 5s).
+    deadline_settings.stale_run_timeout_seconds = 5.8  # type: ignore[assignment]
+    runtime = replace(api.app.state.runtime, turn_semaphore=slots, settings=deadline_settings)
+    api.app.state.runtime = runtime
+
+    entered = threading.Event()
+    release_lm = threading.Event()
+    closed_owned = threading.Event()
+
+    class InstantInterpreter:
+        execution_instructions = "Execute Python in /workspace."
+
+        def __init__(self, **_kwargs):
+            self.tools = {}
+            self.output_fields = []
+
+        def start(self) -> None:
+            return None
+
+        def execute(self, code: str, variables=None) -> str:
+            del code, variables
+            return ""
+
+        def shutdown(self) -> None:
+            return None
+
+        async def abort(self) -> None:
+            return None
+
+    class BlockedEngine:
+        def complete(self, request):
+            entered.set()
+            release_lm.wait(timeout=10)
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(
+                    "<plan>\nLate\n</plan>\n<code>\nSUBMIT('late', [])\n</code>"
+                ),
+                finish_reason="stop",
+                usage=Usage(),
+            )
+
+    class OwnedBlockedLM(dspy.BaseLM):
+        def close(self):
+            closed_owned.set()
+
+    owned_lm = OwnedBlockedLM(
+        model="openai/gpt-4o-mini", model_type="chat", cache=False, engine=BlockedEngine()
+    )
+
+    @asynccontextmanager
+    async def fake_open_chat_model(*_args, owned_lms=None, **_kwargs):
+        if owned_lms is not None:
+            owned_lms.track(owned_lm)
+        try:
+            yield owned_lm, "blocked · gpt-4o-mini"
+        finally:
+            if owned_lms is None or not owned_lms.is_deferred(owned_lm):
+                owned_lm.close()
+
+    monkeypatch.setattr(turns, "open_chat_model", fake_open_chat_model)
+    monkeypatch.setattr(
+        turns,
+        "make_interpreter_factory",
+        lambda *_args, **_kwargs: InstantInterpreter,
+    )
+
+    caplog.clear()
+    started = monotonic()
+    try:
+        response = await asyncio.wait_for(
+            offline.client.post(f"{offline.base}/chat", json=PAYLOAD), timeout=grace + 3.0
+        )
+        elapsed = monotonic() - started
+        assert entered.is_set()
+        assert response.status_code == 200
+        assert "Turn timed out" in response.text
+        assert elapsed < grace + 1.5
+        assert slots._value == 1
+        assert not closed_owned.is_set()
+        assert runtime.orphaned_turn_workers == 1
+        assert "orphaned_turn_worker" in caplog.text
+        assert offline.finish.await_count == 1
+        assert offline.finish.await_args.kwargs["status"] == "failed"
+        assert offline.finish.await_args.kwargs["retire_sandbox_id"] == "test-sandbox"
+    finally:
+        release_lm.set()
+
+    async with asyncio.timeout(3):
+        while runtime.orphaned_turn_workers > 0:
+            await asyncio.sleep(0.01)
+    assert closed_owned.is_set()
+    assert runtime.orphaned_turn_workers == 0
+    assert offline.finish.await_count == 1
+
+
+async def test_double_cancel_during_grace_wait_still_tracks_orphan_and_defers_lm_close(
+    settings,
+):
+    from dspy.lm15 import Message, Response, Usage
+
+    from fleet_rlm import llm
+
+    entered = threading.Event()
+    release_lm = threading.Event()
+    closed_owned = threading.Event()
+    root_aborted = asyncio.Event()
+
+    class SignalingInterpreter:
+        execution_instructions = "Execute Python in /workspace."
+
+        def __init__(self, **_kwargs):
+            self.tools = {}
+            self.output_fields = []
+
+        def start(self) -> None:
+            return None
+
+        def execute(self, code: str, variables=None) -> str:
+            del code, variables
+            return ""
+
+        def shutdown(self) -> None:
+            return None
+
+        async def abort(self) -> None:
+            root_aborted.set()
+
+    class BlockedEngine:
+        def complete(self, request):
+            entered.set()
+            release_lm.wait(timeout=10)
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(
+                    "<plan>\nLate\n</plan>\n<code>\nSUBMIT('late', [])\n</code>"
+                ),
+                finish_reason="stop",
+                usage=Usage(),
+            )
+
+    class OwnedBlockedLM(dspy.BaseLM):
+        def close(self):
+            closed_owned.set()
+
+    owned_lm = OwnedBlockedLM(
+        model="openai/gpt-4o-mini", model_type="chat", cache=False, engine=BlockedEngine()
+    )
+    owned_lms = llm.OwnedLMs()
+    owned_lms.track(owned_lm)
+    active_orphans = 0
+
+    def track_orphan(worker: asyncio.Future[object]) -> int:
+        nonlocal active_orphans
+        active_orphans += 1
+
+        def release(_done: asyncio.Future[object]) -> None:
+            nonlocal active_orphans
+            active_orphans -= 1
+
+        worker.add_done_callback(release)
+        return active_orphans
+
+    long_grace = settings.model_copy(update={"turn_cancel_grace_seconds": 5.0})
+    workspace = agent.Workspace(
+        long_grace,
+        inputs=agent.WorkspaceInputs(task="Double cancel", files_manifest=[], memories=[]),
+        root_lm=owned_lm,
+        sub_lm=owned_lm,
+        run_id="double-cancel",
+        emit=AsyncMock(),
+        interpreter_factory=SignalingInterpreter,
+        defer_owned_lms=owned_lms.defer_to,
+        on_orphan_worker=track_orphan,
+    )
+
+    task = asyncio.create_task(agent.run_workspace_task(workspace))
+    try:
+        async with asyncio.timeout(3):
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+        # First cancel enters _cancel_and_cleanup, aborts root, and waits on the 5s grace period.
+        task.cancel()
+        await asyncio.wait_for(root_aborted.wait(), timeout=2.0)
+        await asyncio.sleep(0)
+        # Second cancel interrupts the grace wait before TimeoutError fires.
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1.0)
+        assert active_orphans == 1
+        assert owned_lms.is_deferred(owned_lm)
+        assert not closed_owned.is_set()
+    finally:
+        release_lm.set()
+
+    async with asyncio.timeout(3):
+        while active_orphans > 0:
+            await asyncio.sleep(0.01)
+    assert closed_owned.is_set()
+    assert active_orphans == 0
+
+
 async def test_quota_exceeded_triggers_user_scoped_stale_reap_once(offline, monkeypatch):
     from fleet_rlm.config import WORKSPACE_USER_ID
 
@@ -1358,6 +1695,10 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
 
     with monkeypatch.context() as patch:
         patch.setattr(memories_api, "refine_turn", AsyncMock(side_effect=TimeoutError()))
+        assert (await save_procedure()).status_code == 504
+        patch.setattr(
+            memories_api, "refine_turn", AsyncMock(side_effect=dspy.LMTimeoutError("timed out"))
+        )
         assert (await save_procedure()).status_code == 504
     assert (await save_procedure()).status_code == 502
     save_memory.assert_not_awaited()

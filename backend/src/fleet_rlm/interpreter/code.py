@@ -14,6 +14,9 @@ from collections.abc import (
     Awaitable,
     Callable,
     Coroutine,
+    Iterable,
+    Mapping,
+    Sequence,
 )
 from contextlib import (
     AbstractContextManager,
@@ -39,9 +42,9 @@ from daytona.v2 import (
 from daytona.v2 import ConnectionError as DaytonaConnectionError
 from dspy import CodeExecutionError, CodeInterpreterError, FinalOutput
 
-from ..config import Settings
+from ..config import DAYTONA_EXECUTION_INSTRUCTIONS, Settings
 from ..resources import guest_script
-from ..tracing import active_span, record
+from ..tracing import active_span, bounded_capture, record
 from ..tracing import payload as trace_payload
 from ..tracing import span as workspace_span
 from .sandbox import WORKSPACE, SandboxCleanupError, sandbox_cleanup_failed
@@ -60,7 +63,7 @@ class Execution(Protocol):
         raise NotImplementedError
 
 
-ExecutionObserver = Callable[[str, Execution], Awaitable[str | FinalOutput]]
+ExecutionObserver = Callable[[str, Mapping[str, Any], Execution], Awaitable[str | FinalOutput]]
 
 
 def ensure_media_types() -> None:
@@ -144,16 +147,44 @@ class _Output:
 
 
 def _final_output(submission: dict[str, Any]) -> FinalOutput:
-    answer = submission.get("answer")
-    if isinstance(answer, str) and not answer.strip():
-        raise CodeExecutionError("SUBMIT requires a nonempty answer. Submit the answer text.")
     return FinalOutput(submission)
 
 
-def _display_tool_name(name: str, kwargs: dict[str, Any]) -> str:
-    if name.startswith("__") and isinstance(kwargs.get("tool"), str):
-        return kwargs["tool"]
-    return name
+def _raise_guest_error(err: Any) -> NoReturn:
+    if not isinstance(err, Mapping):
+        raise CodeExecutionError(str(err))
+    name = err.get("name")
+    detail = err.get("traceback") or f"{name or 'Error'}: {err.get('message', '')}"
+    if name in {"SyntaxError", "IndentationError", "TabError"}:
+        raise SyntaxError(detail)
+    raise CodeExecutionError(detail)
+
+
+def _proxy_tool_name(name: str, args: Sequence[Any], kwargs: Mapping[str, Any]) -> str | None:
+    if not name.startswith("__"):
+        return None
+    candidate = kwargs["tool"] if "tool" in kwargs else (args[0] if args else None)
+    return candidate if isinstance(candidate, str) else None
+
+
+def _display_tool_name(name: str, args: Sequence[Any], kwargs: Mapping[str, Any]) -> str:
+    target = _proxy_tool_name(name, args, kwargs)
+    return target if target is not None else name
+
+
+def _check_blocked_tool(
+    blocked_tools: frozenset[str],
+    name: str,
+    args: Sequence[Any],
+    kwargs: Mapping[str, Any],
+    tool_name: str,
+) -> None:
+    if not blocked_tools:
+        return
+    if name in blocked_tools or tool_name in blocked_tools:
+        raise CodeExecutionError(f"Tool {tool_name!r} is only available in the root workspace")
+    if name == "__dspy_tool_call__" and _proxy_tool_name(name, args, kwargs) is None:
+        raise CodeExecutionError("Tool '__dspy_tool_call__' requires a valid tool name")
 
 
 def _format_tool_error(tool_name: str, error: Exception) -> str:
@@ -287,17 +318,7 @@ def _non_log_event_error(event: StreamLogEvent) -> CodeInterpreterError:
 class DaytonaCodeInterpreter:
     """One isolated Daytona v2 worker process, driven by a DSPy worker thread."""
 
-    execution_instructions = (
-        "Execute Python in /workspace. Inputs are under /workspace/files. "
-        "Place generated files under /workspace/artifacts and clone repositories under /tmp. "
-        "For high-precision arithmetic, "
-        "prefer gmpy2 (MPFR) or mpmath when available. Prefer preinstalled packages: the "
-        "network is usually blocked. To install a package, run "
-        "'uv pip install --system <package>'; never use pip or python -m pip. "
-        "Keep each Python cell well within the "
-        "execution timeout; once an answer is verified with a trusted library or two independent "
-        "checks, call SUBMIT rather than re-implementing heavy algorithms from scratch."
-    )
+    execution_instructions = DAYTONA_EXECUTION_INSTRUCTIONS
 
     def __init__(
         self,
@@ -311,6 +332,7 @@ class DaytonaCodeInterpreter:
         on_timeout: Callable[[], Awaitable[None]] | None = None,
         on_close: Callable[[], None] | None = None,
         observe_startup: Callable[[], AbstractContextManager[None]] = nullcontext,
+        blocked_tools: Iterable[str] = (),
     ):
         ensure_media_types()
         self.tools: dict[str, Callable] = {}
@@ -324,6 +346,7 @@ class DaytonaCodeInterpreter:
         self._on_timeout = on_timeout
         self._on_close = on_close
         self._observe_startup = observe_startup
+        self._blocked_tools = frozenset(blocked_tools)
         self._tag: str | None = None
         self._cursor: str | None = None
         self._handle: AsyncProcessHandle | None = None
@@ -364,7 +387,7 @@ class DaytonaCodeInterpreter:
         ) as span:
             if span is None:
                 return await self._execute(code, variables, on_stdout)
-            record(span.set_inputs, trace_payload({"code": code}))
+            record(span.set_inputs, trace_payload({"code": code}, bounded=bounded_capture()))
             try:
                 output = await self._execute(code, variables, on_stdout)
             except asyncio.CancelledError:
@@ -376,7 +399,8 @@ class DaytonaCodeInterpreter:
                 trace_payload(
                     {"submission": output.output}
                     if isinstance(output, FinalOutput)
-                    else {"stdout": output}
+                    else {"stdout": output},
+                    bounded=bounded_capture(),
                 ),
             )
             return output
@@ -395,7 +419,7 @@ class DaytonaCodeInterpreter:
                 return output
 
             if self._on_execution is not None:
-                return await self._on_execution(code, cell)
+                return await self._on_execution(code, values, cell)
             return await cell()
 
         return self._bridge(self._perform(run))
@@ -563,8 +587,9 @@ class DaytonaCodeInterpreter:
     async def _tool_reply(self, tools, token, request):
         name, args, kwargs = request["name"], request["args"], request["kwargs"]
         frame = {"kind": "reply", "token": token, "id": request["id"]}
-        tool_name = _display_tool_name(name, kwargs)
+        tool_name = _display_tool_name(name, args, kwargs)
         try:
+            _check_blocked_tool(self._blocked_tools, name, args, kwargs, tool_name)
             function = tools[name]
             call_args, call_kwargs = _bind_tool_arguments(function, args, kwargs)
             if inspect.iscoroutinefunction(function):
@@ -657,7 +682,10 @@ class DaytonaCodeInterpreter:
     ) -> str | FinalOutput:
         if self._handle is None:
             raise CodeInterpreterError("Daytona worker is unavailable")
-        cell = _Cell(self._timeout, self.tools.copy())
+        allowed_tools = {
+            name: fn for name, fn in self.tools.items() if name not in self._blocked_tools
+        }
+        cell = _Cell(self._timeout, allowed_tools)
         message = {
             "kind": "execute",
             "token": cell.token,
@@ -687,7 +715,7 @@ class DaytonaCodeInterpreter:
             await self._handle_timeout()
         result = cell.done.result()
         if "error" in result:
-            raise CodeExecutionError(json.dumps(result["error"]))
+            _raise_guest_error(result["error"])
         if "submission" in result:
             return _final_output(result["submission"])
         return output.finish()

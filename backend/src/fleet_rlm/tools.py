@@ -186,7 +186,6 @@ def wrap_host_tool(
     emit_sync: SyncEmitter,
     run_id: str,
     root_only: bool = False,
-    is_nested: Callable[[], bool] | None = None,
 ) -> dspy.Tool:
     """Adapt a host tool for DSPy's sandbox bridge without blocking the caller loop.
 
@@ -202,7 +201,7 @@ def wrap_host_tool(
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        if root_only and (RUN_DEPTH.get() > 0 or (is_nested is not None and is_nested())):
+        if root_only and RUN_DEPTH.get() > 0:
             raise CodeExecutionError(f"Tool {name!r} is only available in the root workspace")
 
         def run() -> Any:

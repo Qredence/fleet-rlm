@@ -224,10 +224,14 @@ def test_program_state(settings, golden):
     action = saved["generate_action"]["signature"]
     action["instructions"] = "Prefer primary sources.\n" + action["instructions"]
     loaded = rlm.build_program(settings, [dspy.Tool(lookup)], sub_lm=lm, optimized_state=saved)
-    golden(
-        "program_state",
-        {"fresh": fresh.dump_state(), "saved": saved, "loaded": loaded.dump_state()},
-    )
+    states = {"fresh": fresh.dump_state(), "saved": saved, "loaded": loaded.dump_state()}
+    serialized = json.dumps(states)
+    assert "Pyodide" not in serialized and "WebAssembly" not in serialized
+    assert "For XML start with <code>" not in serialized
+    for name, field in rlm.WorkspaceTask.input_fields.items():
+        desc = field.json_schema_extra["desc"]
+        assert len(desc) <= 160, f"WorkspaceTask.{name} desc too long ({len(desc)} chars)"
+    golden("program_state", states)
 
 
 def _signature(signature: type[dspy.Signature]) -> dict:
@@ -375,7 +379,7 @@ def test_public_rlm_and_scoped_program_contract(settings):
     assert "lookup(name: string)" in instructions and "remove(name: string)" in instructions
 
     lm = DummyLM([{"plan": "Answer", "code": "SUBMIT('7', [])"}])
-    with dspy.context(lm=lm, adapter=dspy.XMLAdapter(), interpreter_factory=_Submits):
+    with dspy.context(lm=lm, adapter=rlm.default_agent_adapter(), interpreter_factory=_Submits):
         with scoped_program(program, [dspy.Tool(lookup)]) as scoped:
             result = scoped(
                 task="Add 2 and 5",
@@ -392,6 +396,25 @@ def test_public_rlm_and_scoped_program_contract(settings):
     assert result.answer == "7"
     assert result.trajectory[-1]["output"].startswith("FINAL: ")
     assert set(program.tools) == {"lookup", "remove"}
+
+    # A program built without an ambient interpreter_factory still delegates execution_instructions
+    # and execution to dspy.context(interpreter_factory=...) when invoked without a call kwarg.
+    standalone = build_program(settings, [], sub_lm=DummyLM([]))
+    assert "Execute Python in /workspace." in standalone._interpreter_factory.execution_instructions
+    standalone_lm = DummyLM([{"plan": "Answer", "code": "SUBMIT('7', [])"}])
+    with dspy.context(
+        lm=standalone_lm, adapter=rlm.default_agent_adapter(), interpreter_factory=_Submits
+    ):
+        assert standalone._interpreter_factory.execution_instructions == RUNTIME
+        standalone_result = standalone(
+            task="Return seven",
+            files_manifest=[],
+            memories=[],
+            active_skills="",
+            prior_turns=[],
+            project_instructions="",
+        )
+    assert standalone_result.answer == "7"
 
 
 def test_sandbox_scripts_need_only_the_standard_library():

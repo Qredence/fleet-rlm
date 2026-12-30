@@ -11,7 +11,7 @@ from fastapi import BackgroundTasks
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
-from ... import agent, memory, rlm, tools, ui_stream, workspace_files
+from ... import agent, llm, memory, rlm, tools, ui_stream, workspace_files
 from ... import db as store
 from ...accounts import open_daytona
 from ...activity import RunActivity
@@ -310,6 +310,7 @@ class TurnExecution:
                 sandbox, selection.active_skills, timeout=timeout
             )
         self.stage = "rlm"
+        owned_lms = llm.OwnedLMs()
         root_lm, self.primary_model = await staged.enter_async_context(
             open_chat_model(
                 self.runtime,
@@ -317,10 +318,16 @@ class TurnExecution:
                 settings,
                 session.model_override,
                 session.reasoning_override,
+                owned_lms=owned_lms,
             )
         )
         sub_lm = await staged.enter_async_context(
-            open_sub_lm(self.runtime, self.turn.account, settings)
+            open_sub_lm(
+                self.runtime,
+                self.turn.account,
+                settings,
+                owned_lms=owned_lms,
+            )
         )
         # A key replaced since admission is not among the turn's `account_keys`.
         for lm in (root_lm, sub_lm):
@@ -371,6 +378,8 @@ class TurnExecution:
                 optimized_state=prepared.versions.get("agent"),
                 telemetry=self.telemetry,
                 activity=self.activity,
+                defer_owned_lms=owned_lms.defer_to,
+                on_orphan_worker=self.runtime.track_orphaned_worker,
             )
         )
 
@@ -425,11 +434,15 @@ class TurnExecution:
         }
 
     def failure(self, error: Exception) -> _Outcome:
-        timed_out = isinstance(error, TimeoutError)
+        timed_out = llm.is_timeout_error(error)
         if timed_out or sandbox_cleanup_failed(error):
             self.turn.sandbox_for_cleanup = self.sandbox_id
-        # DSPy chains XML and field validation errors under AdapterParseError.
-        cause = error if isinstance(error, dspy.AdapterParseError) else error.__cause__ or error
+        # DSPy chains XML, validation, and provider errors under AdapterParseError / LMError.
+        cause = (
+            error
+            if isinstance(error, (dspy.AdapterParseError, dspy.LMError))
+            else error.__cause__ or error
+        )
         task = asyncio.current_task()
         cancelled = task is not None and task.cancelling() > 0
         return _Outcome(

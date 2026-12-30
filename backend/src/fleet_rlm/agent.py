@@ -1,9 +1,10 @@
 """Execute one workspace turn on DSPy 3.5.1's public RLM and callback APIs."""
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from contextvars import copy_context
 from dataclasses import KW_ONLY, dataclass, field
 from itertools import count
@@ -26,12 +27,16 @@ from .interpreter import Execution, SandboxCleanupError, ensure_media_types
 from .rlm import (
     TurnTelemetry,
     build_program,
+    default_agent_adapter,
     require_answer,
     scoped_program,
 )
 from .skills import SkillSelection, render_active_skills
 from .tracing import bounded_capture, record, redact_data_uris, trace_context
+from .tracing import payload as trace_payload
 from .tracing import span as trace_span
+
+_LOG = logging.getLogger(__name__)
 
 
 def _part_preview(part: Any) -> str:
@@ -98,7 +103,7 @@ def _trace_rlm_request(span: LiveSpan | None, root_run_id: str, prompt: str) -> 
         return
     record(mlflow.update_current_trace, tags={"fleet.run_id": root_run_id})
     if not bounded_capture():
-        record(span.set_inputs, {"task": prompt})
+        record(span.set_inputs, trace_payload({"task": prompt}, bounded=False))
 
 
 @contextmanager
@@ -117,46 +122,62 @@ def _observe_workspace(
         yield
 
 
-_RLM_ACTION_INPUTS = frozenset({"history", "variables_info", "iteration"})
-
-
-def _strip_action_fences(code: str) -> str:
+def _is_bootstrap_cell(code: str, variables: Mapping[str, Any]) -> bool:
+    """Recognize DSPy 3.5.1 SandboxSession and wire-input setup cells before the first action."""
+    if "__dspy_spec" in variables:
+        return True
     stripped = code.strip()
-    if "```" not in stripped:
-        return stripped
-    lines = stripped.splitlines()
-    while len(lines) >= 2 and lines[0].strip() == "```" and lines[-1].strip() == "```":
-        lines.pop(0)
-        lines.pop()
-    stripped = "\n".join(lines).strip()
-    if "```" not in stripped:
-        return stripped
-    fence_start = stripped.find("```")
-    _, separator, remainder = stripped[fence_start + 3 :].partition("\n")
-    if not separator:
-        return stripped
-    block_end = remainder.find("```")
-    return remainder[:block_end].strip() if block_end != -1 else remainder.strip()
+    if not variables and stripped == "import dspy":
+        return True
+    if len(variables) == 1:
+        (var_name,) = variables
+        if var_name.startswith("_raw_"):
+            target = var_name.removeprefix("_raw_")
+            return stripped in {
+                f"{target} = {var_name}",
+                f'{target} = __dspy_values.decode(__import__("json").loads({var_name}))',
+            }
+    return False
 
 
-def _matches_action_code(executed: str, action: str) -> bool:
-    exec_lines = executed.strip().splitlines()
-    action_lines = action.strip().splitlines()
-    if not action_lines:
-        return False
-    if exec_lines == action_lines:
-        return executed.strip() != "import dspy"
-    if len(exec_lines) != len(action_lines) + 1:
-        return False
-    # DSPy inserts a single rebind prelude line at the top or after __future__ imports.
-    for index, line in enumerate(action_lines):
-        if exec_lines[index] != line:
-            return exec_lines[index + 1 :] == action_lines[index:]
-    return True
+_MISSING_ANSWER = object()
+
+
+def _submitted_answer(submission: Any) -> Any:
+    """Extract the root WorkspaceTask answer from plain or DSPy wire-enveloped submissions.
+
+    WorkspaceTask.answer intentionally stays bare `str` on dspy==3.5.1 because
+    dspy.adapters.utils.parse_value only skips json_repair.loads when `annotation is str`;
+    any `str` subclass breaks numeric, quoted, JSON, or bracketed markdown answers.
+    """
+    if not isinstance(submission, Mapping) or "answer" not in submission:
+        return _MISSING_ANSWER
+    answer = submission["answer"]
+    if (
+        isinstance(answer, Mapping)
+        and answer.keys() == {"__dspy__", "session", "value"}
+        and answer["__dspy__"] == "wire"
+    ):
+        return answer["value"]
+    return answer
+
+
+def _validate_root_submission(output: FinalOutput) -> None:
+    submitted = _submitted_answer(output.output)
+    if submitted is _MISSING_ANSWER:
+        return
+    if submitted is None or (isinstance(submitted, str) and not submitted.strip()):
+        raise CodeExecutionError("SUBMIT requires a nonempty answer. Submit the answer text.")
+
+
+def _drain_orphaned_worker(done: asyncio.Future[Any]) -> None:
+    if not done.cancelled():
+        with suppress(BaseException):
+            done.exception()
 
 
 class _RunObserver(BaseCallback):
-    """Observe root RLM predictions, nested actions, and direct llm_query calls."""
+    """Observe root RLM predictions, extract fallback, and direct llm_query calls."""
 
     def __init__(self, run: "_Run", action_predictor: Any, extract_predictor: Any) -> None:
         self._run = run
@@ -164,7 +185,6 @@ class _RunObserver(BaseCallback):
         self._extract_predictor = extract_predictor
         self._lock = Lock()
         self._root_calls: dict[str, str] = {}
-        self._nested_action_parses: set[str] = set()
         self._llm_queries: dict[str, str] = {}
 
     def on_module_start(self, call_id: str, instance: Any, inputs: dict[str, Any]) -> None:
@@ -179,6 +199,8 @@ class _RunObserver(BaseCallback):
             return
         with self._lock:
             self._root_calls[call_id] = kind
+        if kind == "extract":
+            self._run.mark_extract_used()
         self._run.flush_rejected_submission()
 
     def on_module_end(
@@ -188,32 +210,6 @@ class _RunObserver(BaseCallback):
             kind = self._root_calls.pop(call_id, None)
         if kind == "action" and exception is None:
             self._run.set_action(outputs)
-
-    def on_adapter_parse_start(self, call_id: str, instance: Any, inputs: dict[str, Any]) -> None:
-        with self._lock:
-            if self._root_calls:
-                return
-        signature = inputs.get("signature")
-        if (
-            signature is not None
-            and _RLM_ACTION_INPUTS.issubset(signature.input_fields)
-            and "code" in signature.output_fields
-        ):
-            with self._lock:
-                self._nested_action_parses.add(call_id)
-
-    def on_adapter_parse_end(
-        self, call_id: str, outputs: Any | None, exception: BaseException | None = None
-    ) -> None:
-        with self._lock:
-            if call_id not in self._nested_action_parses:
-                return
-            self._nested_action_parses.discard(call_id)
-        if exception is not None or not isinstance(outputs, Mapping):
-            return
-        code = outputs.get("code")
-        if isinstance(code, str):
-            self._run.record_nested_action(code)
 
     def on_lm_start(self, call_id: str, instance: Any, inputs: dict[str, Any]) -> None:
         with self._lock:
@@ -274,13 +270,15 @@ class Workspace:
     program: dspy.RLM | None = None  # Run this program instead of building chat's.
     activity: RunActivity | None = None
     telemetry: TurnTelemetry = field(default_factory=TurnTelemetry)
+    defer_owned_lms: Callable[[asyncio.Future[Any]], None] | None = None
+    on_orphan_worker: Callable[[asyncio.Future[Any]], int] | None = None
     adapter: dspy.Adapter = field(init=False)
     tools_for_run: list[dspy.Tool] = field(init=False, default_factory=list)
     active_skills: str = field(init=False, default="")
 
     def __post_init__(self):
         ensure_media_types()
-        self.adapter = dspy.settings.adapter or dspy.XMLAdapter(use_native_function_calling=True)
+        self.adapter = dspy.settings.adapter or default_agent_adapter()
         if self.selection:
             self.active_skills = render_active_skills(
                 self.selection.active_skills, skill_dirs=self.skill_dirs
@@ -299,12 +297,19 @@ class _Run:
         self._nested_interpreters: list[_AbortableInterpreter] = []
         self._pending_futures: set[Future[Any]] = set()
         self._current_action: dspy.Prediction | None = None
-        self._pending_nested_actions: list[str] = []
         self._pending_submission_exec_id: int | None = None
+        self._used_extract = False
         self.executions = count(1)
         self.execution_instructions = getattr(
             workspace.interpreter_factory, "execution_instructions", ""
         )
+
+    def __deepcopy__(self, _memo: dict[int, Any]) -> "_Run":
+        return self
+
+    def mark_extract_used(self) -> None:
+        with self.registration:
+            self._used_extract = True
 
     def set_action(self, action: dspy.Prediction | None) -> None:
         with self.registration:
@@ -365,21 +370,6 @@ class _Run:
         )
         return [error for error in results if isinstance(error, Exception)]
 
-    def record_nested_action(self, code: str) -> None:
-        stripped = _strip_action_fences(code)
-        if not stripped:
-            return
-        with self.registration:
-            self._pending_nested_actions.append(stripped)
-
-    def _take_nested_action(self, code: str) -> bool:
-        with self.registration:
-            for index, pending in enumerate(self._pending_nested_actions):
-                if _matches_action_code(code, pending):
-                    self._pending_nested_actions.pop(index)
-                    return True
-            return False
-
     async def _abort_nested_on_timeout(self) -> None:
         errors = await self._abort_nested()
         if not errors:
@@ -391,7 +381,9 @@ class _Run:
         )
         raise SandboxCleanupError("Nested worker cleanup failed") from cause
 
-    async def observe_execution(self, _code: str, execute: Execution) -> str | FinalOutput:
+    async def observe_execution(
+        self, _code: str, _variables: Mapping[str, Any], execute: Execution
+    ) -> str | FinalOutput:
         current = self._take_action()
         if current is None:
             return await execute(None, setup=True)  # DSPy's interpreter setup and input injection.
@@ -404,8 +396,10 @@ class _Run:
                     self.id, tools.PythonExecProgressEvent(execution_id, stdout)
                 )
             )
+            if isinstance(output, FinalOutput):
+                _validate_root_submission(output)
         except Exception as error:
-            if isinstance(error, CodeExecutionError):
+            if isinstance(error, (CodeExecutionError, SyntaxError)):
                 message = str(error)
                 self.workspace.telemetry.python_error(message)
             else:
@@ -424,12 +418,15 @@ class _Run:
     def _nested_observer(self, depth: int):
         action_started = False
 
-        async def observe(code: str, execute: Execution) -> str | FinalOutput:
+        async def observe(
+            code: str, variables: Mapping[str, Any], execute: Execution
+        ) -> str | FinalOutput:
             nonlocal action_started
-            matched = self._take_nested_action(code)
-            if matched:
+            if not action_started and _is_bootstrap_cell(code, variables):
+                is_setup = True
+            else:
                 action_started = True
-            is_setup = not action_started
+                is_setup = False
             token = tools.RUN_DEPTH.set(depth)
             try:
                 return await execute(None, setup=is_setup)
@@ -437,10 +434,6 @@ class _Run:
                 tools.RUN_DEPTH.reset(token)
 
         return observe
-
-    def _has_active_nested(self) -> bool:
-        with self.registration:
-            return bool(self._nested_interpreters)
 
     def __call__(self) -> _AbortableInterpreter:
         with self.registration:
@@ -465,9 +458,11 @@ class _Run:
                         if nested_ref[0] in self._nested_interpreters:
                             self._nested_interpreters.remove(nested_ref[0])
 
+            blocked_tools = frozenset(str(tool.name) for tool in self.workspace.session_tools)
             interpreter = self.workspace.interpreter_factory(
                 on_execution=self._nested_observer(next_depth),
                 on_close=remove_nested,
+                blocked_tools=blocked_tools,
             )
             nested_ref.append(interpreter)
             self._nested_interpreters.append(interpreter)
@@ -491,7 +486,6 @@ class _Run:
                 emit_sync=self.emit_sync,
                 run_id=self.id,
                 root_only=True,
-                is_nested=self._has_active_nested,
             )
             for tool in workspace.session_tools
         ]
@@ -548,27 +542,91 @@ class _Run:
                         interpreter_factory=self,
                     )
             if span is not None and not bounded_capture():
-                record(span.set_outputs, {"answer": prediction.answer})
+                record(
+                    span.set_outputs, trace_payload({"answer": prediction.answer}, bounded=False)
+                )
             return prediction
+
+    def _detach_orphaned_worker(
+        self, worker: asyncio.Future[dspy.Prediction], grace: float
+    ) -> None:
+        worker.add_done_callback(_drain_orphaned_worker)
+        if self.workspace.defer_owned_lms is not None:
+            # Hand off close ownership so request-scoped LMs are not closed mid-recv().
+            self.workspace.defer_owned_lms(worker)
+        active_orphans = (
+            self.workspace.on_orphan_worker(worker)
+            if self.workspace.on_orphan_worker is not None
+            else 1
+        )
+        _LOG.warning(
+            "orphaned_turn_worker run_id=%s active_orphans=%d grace_seconds=%.1f",
+            self.id,
+            active_orphans,
+            grace,
+        )
+
+    async def _await_worker_or_orphan(
+        self, worker: asyncio.Future[dspy.Prediction], *, skip_wait: bool = False
+    ) -> None:
+        grace = self.workspace.settings.turn_cancel_grace_seconds
+        try:
+            if not skip_wait:
+                done, _ = await asyncio.wait({worker}, timeout=grace)
+                if done:
+                    _drain_orphaned_worker(worker)
+        finally:
+            if not worker.done():
+                self._detach_orphaned_worker(worker, grace)
+
+    @staticmethod
+    async def _shielded_abort(
+        interpreters: Sequence[_AbortableInterpreter],
+    ) -> tuple[list[Exception], bool]:
+        if not interpreters:
+            return [], False
+
+        async def _abort_all() -> list[Any]:
+            return await asyncio.gather(
+                *(interp.abort() for interp in interpreters), return_exceptions=True
+            )
+
+        task = asyncio.create_task(_abort_all())
+        cancelled = False
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                cancelled = True
+        return [error for error in task.result() if isinstance(error, Exception)], cancelled
 
     async def _cancel_and_cleanup(self, worker: asyncio.Future[dspy.Prediction]) -> None:
         with self.registration:
             self.cancelled = True
             pending = list(self._pending_futures)
+            nested = list(self._nested_interpreters)
+            self._nested_interpreters.clear()
             root = self._root_interpreter
         for future in pending:
             future.cancel()
+        errors: list[Exception] = []
+        interrupted = False
         try:
             # Abort and settle nested interpreters BEFORE root so DSPy's _NestedInterpreter
             # delivers its error before session.close() runs.
-            errors = await self._abort_nested()
-            if root is not None:
-                root_result = await asyncio.gather(root.abort(), return_exceptions=True)
-                errors.extend(e for e in root_result if isinstance(e, Exception))
+            nested_errors, nested_cancelled = await self._shielded_abort(nested)
+            errors.extend(nested_errors)
+            interrupted = interrupted or nested_cancelled
         finally:
-            await asyncio.gather(worker, return_exceptions=True)
-        if errors:
-            raise ExceptionGroup("RLM worker cleanup failed", errors) from None
+            if root is not None:
+                root_errors, root_cancelled = await self._shielded_abort((root,))
+                errors.extend(root_errors)
+                interrupted = interrupted or root_cancelled
+            try:
+                await self._await_worker_or_orphan(worker, skip_wait=interrupted)
+            finally:
+                if errors:
+                    raise ExceptionGroup("RLM worker cleanup failed", errors) from None
 
     async def _finish_submission(self, result: dspy.Prediction) -> None:
         pending_id = self._take_pending_submission()
@@ -599,7 +657,8 @@ class _Run:
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fleet-rlm")
         worker = self._loop.run_in_executor(executor, copy_context().run, self.invoke)
         try:
-            result = await asyncio.shield(worker)
+            await asyncio.wait({worker})
+            result = worker.result()
         except asyncio.CancelledError:
             await self._cancel_and_cleanup(worker)
             raise
@@ -616,7 +675,7 @@ class _Run:
                     (monotonic() - workspace.telemetry.started_at) * 1000
                 )
         await self._finish_submission(result)
-        workspace.telemetry.record_completion(result)
+        workspace.telemetry.record_completion(result, used_extract=self._used_extract)
         await workspace.emit(self.id, tools.RunResultEvent(result.answer))
         return result
 
