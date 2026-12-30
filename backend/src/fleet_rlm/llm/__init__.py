@@ -34,6 +34,7 @@ from .gateway import (
     NEON_GATEWAY_PROVIDERS,
     GatewayBillingError,
     WorkspaceModelRole,
+    cached_gateway_chat_models,
     cached_gateway_decision_model,
     compile_gateway_route,
     ensure_neon_gateway_providers,
@@ -47,6 +48,7 @@ from .resolution import (
     InvalidWorkspaceSettings,
     ProviderRow,
     cached_models,
+    env_model_dialect,
     is_valid_decision_model_name,
     merge_settings,
     resolve_branch_gateway_credentials,
@@ -56,4 +58,5 @@ from .resolution import (
     resolve_provider_role_config,
     sanitize_overrides,
     settings_lm,
+    validate_env_model,
 )

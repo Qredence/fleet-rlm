@@ -152,6 +152,7 @@ function buildRoleModelOptions(
   savedModel: string,
   current: string,
   providers: LLMProviderView[],
+  modelCatalog: ModelCatalog | null,
 ): Map<string, string> {
   const decision = role === 'decision_model'
   const options = new Map<string, string>()
@@ -160,6 +161,16 @@ function buildRoleModelOptions(
   }
   if (decision && !options.has('typesafe:jev-latest')) {
     options.set('typesafe:jev-latest', 'TypeSafe · jev-latest')
+  }
+  if (!decision) {
+    for (const item of modelCatalog?.models ?? []) {
+      if (item.id.startsWith('provider/') || item.role === 'decision' || item.dialect === 'typesafe') {
+        continue
+      }
+      if (!options.has(item.id)) {
+        options.set(item.id, `${item.provider} · ${item.label}`)
+      }
+    }
   }
   for (const provider of providers) {
     addProviderRoleOptions(options, provider, decision)
@@ -378,7 +389,7 @@ function GlobalModelRow({
 }) {
   const label = modelRoleLabels[role]
   const options = isAdmin
-    ? buildRoleModelOptions(role, environmentDefault, savedModel, current, providers)
+    ? buildRoleModelOptions(role, environmentDefault, savedModel, current, providers, modelCatalog)
     : buildReadOnlyModelOptions(current, modelCatalog)
   const enteringModel = isAdmin && customModelRole === role
 
@@ -706,15 +717,15 @@ export function SettingsDialogBody({
   }, [api, managesProviders, version, activeTab])
 
   useEffect(() => {
-    if (managesProviders || activeTab !== 'models') return
+    if (ownKeys || activeTab !== 'models') return
     const request = new AbortController()
     void api.listModels(request.signal).then(catalog => {
       if (!request.signal.aborted) setModelCatalog(catalog)
     }).catch(() => {
-      // Non-admin read-only labels fall back to raw model IDs when the catalog cannot load.
+      // Fall back to registered providers and raw model IDs when the catalog cannot load.
     })
     return () => request.abort()
-  }, [api, managesProviders, activeTab])
+  }, [api, ownKeys, version, activeTab])
 
   const refreshAccount = account?.refresh
   useEffect(() => { refreshAccount?.() }, [refreshAccount])

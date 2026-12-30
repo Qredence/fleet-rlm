@@ -31,6 +31,7 @@ from .models import (
     applied_effort,
     effective_settings,
     primary_chat_model,
+    validate_chat_model,
 )
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
@@ -178,14 +179,20 @@ async def edit_session(
     account: AccountDep,
 ) -> SessionView:
     changes = payload.model_dump(exclude_unset=True)
+    settings = None
     if override := changes.get("model_override"):
-        account.require_own_model(override)
+        settings = await effective_settings(runtime, account)
+        try:
+            await validate_chat_model(runtime, account, override, effective=settings)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
     conditions = [store.Session.id == session_id, store.Session.deleting.is_(False)]
     if reasoning := payload.reasoning_override:
         session = await store.get_session_or_raise(
             runtime.sessionmaker, session_id, user_id=principal.user_id
         )
-        settings = await effective_settings(runtime, account)
+        if settings is None:
+            settings = await effective_settings(runtime, account)
         model = await primary_chat_model(
             runtime,
             account,

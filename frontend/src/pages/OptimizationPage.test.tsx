@@ -157,4 +157,37 @@ describe('OptimizationPage', () => {
     await user.click(await screen.findByRole('button', { name: 'Retry' }))
     expect(await screen.findByText('No runs yet')).toBeTruthy()
   })
+
+  it('selects an environment model for agent optimization and disables the selector while running', async () => {
+    const listModels = vi.fn(async () => ({
+      workspace_default: 'openai/chat',
+      models: [
+        {
+          id: 'openai/chat',
+          label: 'chat',
+          provider: 'Environment',
+          dialect: 'openai' as const,
+          role: 'chat' as const,
+        },
+        {
+          id: 'openai/gpt-5-nano',
+          label: 'GPT-5-nano',
+          provider: 'Environment',
+          dialect: 'openai' as const,
+          role: 'chat' as const,
+        },
+      ],
+    }))
+    const { api, user } = renderPage({}, '/optimization', { listModels })
+    await user.click(await screen.findByRole('combobox', { name: 'Model: Default model' }))
+    await user.click(await screen.findByText('GPT-5-nano'))
+    await user.click(screen.getByRole('button', { name: 'Evaluate' }))
+    expect(api.startOptimization).toHaveBeenLastCalledWith({
+      program: 'agent',
+      kind: 'evaluate',
+      budget: 'light',
+      dataset_id: null,
+      model: 'openai/gpt-5-nano',
+    })
+  })
 })

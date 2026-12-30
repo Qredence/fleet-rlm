@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any, Protocol
 
@@ -20,8 +21,11 @@ from .catalog import ProviderModel, discover_gateway_decision_model_sync
 from .credentials import decrypt_secret
 from .dialects import KEYLESS_API_KEY, PROVIDER_DIALECTS
 from .endpoints import validate_endpoint_url
-from .factory import RoleModelConfig, role_lm
+from .factory import RoleModelConfig, resolve_lm15_route, role_lm
 from .gateway import (
+    NEON_ANTHROPIC_PROVIDER,
+    NEON_CHAT_PROVIDER,
+    NEON_RESPONSES_PROVIDER,
     WorkspaceModelRole,
     cached_gateway_decision_model,
     compile_gateway_route,
@@ -238,3 +242,115 @@ def is_valid_decision_model_name(model: str, *, allow_neon_gateway: bool = False
             lower = lower[len(prefix) :]
             break
     return not lower.startswith(("typesafeai-", "openjev", "typesafe-ai/"))
+
+
+_GATEWAY_ALLOWED_COLON_PREFIXES = frozenset(
+    {
+        NEON_ANTHROPIC_PROVIDER,
+        NEON_RESPONSES_PROVIDER,
+        NEON_CHAT_PROVIDER,
+        "anthropic",
+        "openai",
+        "openai-chat",
+        "gemini",
+    }
+)
+_NON_DIRECT_DIALECTS = frozenset({"typesafe", "neon_ai_gateway", "openai_compatible"})
+
+
+def _canonical_env_provider(settings: Settings, role: WorkspaceModelRole, model: str) -> str | None:
+    config = resolve_env_role_config(
+        settings, role, model, allow_floating_expansion=False, allow_sync_discovery=False
+    )
+    route = resolve_lm15_route(config.model)
+    if route is None or not route.model.strip():
+        return None
+    return route.provider.removesuffix("-chat")
+
+
+def env_model_dialect(
+    settings: Settings, role: WorkspaceModelRole, model: str
+) -> ProviderDialect | None:
+    """Identify the provider dialect for an environment model, or None when generic."""
+    if uses_env_neon_gateway(settings, role):
+        return "neon_ai_gateway"
+    if (settings.llm_base_url or "").strip():
+        return "openai_compatible"
+    cleaned = model.strip()
+    if "/" in cleaned or ":" in cleaned:
+        prefix = re.split(r"[/:]", cleaned, maxsplit=1)[0].lower()
+        if prefix == "openai-chat":
+            return "openai"
+        if prefix in PROVIDER_DIALECTS and prefix not in _NON_DIRECT_DIALECTS:
+            return prefix
+    provider = _canonical_env_provider(settings, role, cleaned)
+    if provider in PROVIDER_DIALECTS and provider not in _NON_DIRECT_DIALECTS:
+        return provider
+    return None
+
+
+def _validate_env_decision_model(base: Settings, cleaned: str) -> None:
+    uses_gateway = uses_env_neon_gateway(base, "decision_model")
+    if cleaned.startswith("typesafe:") and is_valid_decision_model_name(
+        cleaned, allow_neon_gateway=uses_gateway
+    ):
+        return
+    if uses_gateway and is_valid_decision_model_name(cleaned, allow_neon_gateway=True):
+        return
+    raise ValueError("Select a compatible TypeSafe Jev decision model")
+
+
+def _validate_gateway_chat_model(base: Settings, cleaned: str) -> None:
+    if ":" in cleaned:
+        prefix = cleaned.partition(":")[0].lower()
+        if prefix not in _GATEWAY_ALLOWED_COLON_PREFIXES:
+            raise ValueError("Select a compatible Neon AI Gateway chat model")
+    assert base.neon_ai_gateway_base_url is not None
+    route_model, _, _ = compile_gateway_route(base.neon_ai_gateway_base_url, cleaned)
+    if resolve_lm15_route(route_model) is None:
+        raise ValueError("Select a compatible Neon AI Gateway chat model")
+
+
+def _validate_direct_or_custom_chat_model(
+    base: Settings, role: WorkspaceModelRole, cleaned: str
+) -> None:
+    provider = _canonical_env_provider(base, role, cleaned)
+    if provider is None:
+        raise ValueError("Select a supported model for the configured environment route")
+    if (base.llm_base_url or "").strip():
+        base_providers = {
+            item
+            for r in ("llm_model", "sub_llm_model")
+            if (item := _canonical_env_provider(base, r, getattr(base, r))) is not None
+        }
+        if provider not in (base_providers | {"openai", "vllm", "ollama"}):
+            raise ValueError(
+                f"Model provider '{provider}' is not compatible with the configured endpoint"
+            )
+        return
+    expected = _canonical_env_provider(base, role, getattr(base, role))
+    if expected is not None and provider != expected:
+        raise ValueError(
+            f"Model provider '{provider}' does not match the configured '{expected}' route"
+        )
+
+
+def validate_env_model(base: Settings, role: WorkspaceModelRole, selection: str) -> None:
+    """Validate that an environment model matches *role* and *base*'s configured route."""
+    cleaned = selection.strip()
+    if (
+        not cleaned
+        or any(ch.isspace() for ch in cleaned)
+        or not cleaned.isprintable()
+        or cleaned.startswith("provider/")
+    ):
+        raise ValueError("Select a valid model identifier")
+    if role == "decision_model":
+        _validate_env_decision_model(base, cleaned)
+        return
+    if is_neon_jev_model(cleaned) or cleaned.lower().startswith(("typesafe:", "typesafe/")):
+        raise ValueError("Select a chat model. TypeSafe models only make decisions")
+    if uses_env_neon_gateway(base, role):
+        _validate_gateway_chat_model(base, cleaned)
+        return
+    _validate_direct_or_custom_chat_model(base, role, cleaned)

@@ -805,4 +805,63 @@ describe('SettingsDialogBody', () => {
     expect(screen.queryByText(/unclaimed projects/)).toBeNull()
     expect(screen.getByLabelText('API Bearer Token')).toBeTruthy()
   })
+
+  it('includes environment and gateway catalog models in admin Settings selectors', async () => {
+    let savedOverrides: Partial<WorkspaceSettingsFields> = {}
+    const { requests } = mockBackend({
+      'GET /api/settings': () => json(settingsView(savedOverrides)),
+      'GET /api/providers': () => json({
+        providers: [],
+        dialects: [],
+        encryption_configured: true,
+        allow_private_endpoints: false,
+        neon_ai_gateway_configured: true,
+        neon_ai_gateway_host: 'https://br-branch-123-api.ai.us-east-2.aws.neon.tech',
+      }),
+      'GET /api/settings/models': () => json({
+        workspace_default: 'openai/gpt-5-mini',
+        models: [
+          {
+            id: 'openai/gpt-5-mini',
+            label: 'GPT-5-mini',
+            provider: 'Environment',
+            dialect: 'openai',
+            role: 'chat',
+          },
+          {
+            id: 'claude-sonnet-5-5',
+            label: 'claude-sonnet-5-5',
+            provider: 'Neon AI Gateway',
+            dialect: 'neon_ai_gateway',
+            role: 'chat',
+          },
+          {
+            id: 'typesafeai-jev-1-14-0',
+            label: 'typesafeai-jev-1-14-0',
+            provider: 'Neon AI Gateway',
+            dialect: 'neon_ai_gateway',
+            role: 'decision',
+          },
+        ],
+      }),
+      'PATCH /api/settings': (body) => {
+        savedOverrides = { ...savedOverrides, ...(body as Partial<WorkspaceSettingsFields>) }
+        return json(settingsView(savedOverrides))
+      },
+    })
+
+    const { user } = renderSettings()
+    await user.click(await screen.findByRole('tab', { name: 'Models' }))
+    const primary = await screen.findByLabelText('Primary LLM Model')
+    await user.click(primary)
+
+    expect(await screen.findByRole('option', { name: 'Neon AI Gateway · claude-sonnet-5-5' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: /typesafeai-jev/ })).toBeNull()
+    await user.click(screen.getByRole('option', { name: 'Neon AI Gateway · claude-sonnet-5-5' }))
+    await user.click(saveButton())
+
+    await waitFor(() => expect(requests('PATCH')).toEqual([
+      { url: '/api/settings', body: { llm_model: 'claude-sonnet-5-5' } },
+    ]))
+  })
 })

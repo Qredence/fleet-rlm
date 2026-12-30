@@ -28,6 +28,7 @@ from ..skills import (
 from ..tracing import record, root_trace
 from .access import AccountDep, PrincipalDep
 from .dependencies import RuntimeDep, skill_registry
+from .models import effective_settings, ensure_usable_override
 from .turn import Turn, TurnExecution, TurnPermit, finish_turn
 
 router = APIRouter(prefix="/sessions", tags=["chat"])
@@ -118,6 +119,14 @@ async def _prepare_turn(
     keys = await require_account_keys(
         runtime.sessionmaker, runtime.settings, account, member.model_override
     )
+    if (
+        member.model_override
+        and account.owner is None
+        and not member.model_override.startswith("provider/")
+    ):
+        await ensure_usable_override(
+            runtime, account, await effective_settings(runtime, account), member.model_override
+        )
     await require_user_sandbox(runtime, account)
     settings = account.scope(runtime.settings)
     permit = await _acquire_turn_permit(request, runtime.turn_semaphore)

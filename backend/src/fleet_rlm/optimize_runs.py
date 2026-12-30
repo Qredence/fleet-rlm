@@ -111,10 +111,38 @@ def model_role(program: ProgramName) -> ModelRole:
     return _ROLES[program][0]
 
 
-async def start(db: store.SessionFactory, settings: Settings, request: Request) -> tuple[UUID, Job]:
+def _validate_provider_role(provider: store.LLMProvider, role: ModelRole, model_name: str) -> None:
+    if role == "decision_model":
+        if provider.dialect == "typesafe" and llm.is_valid_decision_model_name(model_name):
+            return
+        if provider.dialect == "neon_ai_gateway" and llm.is_valid_decision_model_name(
+            model_name, allow_neon_gateway=True
+        ):
+            return
+        raise ValueError("Select a compatible TypeSafe Jev decision model")
+    if provider.dialect == "typesafe":
+        raise ValueError("Select a chat model. TypeSafe models only make decisions")
+    if provider.dialect == "neon_ai_gateway":
+        cached_role = next(
+            (item.role for item in llm.cached_models(provider) if item.id == model_name), None
+        )
+        if cached_role == "decision" or llm.is_neon_jev_model(model_name):
+            raise ValueError("Select a chat model. TypeSafe models only make decisions")
+
+
+async def start(
+    db: store.SessionFactory,
+    settings: Settings,
+    request: Request,
+    *,
+    base_settings: Settings | None = None,
+) -> tuple[UUID, Job]:
     """Claim the single running slot. `settings` already holds the workspace's choices."""
+    primary_role = model_role(request.program)
     if request.model:
-        settings = settings.model_copy(update={model_role(request.program): request.model})
+        if not request.model.startswith("provider/"):
+            llm.validate_env_model(base_settings or settings, primary_role, request.model)
+        settings = settings.model_copy(update={primary_role: request.model})
     async with db() as session:
         version = await session.scalar(
             select(store.OptimizationRun)
@@ -144,6 +172,8 @@ async def start(db: store.SessionFactory, settings: Settings, request: Request) 
                 raise ValueError("The selected provider no longer exists")
             chosen = llm.parse_provider_model(getattr(settings, role))
             assert chosen is not None  # `registered` holds only provider choices.
+            if request.model and role == primary_role:
+                _validate_provider_role(provider, role, chosen[1])
             job.providers[role] = await asyncio.to_thread(
                 llm.resolve_provider_role_config, settings, provider, chosen[1]
             )

@@ -290,13 +290,27 @@ def cached_gateway_decision_model(host: str) -> str | None:
         return entry.default_decision_model
 
 
+_CHAT_GATEWAY_ENDPOINTS = frozenset(
+    {"/v1/chat/completions", "/openai/v1/responses", "/anthropic/v1/messages"}
+)
+
+
+def _is_gateway_chat_model(model: str, endpoints: Sequence[str]) -> bool:
+    if is_neon_jev_model(model) or "/typesafe/v1/systemone" in endpoints:
+        return False
+    return not endpoints or any(ep in _CHAT_GATEWAY_ENDPOINTS for ep in endpoints)
+
+
 def cached_gateway_chat_models(host: str) -> tuple[str, ...]:
+    normalized = normalize_neon_ai_gateway_base_url(host)
     with _CACHE_LOCK:
-        entry = _HOST_CACHE.get(normalize_neon_ai_gateway_base_url(host))
-        return (
-            tuple(model for model in entry.endpoints_by_model if not is_neon_jev_model(model))
-            if entry
-            else ()
+        entry = _HOST_CACHE.get(normalized)
+        if entry is None or entry.decision_expires_at <= time.monotonic():
+            return ()
+        return tuple(
+            model
+            for model, endpoints in entry.endpoints_by_model.items()
+            if _is_gateway_chat_model(model, endpoints)
         )
 
 

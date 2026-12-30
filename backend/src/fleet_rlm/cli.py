@@ -432,7 +432,7 @@ async def _optimize(
     try:
         await store.check_schema_revision(engine)
         effective = llm.merge_settings(settings, await store.get_workspace_settings_overrides(db))
-        run_id, job = await optimize_runs.start(db, effective, request)
+        run_id, job = await optimize_runs.start(db, effective, request, base_settings=settings)
         await optimize_runs.supervise(db, effective, run_id, job, show)
         async with db() as session:
             return await session.get_one(

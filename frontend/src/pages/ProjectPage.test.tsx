@@ -259,14 +259,14 @@ describe('ProjectPage', () => {
     expect(upload.getAttribute('aria-disabled')).toBe('true')
   })
 
-  it('says to add a provider when no provider has models', async () => {
+  it('says only the workspace default is available when no extra models exist', async () => {
     const { user } = renderPage(undefined, null, undefined, {
       previewChatModel: async () => ({ id: 'openai/gpt-5', label: 'GPT-5', efforts: [], effort: null }),
       listModels: async () => ({ workspace_default: 'openai/gpt-5', models: [] }),
     })
     await user.click(await screen.findByRole('combobox', { name: 'Model: GPT-5' }))
 
-    expect(await screen.findByText('To choose another model, add a provider in Settings and fetch its models.')).toBeTruthy()
+    expect(await screen.findByText('Only the workspace default is available.')).toBeTruthy()
     expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Default modelGPT-5'])
   })
 
