@@ -1,0 +1,30 @@
+frontend/src/components/agent/ChatMessage.tsx
+  h_f276322eb5eb9f 1,5,63-71,79-80
+frontend/src/components/agent/ChatStatus.tsx
+  h_f276322eb5eb9f 1,4,20-21,24-36,54,59,73-84
+frontend/src/components/agent/ModelPicker.tsx
+  h_f276322eb5eb9f 2,7,152-175,177-189,191-194
+frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
+  h_f276322eb5eb9f 163,200,207-210,285,292,300,304,355-358,386,390
+frontend/src/components/ui/resizable.tsx
+  h_f276322eb5eb9f 35,41
+frontend/src/components/ui/slider.tsx
+  h_f276322eb5eb9f 43-53,60-61,69-70,83-84,93,99,103,105,145,224-225,229-230,259,267,269,274,281,283,298-307,309,312-313,319,327-328,332,340-341,343,350-360,362-363,366-367,371-374,376,388,390,396,409-410,450,456-457,479-480,696-697
+frontend/src/components/ui/status-pill.tsx
+  h_f276322eb5eb9f 1-38
+frontend/src/hooks/use-chat-model.ts
+  h_f276322eb5eb9f 62-64
+frontend/src/pages/ProjectPage.test.tsx
+  h_f276322eb5eb9f 221-224
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b6f3f1aa2c20c4b228232a971bd2c0e36ce471e3",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
