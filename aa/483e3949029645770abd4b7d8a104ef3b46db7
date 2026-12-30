@@ -1,0 +1,43 @@
+backend/skills/chart-visualization/scripts/verify_chart.py
+  s_bf9822dc77a184::t_4e26f85e0ac197 193
+backend/skills/data-analysis/scripts/tabular_audit.py
+  s_bf9822dc77a184::t_4f39d608b839c2 120
+backend/skills/web-research/scripts/host_tools.py
+  s_bf9822dc77a184::t_6ba5d63926fdb4 71,157
+backend/skills/xlsx/scripts/recalc.py
+  s_bf9822dc77a184::t_d80db45b66b5ed 652
+backend/snapshot/Dockerfile
+  s_bf9822dc77a184::t_2b4273d22b512b 1,15,20
+backend/snapshot/requirements.in
+  s_bf9822dc77a184::t_005f2add5f8bba 10
+backend/snapshot/requirements.lock
+  s_bf9822dc77a184::t_a0a93acd8067ce 2,1133-1135
+backend/src/fleet_rlm/cli.py
+  s_bf9822dc77a184::t_c3ac450b01a6ad 253
+backend/src/fleet_rlm/config.py
+  s_bf9822dc77a184::t_8a6ec8920beb56 233-234
+backend/src/fleet_rlm/guest/prepare_workspace.py
+  s_bf9822dc77a184::t_5ff030c879faf5 1,3,11-15,21
+backend/src/fleet_rlm/interpreter/sandbox.py
+  s_bf9822dc77a184::t_576f472180ffde 158,164-167,288
+backend/tests/test_agent.py
+  s_bf9822dc77a184::t_75c09a65d94601 1639-1640,1643,1645-1652,1655,1658-1659,1668-1669,1679
+docs/runbooks/operating-fleet-rlm.md
+  s_bf9822dc77a184::t_21224ced32f853 147,150,324
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aa483e3949029645770abd4b7d8a104ef3b46db7",
+  "prompts": {},
+  "sessions": {
+    "s_bf9822dc77a184": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c827-8f67-7d62-aea0-86c9a2102e76",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
