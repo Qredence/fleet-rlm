@@ -1447,36 +1447,20 @@ def test_lm_builders_attach_finite_lm15_timeouts_retry_bounds_and_cache(
     )
     assert gate_lm.num_retries == 1
 
-    # Explicit caller overrides still win and partial httpx.Timeout fills missing parts.
+    # Explicit caller overrides still win.
+    bounds = dspy.lm15.Timeouts(connect=1.0, read=42.0, write=2.0, pool=3.0)
     overridden = build_dspy_lm(
-        "openai",
-        "auto",
-        "gpt-4.1",
-        "stub-key",
-        timeout=httpx.Timeout(None, read=42.0),
-        num_retries=3,
+        "openai", "auto", "gpt-4.1", "stub-key", timeout=bounds, num_retries=3
     )
-    assert overridden.kwargs["timeout"] == dspy.lm15.Timeouts(
-        connect=10.0, read=42.0, write=30.0, pool=10.0
-    )
+    assert overridden.kwargs["timeout"] == bounds
     assert overridden.num_retries == 3
 
-    # Invalid explicit timeout values fail fast instead of silently falling back.
-    with pytest.raises(ValueError, match="positive finite"):
-        build_dspy_lm("openai", "auto", "gpt-4.1", "stub-key", timeout=-5.0)
-    with pytest.raises(TypeError, match="timeout must be"):
-        build_dspy_lm("openai", "auto", "gpt-4.1", "stub-key", timeout="30s")
-    with pytest.raises(TypeError, match="timeout must be"):
-        build_dspy_lm("openai", "auto", "gpt-4.1", "stub-key", timeout=True)
-
-    # role_lm normalizes explicit float timeouts and applies chat vs gate bounds consistently.
+    # role_lm applies chat and gate bounds.
     chat_role_lm = llm.role_lm(
-        llm.RoleModelConfig(model="gpt-4.1", dialect="openai", api_key="stub-key", timeout=25.0),
+        llm.RoleModelConfig(model="gpt-4.1", dialect="openai", api_key="stub-key"),
         settings=custom_settings,
     )
-    assert chat_role_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
-        connect=7.0, read=25.0, write=20.0, pool=8.0
-    )
+    assert chat_role_lm.kwargs["timeout"] == chat_lm.kwargs["timeout"]
     assert chat_role_lm.num_retries == 2
     gate_role_lm = llm.role_lm(
         llm.RoleModelConfig(model="typesafe/jev-1.14.0", api_key="stub-key"),

@@ -106,7 +106,6 @@ def resolve_provider_role_config(
     model_name: str,
     *,
     reasoning_effort: ReasoningEffort | None = None,
-    timeout: float | None = None,
 ) -> RoleModelConfig:
     """Resolve a registered provider + model into a concrete RoleModelConfig for build_dspy_lm."""
     base_url, api_key = resolve_provider_credentials(
@@ -130,7 +129,6 @@ def resolve_provider_role_config(
             api_key=api_key or KEYLESS_API_KEY,
             base_url=compiled_base,
             provider_name=provider.name,
-            timeout=timeout,
             reasoning_effort=reasoning_effort,
         )
     return RoleModelConfig(
@@ -140,7 +138,6 @@ def resolve_provider_role_config(
         api_key=api_key or KEYLESS_API_KEY,
         base_url=base_url,
         provider_name=provider.name,
-        timeout=timeout,
         reasoning_effort=reasoning_effort,
     )
 
