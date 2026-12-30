@@ -1,0 +1,23 @@
+.circleci/config.yml
+  s_5f2be8892a92e2::t_a3ec21f4ff9d0e 21
+Makefile
+  s_5f2be8892a92e2::t_42656a86fb68d7 10,39-40
+docs/runbooks/operating-fleet-rlm.md
+  s_5f2be8892a92e2::t_6ce1e594396e27 191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6a104afee3bf8b13181713aa27948237287e78da",
+  "prompts": {},
+  "sessions": {
+    "s_5f2be8892a92e2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c32c-dde5-79c3-99ad-508ea667f087",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
