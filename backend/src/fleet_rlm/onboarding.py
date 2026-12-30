@@ -17,7 +17,7 @@ from rich_toolkit import RichToolkit, RichToolkitTheme
 from rich_toolkit.menu import Option
 from rich_toolkit.styles import TaggedStyle
 
-from .config import Settings, normalize_neon_ai_gateway_base_url
+from fleet_rlm.config import Settings, normalize_neon_ai_gateway_base_url
 
 ENV_FILE = Path(".env")
 ACCENT = "#3B82F6"
@@ -94,7 +94,7 @@ def _default_gateway_model(raw: str, *, saved: str | None, direct_prefixes: Coll
 
 
 def _direct_decision_model_reset(values: Mapping[str, str]) -> dict[str, str]:
-    from .llm import is_valid_decision_model_name
+    from fleet_rlm.llm import is_valid_decision_model_name
 
     saved_decision = values.get("FLEET_DECISION_MODEL", "").strip()
     if saved_decision and not (
@@ -160,7 +160,7 @@ def _check_postgres(settings: Settings) -> None:
 
 
 def _check_storage(settings: Settings) -> None:
-    from .storage import ObjectStorage
+    from fleet_rlm.storage import ObjectStorage
 
     storage = ObjectStorage(settings)
     try:
@@ -170,7 +170,7 @@ def _check_storage(settings: Settings) -> None:
 
 
 async def _check_daytona(settings: Settings) -> None:
-    from .interpreter import make_daytona_client
+    from fleet_rlm.interpreter import make_daytona_client
 
     async with make_daytona_client(settings) as daytona:
         info = await daytona.v2.current_api_key()
@@ -179,13 +179,13 @@ async def _check_daytona(settings: Settings) -> None:
 
 
 def _check_typesafe(api_key: str) -> None:
-    from . import llm
+    from fleet_rlm import llm
 
     asyncio.run(llm.list_models("typesafe", None, api_key))
 
 
 def _check_llm(settings: Settings) -> None:
-    from .llm import settings_lm
+    from fleet_rlm.llm import settings_lm
 
     settings_lm(settings, settings.llm_model)("Reply with OK.")
 
@@ -238,7 +238,7 @@ def _sandbox_checks(tk: RichToolkit, values: Values) -> list[Check]:
 
 
 def _check_neon_gateway(base_url: str, token: str) -> None:
-    from . import llm
+    from fleet_rlm import llm
 
     asyncio.run(llm.list_models("neon_ai_gateway", base_url, token))
 
@@ -317,7 +317,7 @@ def _detect_saved_dialect(values: Mapping[str, str], specs: Mapping[str, Any]) -
 
 
 def _ask_model(tk: RichToolkit, values: Values) -> dict[str, str | None]:
-    from .llm import PROVIDER_DIALECTS
+    from fleet_rlm.llm import PROVIDER_DIALECTS
 
     specs = {str(d): spec for d, spec in PROVIDER_DIALECTS.items() if d != "typesafe"}
     saved = _detect_saved_dialect(values, specs)
@@ -455,7 +455,7 @@ def _tag(index: int) -> str:
 
 
 def reason(error: BaseException) -> str:
-    from .llm import GatewayBillingError
+    from fleet_rlm.llm import GatewayBillingError
 
     message = str(error).strip().splitlines()[0] if str(error).strip() else ""
     if isinstance(error, GatewayBillingError):

@@ -18,15 +18,19 @@ interface ModelOption {
   dialect?: LLMProviderDialect | null
 }
 
-function modelOptions(catalog: ModelCatalog | null): ModelOption[] {
-  return [
+function modelOptions(catalog: ModelCatalog | null, pinned: string | null, current?: ChatModel): ModelOption[] {
+  const options = [
     { value: '', label: 'Default model', provider: catalog ? modelName(catalog.workspace_default) : '' },
     ...(catalog?.models ?? [])
       .filter(({ id, role, dialect }) =>
-        role !== 'decision' && dialect !== 'typesafe' && id !== catalog?.workspace_default,
+        role !== 'decision' && dialect !== 'typesafe' && (id !== catalog?.workspace_default || id === pinned),
       )
       .map(({ id, ...item }) => ({ value: id, ...item })),
   ]
+  if (current && current.id === pinned && options.every(({ value }) => value !== pinned)) {
+    options.push({ value: pinned, label: current.label, provider: '' })
+  }
+  return options
 }
 
 export function ModelPicker({ api, model, disabled, saving, onChange, effort, align = 'end', returnFocus, trigger, children }: ModelSelectorProps & {
@@ -66,10 +70,9 @@ export function ModelPicker({ api, model, disabled, saving, onChange, effort, al
     effort?.onChange(changes)
   }
 
-  const options = modelOptions(catalog)
-  const effectiveValue = model && catalog?.workspace_default === model ? '' : (model ?? '')
-  const selection = options.find(({ value }) => value === effectiveValue) ?? null
-  const unavailableOverride = Boolean(model) && catalog !== null && selection === null
+  const options = modelOptions(catalog, model, effort?.model)
+  const selection = options.find(({ value }) => value === (model ?? '')) ?? null
+  const unavailableOverride = catalog && !selection ? model : null
 
   return (
     <Combobox<ModelOption>
@@ -112,10 +115,10 @@ export function ModelPicker({ api, model, disabled, saving, onChange, effort, al
           </RowHighlight>
         </ComboboxList>
         {effort && effort.model.efforts.length > 0 && <EffortChoice model={effort.model} disabled={saving} onChange={changeEffort} />}
-        {unavailableOverride && model && (
+        {unavailableOverride && (
           <div role="status" className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
-            <span className="min-w-0 truncate" title={model}>
-              {modelName(model)} is unavailable.
+            <span className="min-w-0 truncate" title={unavailableOverride}>
+              {modelName(unavailableOverride)} is unavailable.
             </span>
             <Button
               type="button"

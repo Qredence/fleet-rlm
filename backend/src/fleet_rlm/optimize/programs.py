@@ -12,12 +12,12 @@ import dspy
 from dspy.experimental import ReAnchor
 from dspy.teleprompt.gepa import InstructionProposer
 
-from .. import datasets, llm, memory, skills
-from ..config import Settings
-from ..evals import decision_value, memory_metric, rlm_metric, skill_metric, skill_sets
-from ..resources import bundled
-from .cases import AgentCase, AgentCases, Run, case_loop
-from .specs import Job, ModelRole
+from fleet_rlm import datasets, llm, memory, skills
+from fleet_rlm.config import Settings
+from fleet_rlm.evals import decision_value, memory_metric, rlm_metric, skill_metric, skill_sets
+from fleet_rlm.optimize.cases import AgentCase, AgentCases, Run, case_loop
+from fleet_rlm.optimize.specs import Job, ModelRole
+from fleet_rlm.resources import bundled
 
 THREADS = 8
 type Rows = Iterable[dict[str, Any]]

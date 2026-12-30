@@ -14,9 +14,9 @@ import dspy
 import httpx
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
-from ..config import ProviderApiMode, ReasoningEffort, Settings
-from .dialects import format_model_and_type
-from .gateway import (
+from fleet_rlm.config import ProviderApiMode, ReasoningEffort, Settings
+from fleet_rlm.llm.dialects import format_model_and_type
+from fleet_rlm.llm.gateway import (
     NEON_GATEWAY_PROVIDERS,
     ensure_neon_gateway_providers,
     is_floating_jev_model,

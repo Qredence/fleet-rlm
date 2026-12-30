@@ -1,6 +1,6 @@
 """The native DSPy RLM that works in a session's workspace."""
 
-from .program import (
+from fleet_rlm.rlm.program import (
     WorkspaceTask,
     build_program,
     default_agent_adapter,
@@ -8,4 +8,4 @@ from .program import (
     scoped_program,
     strip_dynamic_tool_docs,
 )
-from .telemetry import TurnTelemetry
+from fleet_rlm.rlm.telemetry import TurnTelemetry

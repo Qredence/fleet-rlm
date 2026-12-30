@@ -11,7 +11,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .config import Settings
+from fleet_rlm.config import Settings
 
 
 class StorageError(RuntimeError):

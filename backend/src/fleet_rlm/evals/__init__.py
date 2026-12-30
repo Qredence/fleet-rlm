@@ -1,6 +1,6 @@
 """Score a program's answer to one case."""
 
-from .metrics import (
+from fleet_rlm.evals.metrics import (
     decision_value,
     memory_metric,
     rlm_metric,

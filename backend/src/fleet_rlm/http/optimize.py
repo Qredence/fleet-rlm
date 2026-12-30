@@ -12,17 +12,17 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import undefer, undefer_group
 
-from .. import datasets, llm, optimize_runs
-from .. import db as store
-from ..accounts import SERVER_ACCOUNT
-from ..config import Settings
-from ..memory import memory_calibration_applies
-from ..runtime import Runtime
-from ..skills import skill_calibration_applies
-from ..tracing import experiment_link
-from .access import require_admin
-from .dependencies import DbDep, DisplayName, RuntimeDep, skill_registry
-from .models import effective_settings, open_decision_lm
+from fleet_rlm import datasets, llm, optimize_runs
+from fleet_rlm import db as store
+from fleet_rlm.accounts import SERVER_ACCOUNT
+from fleet_rlm.config import Settings
+from fleet_rlm.http.access import require_admin
+from fleet_rlm.http.dependencies import DbDep, DisplayName, RuntimeDep, skill_registry
+from fleet_rlm.http.models import effective_settings, open_decision_lm
+from fleet_rlm.memory import memory_calibration_applies
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.skills import skill_calibration_applies
+from fleet_rlm.tracing import experiment_link
 
 router = APIRouter(prefix="/optimize", tags=["optimize"], dependencies=[Depends(require_admin)])
 
@@ -150,7 +150,7 @@ async def _ignored(
     ):  # The provider is unavailable, so chats have no usable decision model.
         model = None
     if model is None or llm.is_floating_decision_model(model):
-        return {program: "model_unavailable" for program in states}
+        return dict.fromkeys(states, "model_unavailable")
     reasons: dict[store.ProgramName, IgnoreReason] = {}
     for program, state in states.items():
         tuned_model = state.get("decision_model") if state else None

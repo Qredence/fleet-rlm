@@ -607,7 +607,8 @@ export function createApi(authFetch: AuthFetch) {
       ),
     installSkill: (id: string, path: string, sha256: string, scope: 'project' | 'global' = 'project') =>
       json<Skill>('/api/skills', writeJson('POST', { session_id: id, path, sha256, scope })),
-    listModels: (signal?: AbortSignal) => json<ModelCatalog>(`${settingsPath}/models`, { signal }),
+    listModels: (signal?: AbortSignal, role?: 'sub_llm_model') =>
+      json<ModelCatalog>(`${settingsPath}/models${role ? `?role=${role}` : ''}`, { signal }),
     getSettings: (signal?: AbortSignal) => json<WorkspaceSettingsView>(settingsPath, { signal }),
     updateSettings: (changes: Partial<WorkspaceSettingsFields>) =>
       json<WorkspaceSettingsView>(settingsPath, writeJson('PATCH', changes)),

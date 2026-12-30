@@ -18,7 +18,7 @@ from pydantic import (
     ValidationError,
 )
 
-from .definition import SkillDefinition
+from fleet_rlm.skills.definition import SkillDefinition
 
 MAX_SKILL_BYTES = 64 * 1024
 

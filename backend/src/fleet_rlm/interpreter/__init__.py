@@ -15,13 +15,13 @@ from daytona.v2 import (
 )
 from daytona.v2 import ConnectionError as DaytonaConnectionError
 
-from .code import (
+from fleet_rlm.interpreter.code import (
     DaytonaCodeInterpreter,
     Execution,
     ensure_media_types,
     make_interpreter_factory,
 )
-from .sandbox import (
+from fleet_rlm.interpreter.sandbox import (
     ARTIFACTS,
     WORKSPACE,
     SandboxCleanupError,

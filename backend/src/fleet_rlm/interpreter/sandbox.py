@@ -25,9 +25,9 @@ from daytona.v2 import (
 from dspy import CodeInterpreterError
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
-from ..config import Settings
-from ..llm import iter_error_chain
-from ..resources import guest_script
+from fleet_rlm.config import Settings
+from fleet_rlm.llm import iter_error_chain
+from fleet_rlm.resources import guest_script
 
 _LOG = logging.getLogger(__name__)
 
@@ -71,7 +71,7 @@ async def _create_sandbox(
     daytona: AsyncDaytona, settings: Settings, name: str, *, spot: bool = False
 ) -> AsyncSandbox:
     """Create a sandbox, retrying capacity refusals and deleting one that fails to start."""
-    memory_mib = int(round(settings.daytona_memory_gib * 1024))
+    memory_mib = round(settings.daytona_memory_gib * 1024)
     disk_mib = settings.daytona_disk_gib * 1024
     try:
         return await daytona.v2.create(
@@ -148,17 +148,18 @@ class StaleImageError(SandboxStartupError):
     """The guest Python or locked package versions do not match the host runtime."""
 
 
-async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> None:
+async def prepare_sandbox(sandbox: AsyncSandbox, *, reuse: bool = False) -> None:
+    # Hydration repairs managed directories in a reused workspace.
+    folders = () if reuse else (f"{WORKSPACE}/files", ARTIFACTS)
     try:
         async with asyncio.timeout(120):
-            await _prepare_toolbox(sandbox, refresh=refresh)
+            await _prepare_toolbox(sandbox, refresh=not reuse)
             result = await run_script(
                 sandbox,
                 "prepare_workspace",
                 version("dspy"),
                 version("pydantic"),
-                f"{WORKSPACE}/files",
-                ARTIFACTS,
+                *folders,
                 timeout=10,
             )
             if result.exit_code == 42:
@@ -261,7 +262,7 @@ type _ReuseOutcome = Literal["ready", "discard", "gone"]
 
 async def _prepare_reusable_sandbox(sandbox: AsyncSandbox) -> _ReuseOutcome:
     try:
-        await prepare_sandbox(sandbox, refresh=False)
+        await prepare_sandbox(sandbox, reuse=True)
     except SandboxStartupError as error:
         cause = error.__cause__
         if (

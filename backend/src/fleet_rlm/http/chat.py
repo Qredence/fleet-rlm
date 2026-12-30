@@ -15,21 +15,18 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from .. import db as store
-from ..accounts import Account, require_account_keys
-from ..config import Settings
-from ..db import projects as project_store
-from ..runtime import Runtime
-from ..sandbox_image import require_user_sandbox
-from ..skills import (
-    SkillRegistry,
-    explicit_skill_pins,
-)
-from ..tracing import record, root_trace
-from .access import AccountDep, PrincipalDep
-from .dependencies import RuntimeDep, skill_registry
-from .models import effective_settings, ensure_usable_override
-from .turn import Turn, TurnExecution, TurnPermit, finish_turn
+from fleet_rlm import db as store
+from fleet_rlm.accounts import Account, require_account_keys
+from fleet_rlm.config import Settings
+from fleet_rlm.db import projects as project_store
+from fleet_rlm.http.access import AccountDep, PrincipalDep
+from fleet_rlm.http.dependencies import RuntimeDep, skill_registry
+from fleet_rlm.http.models import ensure_usable_env_override
+from fleet_rlm.http.turn import Turn, TurnExecution, TurnPermit, finish_turn
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.sandbox_image import require_user_sandbox
+from fleet_rlm.skills import SkillRegistry, explicit_skill_pins
+from fleet_rlm.tracing import record, root_trace
 
 router = APIRouter(prefix="/sessions", tags=["chat"])
 _LOG = logging.getLogger(__name__)
@@ -124,9 +121,7 @@ async def _prepare_turn(
         and account.owner is None
         and not member.model_override.startswith("provider/")
     ):
-        await ensure_usable_override(
-            runtime, account, await effective_settings(runtime, account), member.model_override
-        )
+        await ensure_usable_env_override(runtime.settings, member.model_override)
     await require_user_sandbox(runtime, account)
     settings = account.scope(runtime.settings)
     permit = await _acquire_turn_permit(request, runtime.turn_semaphore)

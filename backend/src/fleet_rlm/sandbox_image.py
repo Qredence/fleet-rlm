@@ -11,13 +11,18 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Literal
 
-from . import db as store
-from .accounts import Account, AccountNotReadyError, UserImage, open_daytona
-from .config import scrub_secrets
-from .interpreter import AuthenticationError, DaytonaError, ImageNameTakenError, NotFoundError
-from .resources import bundled
-from .runtime import Services
-from .skills import bundled_skills_dir
+from fleet_rlm import db as store
+from fleet_rlm.accounts import Account, AccountNotReadyError, UserImage, open_daytona
+from fleet_rlm.config import scrub_secrets
+from fleet_rlm.interpreter import (
+    AuthenticationError,
+    DaytonaError,
+    ImageNameTakenError,
+    NotFoundError,
+)
+from fleet_rlm.resources import bundled
+from fleet_rlm.runtime import Services
+from fleet_rlm.skills import bundled_skills_dir
 
 IMAGE_DOCKERFILE = "backend/snapshot/Dockerfile"
 _FAILED = frozenset({"failed", "error"})
@@ -102,7 +107,8 @@ async def image_state(account: Account) -> ImageState:
 
 
 async def _save(runtime: Services, account: Account, image: UserImage) -> Account:
-    assert account.owner is not None
+    if account.owner is None:
+        raise RuntimeError("Account owner is required to save sandbox image metadata")
     await store.save_image(
         runtime.sessionmaker,
         account.owner,
@@ -142,7 +148,8 @@ async def refresh_user_image(
     image = account.image
     if image is None or image.status != was or account.daytona_api_key is None:
         return account
-    assert image.id is not None
+    if image.id is None:
+        raise RuntimeError("Sandbox image is missing a Daytona image ID")
     try:
         async with open_daytona(runtime, account) as daytona:
             latest = _described(image.name, await daytona.v2.images.get(image.id))

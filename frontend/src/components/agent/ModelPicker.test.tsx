@@ -168,6 +168,27 @@ describe('ModelPicker', () => {
     }
   })
 
+  it('keeps a working saved model selected after it leaves the catalog', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ workspace_default: 'openai/gpt-5-mini', models: [] }),
+    )))
+
+    try {
+      const pin = { id: 'openai/gpt-4.1-mini', label: 'GPT-4.1-mini', efforts: [], effort: null }
+      render(
+        <ModelPicker api={createBearerApi()} model={pin.id} disabled={false} saving={false}
+          onChange={vi.fn()} effort={{ model: pin, onChange: vi.fn() }} trigger={<button type="button" />}>
+          Choose model
+        </ModelPicker>,
+      )
+      const current = await screen.findByRole('option', { name: pin.label })
+      expect(current.getAttribute('aria-selected')).toBe('true')
+      expect(screen.queryByText(/is unavailable/)).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('surfaces an unavailable saved override and offers resetting to the workspace default', async () => {
     const user = userEvent.setup()
     const onChange = vi.fn()

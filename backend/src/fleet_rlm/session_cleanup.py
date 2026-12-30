@@ -7,9 +7,9 @@ from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import db as store
-from .accounts import Account, load_account, open_daytona
-from .interpreter import (
+from fleet_rlm import db as store
+from fleet_rlm.accounts import Account, load_account, open_daytona
+from fleet_rlm.interpreter import (
     AuthenticationError,
     DaytonaError,
     ForbiddenError,
@@ -17,8 +17,8 @@ from .interpreter import (
     delete_sandbox_by_id,
     discard_sandbox,
 )
-from .runtime import Services
-from .storage import StorageError
+from fleet_rlm.runtime import Services
+from fleet_rlm.storage import StorageError
 
 _LOG = logging.getLogger(__name__)
 _SWEEP_OBJECTS = 100

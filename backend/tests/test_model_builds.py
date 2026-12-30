@@ -301,7 +301,7 @@ async def test_environment_model_builds_cover_keyless_ambient_keys_stale_effort_
         ("llm_model", "bogus/model"),
         ("decision_model", "openai/gpt-5-mini"),
     ):
-        with pytest.raises(ValueError, match="Select|does not match"):
+        with pytest.raises(ValueError, match=r"Select|does not match"):
             llm.validate_env_model(direct_openai, role, bad_model)
 
     for program, bad_model in (
@@ -310,7 +310,7 @@ async def test_environment_model_builds_cover_keyless_ambient_keys_stale_effort_
         ("skills", "openai/gpt-5-mini"),
         ("memory", "openai/gpt-5-mini"),
     ):
-        with pytest.raises(ValueError, match="Select|does not match"):
+        with pytest.raises(ValueError, match=r"Select|does not match"):
             await optimize_runs.start(
                 _database(saved.rows),
                 direct_openai,

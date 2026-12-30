@@ -12,36 +12,23 @@ from fastapi import BackgroundTasks
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
-from ... import agent, llm, memory, rlm, tools, ui_stream, workspace_files
-from ... import db as store
-from ...accounts import open_daytona
-from ...activity import RunActivity
-from ...config import Settings
-from ...interpreter import (
-    WORKSPACE,
-    AsyncDaytona,
-    AsyncSandbox,
-    discard_sandbox,
-    make_interpreter_factory,
-    sandbox_cleanup_failed,
-)
-from ...runtime import Runtime
-from ...session_cleanup import sweep_objects
-from ...skills import SkillSelection, load_host_tools, skill_read_tools
-from ...tracing import model_option_secrets, preview, record
-from ...tracing import span as workspace_span
-from ..models import effective_settings, open_chat_model, open_sub_lm
-from ..publication import result_path
-from .memories import (
+from fleet_rlm import agent, llm, memory, rlm, tools, ui_stream, workspace_files
+from fleet_rlm import db as store
+from fleet_rlm.accounts import open_daytona
+from fleet_rlm.activity import RunActivity
+from fleet_rlm.config import Settings
+from fleet_rlm.http.models import effective_settings, open_chat_model, open_sub_lm
+from fleet_rlm.http.publication import result_path
+from fleet_rlm.http.turn.memories import (
     consolidate_turn,
     memory_context,
     record_memory_evidence,
     retrieve_turn_memories,
 )
-from .project_files import ProjectFiles
-from .routing import record_skill_route, route_turn_skills
-from .state import Turn, finish_turn, trace_link, turn_failure_message
-from .workspace import (
+from fleet_rlm.http.turn.project_files import ProjectFiles
+from fleet_rlm.http.turn.routing import record_skill_route, route_turn_skills
+from fleet_rlm.http.turn.state import Turn, finish_turn, trace_link, turn_failure_message
+from fleet_rlm.http.turn.workspace import (
     chat_sandbox,
     file_manifest,
     hydrate_workspace,
@@ -50,6 +37,19 @@ from .workspace import (
     session_tools,
     stage_turn_artifacts,
 )
+from fleet_rlm.interpreter import (
+    WORKSPACE,
+    AsyncDaytona,
+    AsyncSandbox,
+    discard_sandbox,
+    make_interpreter_factory,
+    sandbox_cleanup_failed,
+)
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.session_cleanup import sweep_objects
+from fleet_rlm.skills import SkillSelection, load_host_tools, skill_read_tools
+from fleet_rlm.tracing import model_option_secrets, preview, record
+from fleet_rlm.tracing import span as workspace_span
 
 _LOG = logging.getLogger(__name__)
 
@@ -201,7 +201,8 @@ class TurnExecution:
             self.activity.step("sandbox") as (_, info),
             workspace_span("daytona.sandbox.acquire") as span,
         ):
-            assert self.daytona is not None
+            if self.daytona is None:
+                raise RuntimeError("Daytona client must be initialized before acquiring a sandbox")
             sandbox = await chat_sandbox(
                 self.runtime,
                 session,
@@ -308,7 +309,8 @@ class TurnExecution:
         settings, sandbox, session = prepared.settings, prepared.sandbox, prepared.session
         timeout = settings.daytona_exec_timeout_seconds
         manifest, selection = prepared.manifest, routed.selection
-        assert self.project is not None
+        if self.project is None:
+            raise RuntimeError("Project context must be initialized before staging inputs")
         inputs_manifest = await self.project.manifest([*manifest, *routed.selected_inputs])
         self.stage = "skills.stage"
         with workspace_span("fleet.skills.stage"):

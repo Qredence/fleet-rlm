@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..config import ProviderApiMode, ProviderDialect
+from fleet_rlm.config import ProviderApiMode, ProviderDialect
 
 # Providers without a key send this placeholder, because DSPy refuses an empty key and would
 # otherwise read one from the host environment.

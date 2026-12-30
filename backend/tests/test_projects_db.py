@@ -48,16 +48,16 @@ from fleet_rlm.storage import StorageError
 
 
 def request(file, path="sources/rows.csv", base=None):
-    return dict(
-        path=path,
-        expected_file_id=base,
-        source=dict(
-            kind="file",
-            session_id=file["session_id"],
-            file_id=file["id"],
-            sha256=file["sha256"],
-        ),
-    )
+    return {
+        "path": path,
+        "expected_file_id": base,
+        "source": {
+            "kind": "file",
+            "session_id": file["session_id"],
+            "file_id": file["id"],
+            "sha256": file["sha256"],
+        },
+    }
 
 
 @pytest.fixture
@@ -171,11 +171,16 @@ async def test_saved_files_share_one_object_and_outlive_their_thread(project):
     assert t.storage.objects == stored  # Saving to a project copies nothing.
     root = await db.start_run(t.db, t.a, "sum", user_id="fleet:workspace")
     digest = hashlib.sha256(b"30").hexdigest()
-    note = dict(
-        path="notes/answer.txt",
-        expected_file_id=None,
-        source=dict(kind="answer", session_id=str(t.a), run_id=str(root.id), sha256=digest),
-    )
+    note = {
+        "path": "notes/answer.txt",
+        "expected_file_id": None,
+        "source": {
+            "kind": "answer",
+            "session_id": str(t.a),
+            "run_id": str(root.id),
+            "sha256": digest,
+        },
+    }
     assert (await c.post(t.files, json=note)).status_code == 409
     total = await stage(t.db, "artifacts/total.txt", b"30", storage=t.storage)
     assert await db.finish_run(t.db, root.id, status="completed", answer="30", files=[total])
@@ -299,11 +304,16 @@ async def test_lineage_marks_stale_and_unknown_results(project):
         await c.post(t.files, json=request(listed["artifacts/total.txt"], "results/total.txt"))
     ).json()
     assert total["dependency_ids"] == [source["id"]] and total["freshness"] == "current"
-    note = dict(
-        path="notes/total.txt",
-        expected_file_id=None,
-        source=dict(kind="answer", session_id=str(t.a), run_id=str(root.id), sha256=digest),
-    )
+    note = {
+        "path": "notes/total.txt",
+        "expected_file_id": None,
+        "source": {
+            "kind": "answer",
+            "session_id": str(t.a),
+            "run_id": str(root.id),
+            "sha256": digest,
+        },
+    }
     assert (await c.post(t.files, json=note)).json()["freshness"] == "current"
     legacy = request(listed["artifacts/legacy.txt"], "results/legacy.txt")
     assert (await c.post(t.files, json=legacy)).json()["freshness"] == "unknown"
@@ -1159,7 +1169,7 @@ async def test_pg_cross_tenant_isolation_matrix(postgres, workspace_api, monkeyp
 
     alice_pid, alice_sid = await _make_user_project_and_session(postgres, ALICE.user_id, "Alice P")
     bob_pid, bob_sid = await _make_user_project_and_session(postgres, BOB.user_id, "Bob P")
-    carol_pid, carol_sid = await _make_user_project_and_session(postgres, CAROL.user_id, "Carol P")
+    carol_pid, _ = await _make_user_project_and_session(postgres, CAROL.user_id, "Carol P")
     unclaimed_pid, _ = await _make_user_project_and_session(
         postgres, "fleet:workspace", "Legacy Unclaimed"
     )

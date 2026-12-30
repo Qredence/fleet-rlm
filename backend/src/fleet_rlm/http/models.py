@@ -5,7 +5,7 @@ import os
 import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import cast
+from typing import Literal, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -13,10 +13,10 @@ import dspy
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from .. import db as store
-from .. import llm
-from ..accounts import Account
-from ..config import (
+from fleet_rlm import db as store
+from fleet_rlm import llm
+from fleet_rlm.accounts import Account
+from fleet_rlm.config import (
     ExecTimeoutSeconds,
     HistoryMaxChars,
     HistoryMaxTurns,
@@ -28,8 +28,8 @@ from ..config import (
     RlmMaxOutputChars,
     Settings,
 )
-from ..llm import merge_settings
-from ..runtime import Runtime
+from fleet_rlm.llm import merge_settings
+from fleet_rlm.runtime import Runtime
 
 
 class WorkspaceSettingsFields(BaseModel):
@@ -61,7 +61,7 @@ def settings_fields(settings: Settings) -> WorkspaceSettingsFields:
 
 
 async def effective_settings(
-    runtime: Runtime, account: Account, snapshot: dict | None = None
+    runtime: Runtime, account: Account, snapshot: object = None
 ) -> Settings:
     """Apply the overrides pinned at admission, or the current ones without a pin.
 
@@ -71,13 +71,14 @@ async def effective_settings(
         overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
         effective = merge_settings(runtime.settings, overrides)
         return account.scope(effective.model_copy(update=account.models))
+    overrides = llm.settings_object(snapshot)
     empty_models = {
         role: ""
         for role in account.models
-        if account.owner is not None and snapshot.get(role) == ""
+        if account.owner is not None and overrides.get(role) == ""
     }
     effective = merge_settings(
-        runtime.settings, {k: v for k, v in snapshot.items() if k not in empty_models}
+        runtime.settings, {k: v for k, v in overrides.items() if k not in empty_models}
     )
     return account.scope(effective.model_copy(update=empty_models))
 
@@ -90,84 +91,89 @@ def env_chat_model_label(selected: str) -> str:
     return chat_model_label(re.split(r"[/:]", selected, maxsplit=1)[-1])
 
 
-def env_chat_models(
-    runtime: Runtime, effective: Settings
+type ChatModelRole = Literal["llm_model", "sub_llm_model"]
+
+
+async def _gateway_chat_models(settings: Settings, role: ChatModelRole) -> tuple[str, ...] | None:
+    if not llm.uses_env_neon_gateway(settings, role):
+        return None
+    host, token = llm.resolve_branch_gateway_credentials(settings)
+    models = llm.cached_gateway_chat_models(host)
+    if models is not None:
+        return models
+    try:
+        await llm.list_models("neon_ai_gateway", host, token)
+    except llm.ProviderProbeError as error:
+        raise HTTPException(503, "Could not load Neon AI Gateway models. Please retry.") from error
+    # Successful discovery records routes, including endpoints that cannot be inferred by name.
+    return llm.cached_gateway_chat_models(host) or ()
+
+
+def _listed_gateway_model(
+    settings: Settings, role: ChatModelRole, name: str, models: tuple[str, ...]
+) -> bool:
+    if name in models:
+        return True
+    config = llm.resolve_env_role_config(settings, role, name)
+    route = llm.resolve_lm15_route(config.model)
+    return route is not None and route.model in models
+
+
+async def env_chat_models(
+    base: Settings, effective: Settings, role: ChatModelRole
 ) -> list[tuple[str, str, ProviderDialect | None]]:
-    """Deduplicated environment chat models: configured/effective roles plus cached gateway."""
-    seen: set[str] = set()
-    entries: list[tuple[str, str, ProviderDialect | None]] = []
-
-    def add(name: str, role: llm.WorkspaceModelRole) -> None:
-        if not name or name in seen or name.startswith("provider/"):
-            return
-        try:
-            llm.validate_env_model(runtime.settings, "llm_model", name)
-        except ValueError:
-            return
-        seen.add(name)
-        provider = (
-            "Neon AI Gateway" if llm.uses_env_neon_gateway(effective, role) else "Environment"
+    """List configured and discovered environment models compatible with the selected role."""
+    gateway_models = await _gateway_chat_models(effective, role)
+    candidates = dict.fromkeys(
+        (
+            effective.llm_model,
+            effective.sub_llm_model,
+            base.llm_model,
+            base.sub_llm_model,
+            *(gateway_models or ()),
         )
-        entries.append((name, provider, llm.env_model_dialect(effective, role, name)))
-
-    for role in ("llm_model", "sub_llm_model"):
-        for name in (getattr(effective, role), getattr(runtime.settings, role)):
-            add(name, role)
-    if llm.uses_env_neon_gateway(effective, "llm_model") and effective.neon_ai_gateway_base_url:
-        for name in llm.cached_gateway_chat_models(effective.neon_ai_gateway_base_url):
-            add(name, "llm_model")
+    )
+    provider = "Environment" if gateway_models is None else "Neon AI Gateway"
+    entries: list[tuple[str, str, ProviderDialect | None]] = []
+    for name in candidates:
+        try:
+            llm.validate_env_model(base, role, name)
+        except ValueError:
+            continue
+        if gateway_models is None or _listed_gateway_model(effective, role, name, gateway_models):
+            entries.append((name, provider, llm.env_model_dialect(effective, role, name)))
     return entries
 
 
-def listed_env_chat_model_ids(runtime: Runtime, effective: Settings) -> set[str]:
-    return {model_id for model_id, _, _ in env_chat_models(runtime, effective)}
+async def ensure_usable_env_override(settings: Settings, override: str) -> None:
+    """Check a saved thread pin independently of the current role defaults."""
+    try:
+        llm.validate_env_model(settings, "llm_model", override)
+        gateway_models = await _gateway_chat_models(settings, "llm_model")
+        if gateway_models is not None and not _listed_gateway_model(
+            settings, "llm_model", override, gateway_models
+        ):
+            raise ValueError("Gateway model is no longer listed")
+    except ValueError:
+        raise UnavailableThreadModelError(
+            "This thread's model is no longer available. "
+            "Reset it to Default model or choose another model."
+        ) from None
 
 
-def _has_cold_gateway_cache(settings: Settings) -> bool:
-    return (
-        llm.uses_env_neon_gateway(settings, "llm_model")
-        and settings.neon_ai_gateway_base_url is not None
-        and not llm.cached_gateway_chat_models(settings.neon_ai_gateway_base_url)
-    )
-
-
-async def _usable_override(
-    runtime: Runtime, account: Account, effective: Settings, override: str | None
-) -> str | None:
+async def _usable_override(runtime: Runtime, account: Account, override: str | None) -> str | None:
     """Drop a deleted provider override, or reject an unavailable environment override."""
     if override is None:
         return None
     if not override.startswith("provider/"):
         if account.owner is not None:
             return None
-        try:
-            llm.validate_env_model(runtime.settings, "llm_model", override)
-        except ValueError:
-            raise UnavailableThreadModelError(
-                "This thread's model is no longer available. "
-                "Reset it to Default model or choose another model."
-            ) from None
-        if not _has_cold_gateway_cache(effective) and (
-            override not in listed_env_chat_model_ids(runtime, effective)
-        ):
-            raise UnavailableThreadModelError(
-                "This thread's model is no longer available. "
-                "Reset it to Default model or choose another model."
-            )
+        await ensure_usable_env_override(runtime.settings, override)
         return override
-    parsed = llm.parse_provider_model(override)
-    if parsed is None:
-        return override
-    provider_id, _ = parsed
+    provider_id, _ = registered_model_reference(override)
     if await store.get_llm_provider(runtime.sessionmaker, provider_id, owner=account.owner) is None:
         return None
     return override
-
-
-async def ensure_usable_override(
-    runtime: Runtime, account: Account, effective: Settings, override: str | None
-) -> str | None:
-    return await _usable_override(runtime, account, effective, override)
 
 
 @asynccontextmanager
@@ -263,7 +269,7 @@ async def open_chat_model(
     *,
     owned_lms: llm.OwnedLMs | None = None,
 ) -> AsyncGenerator[tuple[dspy.BaseLM, str]]:
-    override = await _usable_override(runtime, account, effective, override)
+    override = await _usable_override(runtime, account, override)
     selected = override or effective.llm_model
     effort = (
         applied_effort(await primary_chat_model(runtime, account, effective, override), preference)
@@ -357,7 +363,7 @@ async def primary_chat_model(
 ) -> ChatModel:
     if fallback_deleted_provider:
         try:
-            override = await _usable_override(runtime, account, effective, override)
+            override = await _usable_override(runtime, account, override)
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
     selected = override or effective.llm_model
@@ -436,7 +442,8 @@ async def validate_chat_model(
         return
     llm.validate_env_model(runtime.settings, "llm_model", selection)
     resolved = effective if effective is not None else await effective_settings(runtime, account)
-    if selection not in listed_env_chat_model_ids(runtime, resolved):
+    entries = await env_chat_models(runtime.settings, resolved, "llm_model")
+    if all(selection != name for name, _, _ in entries):
         raise ValueError("Select a chat model from the available model list")
 
 

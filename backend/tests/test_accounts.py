@@ -1405,7 +1405,12 @@ async def test_private_skill_survives_global_install_and_removal(offline):
     public = stored_object(published)
     offline.storage.objects[public.key] = published
     store.publish_file(session.id, db.StagedFile(path, "artifact", public))
-    publish = dict(session_id=str(session.id), path=path, sha256=public.sha256, scope="global")
+    publish = {
+        "session_id": str(session.id),
+        "path": path,
+        "sha256": public.sha256,
+        "scope": "global",
+    }
     assert (await client.post("/api/skills", headers=CAROL_AUTH, json=publish)).status_code == 201
     assert (await client.post("/api/skills", headers=ALICE_AUTH, json=install)).status_code == 201
     store.project.default_pins = ["shared-name"]
@@ -1425,9 +1430,12 @@ async def test_removed_skill_never_opens_a_restricted_project(offline, monkeypat
     offline.store.add(db.ProjectMember(project_id=project.id, user_id=ALICE.user_id))
     project.skill_allowlist = project.default_pins = ["removed"]
     route = f"/api/projects/{project.id}/policy"
-    policy = dict(
-        expected_version=0, instructions="", skill_allowlist=["removed"], default_pins=["removed"]
-    )
+    policy = {
+        "expected_version": 0,
+        "instructions": "",
+        "skill_allowlist": ["removed"],
+        "default_pins": ["removed"],
+    }
     registry = AsyncMock(wraps=projects.skill_registry)
     monkeypatch.setattr(projects, "skill_registry", registry)
     for headers in (BOB_AUTH, CAROL_AUTH):

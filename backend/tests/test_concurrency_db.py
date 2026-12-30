@@ -1294,18 +1294,25 @@ async def test_a_turn_freezes_the_users_models_instead_of_the_workspaces(postgre
 
 async def test_account_rows_reject_partial_keys_and_shared_identities(postgres):
     rows = {
-        "ck_user_accounts_user_id": "('fleet:workspace', NULL, NULL, NULL)",
-        "ck_user_accounts_tavily_key": "('neon:x', 'cipher', NULL, NULL)",
-        "ck_user_accounts_daytona_key": "('neon:x', NULL, NULL, 'cipher')",
+        "ck_user_accounts_user_id": ("fleet:workspace", None, None, None),
+        "ck_user_accounts_tavily_key": ("neon:x", "cipher", None, None),
+        "ck_user_accounts_daytona_key": ("neon:x", None, None, "cipher"),
     }
-    for constraint, values in rows.items():
+    for constraint, (user_id, tavily_ct, tavily_hint, daytona_ct) in rows.items():
         with pytest.raises(IntegrityError, match=constraint):
             async with postgres.begin() as connection:
                 await connection.execute(
                     text(
                         "INSERT INTO user_accounts (user_id, tavily_key_ciphertext, "
-                        f"tavily_key_hint, daytona_key_ciphertext) VALUES {values}"
-                    )
+                        "tavily_key_hint, daytona_key_ciphertext) "
+                        "VALUES (:user_id, :tavily_ct, :tavily_hint, :daytona_ct)"
+                    ),
+                    {
+                        "user_id": user_id,
+                        "tavily_ct": tavily_ct,
+                        "tavily_hint": tavily_hint,
+                        "daytona_ct": daytona_ct,
+                    },
                 )
 
 

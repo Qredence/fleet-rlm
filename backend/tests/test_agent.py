@@ -386,11 +386,11 @@ async def test_live_two_turn_csv(tmp_path):
                 async def emit(run_id, event):
                     events.append((run_id, event))
 
-                common = dict(
-                    interpreter_factory=factory,
-                    emit=emit,
-                    selection=selection,
-                )
+                common = {
+                    "interpreter_factory": factory,
+                    "emit": emit,
+                    "selection": selection,
+                }
                 first_telemetry = TurnTelemetry()
                 first = await run_workspace_task(
                     Workspace(
@@ -1578,7 +1578,7 @@ async def test_payload_too_large_resets_worker_and_stream_events_report_reason(
             yield  # pragma: no cover
 
         monkeypatch.setattr(first_handle, "stream_logs", oversized_stream)
-        with pytest.raises(CodeExecutionError, match="transport limit.*reset"):
+        with pytest.raises(CodeExecutionError, match=r"transport limit.*reset"):
             await asyncio.to_thread(worker.execute, "print('big')")
         assert worker._closed is False
         assert worker._handle is None
@@ -1644,7 +1644,7 @@ async def test_retire_session_sandbox_skips_deleting_and_guards_live_failures(tm
         await retire_session_sandbox(daytona, started.id)
 
 
-def _probe_runner(tmp_path: Path, mismatch: str | None = None):
+def _probe_runner(tmp_path: Path, mismatch: str | None = None, *, reuse: bool = False):
     """Run guest/prepare_workspace.py against tmp_path, optionally simulating a stale runtime."""
     setup = {
         None: "",
@@ -1664,8 +1664,9 @@ def _probe_runner(tmp_path: Path, mismatch: str | None = None):
 
     async def run_guest(*, argv, timeout, execution_timeout):
         assert argv[:3] == ["python", "-I", "-c"]
-        assert argv[6:] == ["/workspace/files", "/workspace/artifacts"]
-        guest_args = [*argv[4:6], str(tmp_path / "files"), str(tmp_path / "artifacts")]
+        folders = [] if reuse else ["/workspace/files", "/workspace/artifacts"]
+        assert argv[6:] == folders
+        guest_args = [*argv[4:6], *(str(tmp_path / Path(folder).name) for folder in folders)]
         if mismatch is None:
             command = [sys.executable, "-I", "-c", argv[3], *guest_args]
         else:
@@ -1724,7 +1725,7 @@ async def test_reusable_session_sandbox_probes_started_vm_despite_matching_dspy_
     stale = LocalSandbox(tmp_path / "stale")
     assert stale.state == "started"
     assert stale.labels["fleet-dspy"] == installed_version("dspy")
-    stale.process = SimpleNamespace(run=_probe_runner(tmp_path / "stale", "python"))
+    stale.process = SimpleNamespace(run=_probe_runner(tmp_path / "stale", "python", reuse=True))
     stale_daytona = SimpleNamespace(
         v2=SimpleNamespace(get=AsyncMock(return_value=stale), delete=AsyncMock())
     )
@@ -1736,9 +1737,12 @@ async def test_reusable_session_sandbox_probes_started_vm_despite_matching_dspy_
     assert not (tmp_path / "stale" / "files").exists()
 
     ready = LocalSandbox(tmp_path / "ready")
+    workspace = tmp_path / "ready"
+    workspace.mkdir()
+    (workspace / "files").write_text("Hydration will repair this path.")
     assert ready.state == "started"
     assert ready.labels["fleet-dspy"] == installed_version("dspy")
-    ready.process = SimpleNamespace(run=_probe_runner(tmp_path / "ready"))
+    ready.process = SimpleNamespace(run=_probe_runner(workspace, reuse=True))
     ready_daytona = SimpleNamespace(
         v2=SimpleNamespace(get=AsyncMock(return_value=ready), delete=AsyncMock())
     )
@@ -1747,8 +1751,8 @@ async def test_reusable_session_sandbox_probes_started_vm_despite_matching_dspy_
     ready_daytona.v2.get.assert_awaited_once_with(ready.id)
     ready_daytona.v2.delete.assert_not_awaited()
     ready.refresh_data.assert_not_awaited()
-    assert (tmp_path / "ready" / "files").is_dir()
-    assert (tmp_path / "ready" / "artifacts").is_dir()
+    assert (workspace / "files").is_file()
+    assert not (workspace / "artifacts").exists()
 
 
 @pytest.mark.parametrize("recovering", [False, True])

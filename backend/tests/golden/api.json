@@ -2998,7 +2998,16 @@
   },
   "GET /api/settings/models": {
     "authenticated": true,
-    "parameters": {},
+    "parameters": {
+      "query role?": {
+        "enum": [
+          "llm_model",
+          "sub_llm_model"
+        ],
+        "type": "string",
+        "default": "llm_model"
+      }
+    },
     "body": {},
     "responses": {
       "200": {
@@ -3041,7 +3050,8 @@
             }
           ]
         }
-      }
+      },
+      "422": null
     }
   },
   "GET /api/skills": {

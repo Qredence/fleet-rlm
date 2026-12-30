@@ -20,21 +20,21 @@ from dspy.lm15 import AudioPart, DocumentPart, ImagePart, Request, Response, Tex
 from dspy.utils import BaseCallback
 from mlflow.entities import LiveSpan
 
-from . import tools
-from .activity import RunActivity
-from .config import Settings
-from .interpreter import Execution, SandboxCleanupError, ensure_media_types
-from .rlm import (
+from fleet_rlm import tools
+from fleet_rlm.activity import RunActivity
+from fleet_rlm.config import Settings
+from fleet_rlm.interpreter import Execution, SandboxCleanupError, ensure_media_types
+from fleet_rlm.rlm import (
     TurnTelemetry,
     build_program,
     default_agent_adapter,
     require_answer,
     scoped_program,
 )
-from .skills import SkillSelection, render_active_skills
-from .tracing import bounded_capture, daemon_call, record, redact_data_uris, trace_context
-from .tracing import payload as trace_payload
-from .tracing import span as trace_span
+from fleet_rlm.skills import SkillSelection, render_active_skills
+from fleet_rlm.tracing import bounded_capture, daemon_call, record, redact_data_uris, trace_context
+from fleet_rlm.tracing import payload as trace_payload
+from fleet_rlm.tracing import span as trace_span
 
 _LOG = logging.getLogger(__name__)
 

@@ -25,7 +25,12 @@ from dspy.lm15 import (
     register_provider,
 )
 
-from ..config import ProviderApiMode, Settings, contains_secret, normalize_neon_ai_gateway_base_url
+from fleet_rlm.config import (
+    ProviderApiMode,
+    Settings,
+    contains_secret,
+    normalize_neon_ai_gateway_base_url,
+)
 
 type WorkspaceModelRole = Literal["llm_model", "sub_llm_model", "decision_model"]
 
@@ -301,13 +306,13 @@ def _is_gateway_chat_model(model: str, endpoints: Sequence[str]) -> bool:
     return not endpoints or any(ep in _CHAT_GATEWAY_ENDPOINTS for ep in endpoints)
 
 
-def cached_gateway_chat_models(host: str) -> tuple[str, ...]:
-    """Return cached chat-compatible gateway models until discovery replaces the host entry."""
+def cached_gateway_chat_models(host: str) -> tuple[str, ...] | None:
+    """Return cached chat models, or None when the host still needs discovery."""
     normalized = normalize_neon_ai_gateway_base_url(host)
     with _CACHE_LOCK:
         entry = _HOST_CACHE.get(normalized)
         if entry is None:
-            return ()
+            return None
         return tuple(
             model
             for model, endpoints in entry.endpoints_by_model.items()

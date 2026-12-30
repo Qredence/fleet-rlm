@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.sql.elements import ColumnElement
 
-from .models import (
+from fleet_rlm.db.models import (
     SESSION_WRITE_LOCK,
     Memory,
     MemoryKind,

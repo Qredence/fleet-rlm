@@ -13,8 +13,8 @@ from typing import Literal, TypedDict, Unpack
 import dspy
 from dspy.utils import BaseCallback
 
-from .llm import is_timeout_error
-from .tracing import ModelCallUsage, payload
+from fleet_rlm.llm import is_timeout_error
+from fleet_rlm.tracing import ModelCallUsage, payload
 
 
 def public_transcript(messages: list[dict], *, is_admin: bool) -> list[dict]:

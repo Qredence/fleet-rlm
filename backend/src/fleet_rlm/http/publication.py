@@ -11,11 +11,11 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..db import projects as catalog
-from ..db.models import ProjectFile, ProjectMember, Session
-from ..runtime import Runtime
-from .dependencies import safe_component
-from .stored_files import store_bytes
+from fleet_rlm.db import projects as catalog
+from fleet_rlm.db.models import ProjectFile, ProjectMember, Session
+from fleet_rlm.http.dependencies import safe_component
+from fleet_rlm.http.stored_files import store_bytes
+from fleet_rlm.runtime import Runtime
 
 
 class Version(BaseModel, from_attributes=True):

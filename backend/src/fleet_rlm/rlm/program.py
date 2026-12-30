@@ -8,8 +8,8 @@ from typing import Any, cast
 import dspy
 from dspy import CodeExecutionError
 
-from .. import llm
-from ..config import DAYTONA_EXECUTION_INSTRUCTIONS, Settings
+from fleet_rlm import llm
+from fleet_rlm.config import DAYTONA_EXECUTION_INSTRUCTIONS, Settings
 
 
 def default_agent_adapter() -> dspy.XMLAdapter:
@@ -111,7 +111,8 @@ def _format_env_block(instructions: str) -> str:
 
 def _refresh_loaded_instructions(program: dspy.RLM, fresh_tool_docs: str) -> None:
     action_signature = program.generate_action.signature
-    assert action_signature is not None
+    if action_signature is None:
+        raise RuntimeError("RLM generate_action predictor is missing a signature")
     current_instructions = action_signature.instructions or ""
     base = strip_dynamic_tool_docs(current_instructions)
     runtime_rules = _format_env_block(_DefaultExecutionRules().execution_instructions)
@@ -148,7 +149,8 @@ def _construct_rlm(
     )
     if state is not None:
         initial_signature = program.generate_action.signature
-        assert initial_signature is not None
+        if initial_signature is None:
+            raise RuntimeError("RLM generate_action predictor is missing a signature")
         _, fresh_tool_docs = _split_dynamic_tool_docs(initial_signature.instructions or "")
         program.load_state(deepcopy(state))
         # Keep optimized prompt state, with request-local serving model and endpoint selection.
@@ -177,7 +179,8 @@ def build_program(
     )
     # DSPy's stock field requests a Markdown fence even on XML/JSON action turns.
     signature = program.generate_action.signature
-    assert signature is not None
+    if signature is None:
+        raise RuntimeError("RLM generate_action predictor is missing a signature")
     code_field: dict[str, Any] = {
         "desc": (
             "Plain Python source to execute in Daytona "
@@ -276,7 +279,8 @@ def strip_dynamic_tool_docs(instructions: str) -> str:
 def apply_submission_guidance(program: dspy.RLM) -> None:
     """Append missing submission guidance before dynamic tool docs."""
     action_signature = program.generate_action.signature
-    assert action_signature is not None
+    if action_signature is None:
+        raise RuntimeError("RLM generate_action predictor is missing a signature")
     instructions = action_signature.instructions or ""
     missing = [
         block

@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .. import rlm, skills
-from .. import tools as tool_api
+from fleet_rlm import rlm, skills
+from fleet_rlm import tools as tool_api
 
 
 @dataclass

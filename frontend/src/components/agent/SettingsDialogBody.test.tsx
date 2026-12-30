@@ -131,6 +131,27 @@ describe('SettingsDialogBody', () => {
     expect(settingsCall?.[1]?.headers).toEqual({ Authorization: 'Bearer secret' })
   })
 
+  it('lets an administrator reset settings after the initial load returns a conflict', async () => {
+    let needsReset = true
+    const detail = 'Saved workspace settings are invalid. Reset Settings.'
+    const { requests } = mockBackend({
+      'GET /api/settings': () => needsReset ? json({ detail }, 409) : json(settingsView()),
+      'DELETE /api/settings': () => {
+        needsReset = false
+        return json(settingsView())
+      },
+    })
+    const { user } = renderSettings()
+
+    await screen.findByText(detail)
+    await waitFor(() => expect(resetButton().disabled).toBe(false))
+    await user.click(resetButton())
+
+    expect(await screen.findByText('Reset workspace settings to .env defaults.')).toBeTruthy()
+    expect(requests('DELETE')).toHaveLength(1)
+    expect(resetButton().disabled).toBe(true)
+  })
+
   it('shows a readiness failure', async () => {
     mockBackend({
       'GET /readyz': () => json({ detail: 'Database unavailable' }, 503),
@@ -844,6 +865,10 @@ describe('SettingsDialogBody', () => {
           },
         ],
       }),
+      'GET /api/settings/models?role=sub_llm_model': () => json({
+        workspace_default: 'openai/gpt-5-nano',
+        models: [{ id: 'openai/gpt-4.1-mini', label: 'GPT-4.1-mini', provider: 'Environment', dialect: 'openai' }],
+      }),
       'PATCH /api/settings': (body) => {
         savedOverrides = { ...savedOverrides, ...(body as Partial<WorkspaceSettingsFields>) }
         return json(settingsView(savedOverrides))
@@ -853,6 +878,10 @@ describe('SettingsDialogBody', () => {
     const { user } = renderSettings()
     await user.click(await screen.findByRole('tab', { name: 'Models' }))
     const primary = await screen.findByLabelText('Primary LLM Model')
+    await user.click(await screen.findByLabelText('Sub-LLM Model'))
+    expect(await screen.findByRole('option', { name: 'Environment · GPT-4.1-mini' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: /claude-sonnet-5-5/ })).toBeNull()
+    await user.keyboard('{Escape}')
     await user.click(primary)
 
     expect(await screen.findByRole('option', { name: 'Neon AI Gateway · claude-sonnet-5-5' })).toBeTruthy()

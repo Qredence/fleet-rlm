@@ -1,14 +1,14 @@
 """Skills: read them, choose them for a turn and put them in the model's input."""
 
-from .definition import (
+from fleet_rlm.skills.definition import (
     SkillDefinition,
     bundled_skills_dir,
     host_tools_path,
     load_host_module,
     skill_support_files,
 )
-from .parse import MAX_SKILL_BYTES, load_skill, parse_installed_skill, parse_skill
-from .registry import (
+from fleet_rlm.skills.parse import MAX_SKILL_BYTES, load_skill, parse_installed_skill, parse_skill
+from fleet_rlm.skills.registry import (
     SkillLabelNames,
     SkillRegistry,
     ToolGuidanceError,
@@ -17,8 +17,8 @@ from .registry import (
     pinned_skills_for_request,
     skill_read_tools,
 )
-from .render import render_active_skills
-from .route import (
+from fleet_rlm.skills.render import render_active_skills
+from fleet_rlm.skills.route import (
     DEFAULT_SELECTION_THRESHOLD,
     SkillCalibration,
     SkillRouter,

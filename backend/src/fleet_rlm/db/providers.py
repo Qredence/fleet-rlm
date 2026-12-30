@@ -19,10 +19,10 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
-from .. import llm
-from ..config import ProviderApiMode, ProviderCredentialSource, ProviderDialect
-from .core import on_conflict
-from .models import (
+from fleet_rlm import llm
+from fleet_rlm.config import ProviderApiMode, ProviderCredentialSource, ProviderDialect
+from fleet_rlm.db.core import on_conflict
+from fleet_rlm.db.models import (
     LLM_PROVIDER_NAME_CONSTRAINT,
     JsonObject,
     LLMProvider,
@@ -36,9 +36,7 @@ from .models import (
 async def get_workspace_settings_overrides(db: SessionFactory) -> dict[str, Any]:
     async with db() as connection:
         row = await connection.get(WorkspaceSettings, 1)
-        if row is None or not row.overrides:
-            return {}
-        return dict(row.overrides)
+        return {} if row is None else dict(llm.settings_object(row.overrides))
 
 
 MODEL_ROLES = {
@@ -100,7 +98,9 @@ async def update_workspace_settings_overrides(
     ).returning(WorkspaceSettings.overrides)
     async with db.begin() as connection:
         await lock_model_providers(connection, (fields.get(key) for key in MODEL_ROLES), owner=None)
-        return (await connection.execute(statement)).scalar_one()
+        merged_overrides = (await connection.execute(statement)).scalar_one()
+        # Validate what the upsert merged while the singleton row is still locked.
+        return llm.sanitize_overrides(merged_overrides)
 
 
 async def reset_workspace_settings_overrides(db: SessionFactory) -> dict[str, Any]:

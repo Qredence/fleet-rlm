@@ -8,10 +8,13 @@ from uuid import UUID
 
 import dspy
 
-from ... import db as store
-from ...accounts import Account, load_account
-from ...config import Settings
-from ...interpreter import (
+from fleet_rlm import db as store
+from fleet_rlm.accounts import Account, load_account
+from fleet_rlm.config import Settings
+from fleet_rlm.http.dependencies import valid_file_path
+from fleet_rlm.http.stored_files import store_bytes, store_file
+from fleet_rlm.http.turn.state import ToolGuidanceError, Turn, guided, parse_tool_uuid
+from fleet_rlm.interpreter import (
     WORKSPACE,
     AsyncDaytona,
     AsyncSandbox,
@@ -24,13 +27,13 @@ from ...interpreter import (
     retire_session_sandbox,
     reusable_session_sandbox,
 )
-from ...runtime import Runtime
-from ...sandbox_image import refresh_user_image
-from ...session_cleanup import drop_sandboxes
-from ...storage import StorageError
-from ...tracing import record
-from ...tracing import span as workspace_span
-from ...workspace_files import (
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.sandbox_image import refresh_user_image
+from fleet_rlm.session_cleanup import drop_sandboxes
+from fleet_rlm.storage import StorageError
+from fleet_rlm.tracing import record
+from fleet_rlm.tracing import span as workspace_span
+from fleet_rlm.workspace_files import (
     ArtifactSizeMismatch,
     download_workspace_file,
     list_new_artifacts,
@@ -40,9 +43,6 @@ from ...workspace_files import (
     stage_prior_prompt,
     verify_staged_files,
 )
-from ..dependencies import valid_file_path
-from ..stored_files import store_bytes, store_file
-from .state import ToolGuidanceError, Turn, guided, parse_tool_uuid
 
 
 async def chat_sandbox(

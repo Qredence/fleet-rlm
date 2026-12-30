@@ -10,8 +10,8 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from .core import completed_turns, lock_session, require_running
-from .models import (
+from fleet_rlm.db.core import completed_turns, lock_session, require_running
+from fleet_rlm.db.models import (
     INLINE_DOCUMENT_MIN_CHARS,
     INLINE_DOCUMENT_PREFIX,
     File,
@@ -20,7 +20,7 @@ from .models import (
     StagedFile,
     StoredObject,
 )
-from .projects import ProjectError
+from fleet_rlm.db.projects import ProjectError
 
 # An upload records its object first and its file last. This is longer than any upload takes.
 _UPLOAD_TIME = timedelta(hours=1)

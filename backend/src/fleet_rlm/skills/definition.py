@@ -7,8 +7,8 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from ..config import Settings
-from ..resources import bundled
+from fleet_rlm.config import Settings
+from fleet_rlm.resources import bundled
 
 
 def bundled_skills_dir() -> Path:

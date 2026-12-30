@@ -1,6 +1,6 @@
 """Postgres models and short, session-scoped repository operations."""
 
-from .accounts import (
+from fleet_rlm.db.accounts import (
     DaytonaKey,
     HeldSandbox,
     delete_user_keys,
@@ -10,9 +10,9 @@ from .accounts import (
     set_tavily_key,
     update_user_models,
 )
-from .auth import count_unclaimed_workspace_projects, transfer_projects
-from .core import alembic_config_path, check_schema_revision, create_db
-from .files import (
+from fleet_rlm.db.auth import count_unclaimed_workspace_projects, transfer_projects
+from fleet_rlm.db.core import alembic_config_path, check_schema_revision, create_db
+from fleet_rlm.db.files import (
     delete_unused_objects,
     inline_document_path,
     list_session_files,
@@ -22,7 +22,7 @@ from .files import (
     replaced_file_paths,
     require_file_version,
 )
-from .memories import (
+from fleet_rlm.db.memories import (
     get_turn_for_refinement,
     list_approved_session_memories,
     list_memories,
@@ -31,7 +31,7 @@ from .memories import (
     save_turn_memory,
     search_memories,
 )
-from .models import (
+from fleet_rlm.db.models import (
     INLINE_DOCUMENT_MIN_CHARS,
     INLINE_DOCUMENT_PREFIX,
     SESSION_WRITE_LOCK,
@@ -69,7 +69,7 @@ from .models import (
     UserAccount,
     WorkspaceSettings,
 )
-from .optimization_runs import (
+from fleet_rlm.db.optimization_runs import (
     active_versions,
     fail_silent_optimizations,
     finish_optimization,
@@ -77,7 +77,7 @@ from .optimization_runs import (
     start_optimization,
     use_version,
 )
-from .providers import (
+from fleet_rlm.db.providers import (
     MODEL_ROLES,
     create_llm_provider,
     delete_llm_provider,
@@ -90,7 +90,7 @@ from .providers import (
     update_llm_provider,
     update_workspace_settings_overrides,
 )
-from .sessions import (
+from fleet_rlm.db.sessions import (
     create_session,
     finish_run,
     get_saved_result,
@@ -108,4 +108,4 @@ from .sessions import (
     transcript_value,
     unlink_foreign_sandbox,
 )
-from .skills import delete_global_skill, install_skill, list_installed_skills
+from fleet_rlm.db.skills import delete_global_skill, install_skill, list_installed_skills

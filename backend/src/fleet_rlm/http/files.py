@@ -15,18 +15,11 @@ from fastapi import File as Upload
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import db as store
-from ..accounts import Account, open_daytona
-from ..db.projects import MAX_EDIT_BYTES, lock_member
-from ..interpreter import AsyncSandbox, DaytonaError, get_running_sandbox
-from ..runtime import Runtime
-from ..workspace_files import (
-    WorkspaceBrowseLimit,
-    list_workspace_files,
-    read_browsable_workspace_file,
-)
-from .access import AccountDep, PrincipalDep
-from .dependencies import (
+from fleet_rlm import db as store
+from fleet_rlm.accounts import Account, open_daytona
+from fleet_rlm.db.projects import MAX_EDIT_BYTES, lock_member
+from fleet_rlm.http.access import AccountDep, PrincipalDep
+from fleet_rlm.http.dependencies import (
     DbDep,
     RuntimeDep,
     require_idle,
@@ -35,8 +28,20 @@ from .dependencies import (
     stream_temp_download,
     valid_file_path,
 )
-from .models import effective_settings
-from .stored_files import copy_committed_file, read_workspace_file, store_file, workspace_file
+from fleet_rlm.http.models import effective_settings
+from fleet_rlm.http.stored_files import (
+    copy_committed_file,
+    read_workspace_file,
+    store_file,
+    workspace_file,
+)
+from fleet_rlm.interpreter import AsyncSandbox, DaytonaError, get_running_sandbox
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.workspace_files import (
+    WorkspaceBrowseLimit,
+    list_workspace_files,
+    read_browsable_workspace_file,
+)
 
 router = APIRouter(prefix="/sessions/{session_id}", tags=["files"])
 

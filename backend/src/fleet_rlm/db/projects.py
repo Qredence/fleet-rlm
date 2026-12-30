@@ -12,8 +12,8 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from .core import lock_session
-from .models import (
+from fleet_rlm.db.core import lock_session
+from fleet_rlm.db.models import (
     INLINE_DOCUMENT_PREFIX,
     File,
     Project,
@@ -25,7 +25,7 @@ from .models import (
     Skill,
     StoredObject,
 )
-from .skills import lock_skill_name
+from fleet_rlm.db.skills import lock_skill_name
 
 MAX_EDIT_BYTES = 20 * 1024 * 1024
 
@@ -474,9 +474,10 @@ class _Verdicts:
             parent = self.known.get(dependency)
             if parent is None:
                 verdict = "unknown"
-            elif self.heads.get(parent.path, 0) > parent.revision:
-                return "stale"
-            elif (upstream := self.judge(dependency, trail)) == "stale":
+            elif (
+                self.heads.get(parent.path, 0) > parent.revision
+                or (upstream := self.judge(dependency, trail)) == "stale"
+            ):
                 return "stale"
             elif upstream == "unknown":
                 verdict = "unknown"
@@ -542,8 +543,8 @@ async def chosen_threads(
             .order_by(Run.id.desc())
             .limit(limit)
         )
-        exchanges = [dict(exchange_id=str(run_id), asked=asked) for run_id, asked in rows]
-        threads.append(dict(title=titles[thread_id][:256], exchanges=exchanges))
+        exchanges = [{"exchange_id": str(run_id), "asked": asked} for run_id, asked in rows]
+        threads.append({"title": titles[thread_id][:256], "exchanges": exchanges})
     return threads
 
 
@@ -589,7 +590,12 @@ async def recent_sources(db: AsyncSession, project_id: UUID, pin: int) -> list[d
         .limit(5)
     )
     return [
-        dict(project_path=path, file_id=str(file_id), revision=revision, freshness="source")
+        {
+            "project_path": path,
+            "file_id": str(file_id),
+            "revision": revision,
+            "freshness": "source",
+        }
         for file_id, path, revision in rows
     ]
 
@@ -644,22 +650,22 @@ async def search_context(
     """)
     rows = await db.execute(
         statement,
-        dict(
-            project=project_id,
-            pin=pin,
-            session=session_id,
-            query=query.strip()[:200],
-            offset=max(0, offset),
-        ),
+        {
+            "project": project_id,
+            "pin": pin,
+            "session": session_id,
+            "query": query.strip()[:200],
+            "offset": max(0, offset),
+        },
     )
     return [
-        dict(
-            kind=r.kind,
-            id=str(r.id),
-            title=r.title[:256],
-            snippet=r.snippet[:480],
-            link=f"#/sessions/{r.thread}?run={r.id}" if r.thread else None,
-        )
+        {
+            "kind": r.kind,
+            "id": str(r.id),
+            "title": r.title[:256],
+            "snippet": r.snippet[:480],
+            "link": f"#/sessions/{r.thread}?run={r.id}" if r.thread else None,
+        }
         for r in rows
     ]
 

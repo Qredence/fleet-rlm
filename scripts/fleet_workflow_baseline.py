@@ -17,8 +17,6 @@ import mlflow
 import yaml
 from bundled_skill_cases import cases as bundled_cases
 from bundled_skill_cases import verify_chart
-from fleet_rlm.config import Settings
-from fleet_rlm.db import Memory, create_db, save_or_update_memory
 from mlflow import MlflowClient
 from workflow_evidence import (
     CASES,
@@ -28,6 +26,9 @@ from workflow_evidence import (
     workspace_trace_usage,
 )
 from workflow_http import chat_frames, chat_payload, message_text
+
+from fleet_rlm.config import Settings
+from fleet_rlm.db import Memory, create_db, save_or_update_memory
 
 
 async def evaluate(
@@ -585,7 +586,7 @@ async def evaluate(
                     "Submit the file as a downloadable artifact. "
                     "A separate one-time conversation marker is "
                     "WREN-1674-JADE. Leave that marker only in "
-                    "this turn’s conversation history, never put it "
+                    "this turn\u2019s conversation history, never put it "
                     "in the file, and do not request or create a "
                     "Memory or Skill from either marker. Reply with "
                     "WITNESS CREATED."

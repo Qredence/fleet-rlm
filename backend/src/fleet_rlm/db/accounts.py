@@ -7,7 +7,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import (
+from fleet_rlm.db.models import (
     SESSION_WRITE_LOCK,
     AccountConflictError,
     ImageStatus,
@@ -19,7 +19,7 @@ from .models import (
     SessionFactory,
     UserAccount,
 )
-from .providers import lock_model_providers
+from fleet_rlm.db.providers import lock_model_providers
 
 
 async def get_user_account(db: SessionFactory, user_id: str) -> UserAccount | None:
@@ -138,7 +138,8 @@ async def set_daytona_key(
             insert(UserAccount).values(user_id=user_id).on_conflict_do_nothing()
         )
         account, sessions = await _lock_idle_account(connection, user_id)
-        assert account is not None
+        if account is None:
+            raise RuntimeError(f"Missing user account row for {user_id}")
         held = []
         if key is None or key.project_id != account.daytona_project_id:
             held = _unlink_all(sessions)

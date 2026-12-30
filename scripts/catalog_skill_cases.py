@@ -594,6 +594,7 @@ def evaluate_routing(output):
     from time import monotonic
 
     import dspy
+
     from fleet_rlm.config import Settings
     from fleet_rlm.resources import bundled
     from fleet_rlm.skills import SkillRegistry, select_skills

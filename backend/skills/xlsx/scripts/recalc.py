@@ -75,16 +75,87 @@ UNBALANCED = "unbalanced brackets"
 TOO_LONG = "sheet name over 31 characters"
 
 _STORED_BARE = frozenset(
-    "CUBEVALUE CUBEMEMBER CUBESET CUBESETCOUNT CUBERANKEDMEMBER CUBEKPIMEMBER CUBEMEMBERPROPERTY "
-    "RTD CALL DBCS PHONETIC REGISTER.ID SQL.REQUEST USDOLLAR BAHTTEXT ECMA.CEILING".split()
+    [
+        "CUBEVALUE",
+        "CUBEMEMBER",
+        "CUBESET",
+        "CUBESETCOUNT",
+        "CUBERANKEDMEMBER",
+        "CUBEKPIMEMBER",
+        "CUBEMEMBERPROPERTY",
+        "RTD",
+        "CALL",
+        "DBCS",
+        "PHONETIC",
+        "REGISTER.ID",
+        "SQL.REQUEST",
+        "USDOLLAR",
+        "BAHTTEXT",
+        "ECMA.CEILING",
+    ]
 )
 LIBREOFFICE_LACKS = _STORED_BARE | frozenset(
-    "XLOOKUP XMATCH SORT SORTBY FILTER UNIQUE SEQUENCE RANDARRAY LET LAMBDA MAP REDUCE SCAN "
-    "MAKEARRAY BYROW BYCOL ISOMITTED TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TOROW TOCOL "
-    "WRAPROWS WRAPCOLS TAKE DROP CHOOSEROWS CHOOSECOLS EXPAND VALUETOTEXT ARRAYTOTEXT REGEXTEST "
-    "REGEXEXTRACT REGEXREPLACE PERCENTOF GROUPBY PIVOTBY TRIMRANGE IMAGE STOCKHISTORY FIELDVALUE "
-    "PY COPILOT TRANSLATE DETECTLANGUAGE ANCHORARRAY SINGLE BINOM.DIST.RANGE IMCOSH IMCOT IMCSC "
-    "IMCSCH IMSEC IMSECH IMSINH IMTAN QUERYSTRING".split()
+    [
+        "XLOOKUP",
+        "XMATCH",
+        "SORT",
+        "SORTBY",
+        "FILTER",
+        "UNIQUE",
+        "SEQUENCE",
+        "RANDARRAY",
+        "LET",
+        "LAMBDA",
+        "MAP",
+        "REDUCE",
+        "SCAN",
+        "MAKEARRAY",
+        "BYROW",
+        "BYCOL",
+        "ISOMITTED",
+        "TEXTBEFORE",
+        "TEXTAFTER",
+        "TEXTSPLIT",
+        "VSTACK",
+        "HSTACK",
+        "TOROW",
+        "TOCOL",
+        "WRAPROWS",
+        "WRAPCOLS",
+        "TAKE",
+        "DROP",
+        "CHOOSEROWS",
+        "CHOOSECOLS",
+        "EXPAND",
+        "VALUETOTEXT",
+        "ARRAYTOTEXT",
+        "REGEXTEST",
+        "REGEXEXTRACT",
+        "REGEXREPLACE",
+        "PERCENTOF",
+        "GROUPBY",
+        "PIVOTBY",
+        "TRIMRANGE",
+        "IMAGE",
+        "STOCKHISTORY",
+        "FIELDVALUE",
+        "PY",
+        "COPILOT",
+        "TRANSLATE",
+        "DETECTLANGUAGE",
+        "ANCHORARRAY",
+        "SINGLE",
+        "BINOM.DIST.RANGE",
+        "IMCOSH",
+        "IMCOT",
+        "IMCSC",
+        "IMCSCH",
+        "IMSEC",
+        "IMSECH",
+        "IMSINH",
+        "IMTAN",
+        "QUERYSTRING",
+    ]
 )
 
 
@@ -339,7 +410,8 @@ def _worksheets(archive: zipfile.ZipFile, any_namespace: bool = False) -> list[t
             raise ValueError("it is in Strict Open XML format, which this script cannot edit")
         raise ValueError(f"its XML is in a namespace this script does not read ({namespace})")
     wb_part = _workbook_part(archive)
-    assert wb_part is not None
+    if wb_part is None:
+        raise ValueError("workbook part is missing from archive")
     folder, file_name = posixpath.split(wb_part)
     rels_name = posixpath.join(folder, "_rels", f"{file_name}.rels")
     rels = {rel.get("Id"): rel for rel in _xml(archive.read(rels_name), rels_name)}
@@ -781,7 +853,7 @@ def _insert_cells_in_row(
         return b"<%s%s>%s</%s>" % (tag, attrs, inserted, tag)
     out: list[bytes] = []
     pos = 0
-    pending = list(sorted(to_insert, key=lambda item: item[0]))
+    pending = sorted(to_insert, key=lambda item: item[0])
     p_idx = 0
     prev_col = 0
     for c_match in re.finditer(

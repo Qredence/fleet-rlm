@@ -13,13 +13,14 @@ from pathlib import Path
 import httpx
 import mlflow
 from bundled_skill_cases import verify_chart
+from workflow_evidence import workspace_trace_root, workspace_trace_usage
+
 from fleet_rlm.config import Settings
 from fleet_rlm.interpreter import (
     delete_sandbox_by_id,
     get_running_sandbox,
     make_daytona_client,
 )
-from workflow_evidence import workspace_trace_root, workspace_trace_usage
 
 _CSV = b"value\n2\n5\n11\n"
 _CHART = "artifacts/result.png"
@@ -598,14 +599,14 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
         ).json()
         for repeat in range(1, repeats + 1):
             batch = [
-                dict(
-                    case=case,
-                    repeat=repeat,
-                    fixtures={},
-                    turns=[],
-                    passed=False,
-                    cleanup_http=None,
-                )
+                {
+                    "case": case,
+                    "repeat": repeat,
+                    "fixtures": {},
+                    "turns": [],
+                    "passed": False,
+                    "cleanup_http": None,
+                }
                 for case in ("csv-replacement", "reconciliation")
             ]
             rows.extend(batch)

@@ -18,8 +18,8 @@ from dspy import AdapterParseError
 from dspy.experimental import Choice, Noul
 from pydantic import BaseModel, Field, field_validator
 
-from .config import Settings
-from .llm import is_floating_decision_model, resolve_decision_lm, settings_lm
+from fleet_rlm.config import Settings
+from fleet_rlm.llm import is_floating_decision_model, resolve_decision_lm, settings_lm
 
 _MEMORY_ACTIONS: tuple[Literal["insert", "update", "skip"], ...] = ("insert", "update", "skip")
 
@@ -81,7 +81,7 @@ _MEMORY_STATUS_PREFIX = re.compile(
     # Each whitespace run has one owner, so unlabeled text cannot backtrack quadratically.
     r"^\s*(?:\*\*)?(?:memory candidate\s*(?:\([^)]*\)\s*)?"
     r"|(?:approved|pending)\s+(?:(?:global|session)\s+)?memory\s*)"
-    r"(?:\*\*\s*)?[:—–]\s*(?:\*\*\s*)?",
+    r"(?:\*\*\s*)?[:\u2014\u2013]\s*(?:\*\*\s*)?",
     re.IGNORECASE,
 )
 
@@ -189,14 +189,19 @@ def refinement_evidence(parts: Sequence[Mapping]) -> tuple[list[str], dict[str, 
                 } as call,
             }:
                 web_outcomes[f"{tool}.{outcome}"] += 1
-                if tool == "web_open" and outcome in {
-                    "opened",
-                    "truncated",
-                    "reused",
-                    "suppressed",
-                }:
-                    if isinstance(target := call.get("target"), str) and target:
-                        opened_targets[target] += 1
+                if (
+                    tool == "web_open"
+                    and outcome
+                    in {
+                        "opened",
+                        "truncated",
+                        "reused",
+                        "suppressed",
+                    }
+                    and isinstance(target := call.get("target"), str)
+                    and target
+                ):
+                    opened_targets[target] += 1
             case {"type": "tool-python_exec", "state": "output-error"}:
                 python_errors += 1
     if not observations:

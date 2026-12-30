@@ -6,7 +6,7 @@ import ipaddress
 import socket
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
-from ..config import secure_endpoint_scheme
+from fleet_rlm.config import secure_endpoint_scheme
 
 _METADATA_HOSTNAMES: frozenset[str] = frozenset(
     {

@@ -29,7 +29,7 @@ from mlflow.tracing.constant import SpanAttributeKey
 from mlflow.tracing.provider import detach_span_from_context
 from pydantic import BaseModel
 
-from .config import Settings, scrub_secrets
+from fleet_rlm.config import Settings, scrub_secrets
 
 
 def _usage_item(source: Any, name: str) -> Any:

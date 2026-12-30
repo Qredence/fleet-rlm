@@ -23,6 +23,7 @@ import type { Account } from '@/hooks/use-account'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { ResolvedTheme, ThemePreference } from '@/hooks/use-theme'
 import {
+  ApiError,
   errorMessage,
   type AccountModels,
   type FleetApi,
@@ -464,6 +465,7 @@ function ModelsTabContent({
   failure,
   providers,
   modelCatalog,
+  subModelCatalog,
   customModelRole,
   session,
   sessionModelValue,
@@ -481,6 +483,7 @@ function ModelsTabContent({
   failure: string | null
   providers: LLMProviderView[]
   modelCatalog: ModelCatalog | null
+  subModelCatalog: ModelCatalog | null
   customModelRole: 'llm_model' | 'sub_llm_model' | null
   session?: Session
   sessionModelValue: string
@@ -515,7 +518,7 @@ function ModelsTabContent({
                   environmentDefault={workspace.view.defaults[role]}
                   savedModel={workspace.view.effective[role]}
                   providers={providers}
-                  modelCatalog={modelCatalog}
+                  modelCatalog={role === 'sub_llm_model' && isAdmin ? subModelCatalog : modelCatalog}
                   customModelRole={customModelRole}
                   isWritePending={isWritePending}
                   onCustomModelRole={onCustomModelRole}
@@ -702,6 +705,7 @@ export function SettingsDialogBody({
   const [tab, setTab] = useState<SettingsTab>(initialTab)
   const [result, setResult] = useState<Awaited<ReturnType<FleetApi['listProviders']>> | null>(null)
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null)
+  const [subModelCatalog, setSubModelCatalog] = useState<ModelCatalog | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [version, refresh] = useState(0)
 
@@ -726,13 +730,21 @@ export function SettingsDialogBody({
   useEffect(() => {
     if (ownKeys || activeTab !== 'models') return
     const request = new AbortController()
-    void api.listModels(request.signal).then(catalog => {
-      if (!request.signal.aborted) setModelCatalog(catalog)
-    }).catch(() => {
-      // Fall back to registered providers and raw model IDs when the catalog cannot load.
-    })
+    const loadCatalog = async (role?: 'sub_llm_model') => {
+      try {
+        const catalog = await api.listModels(request.signal, role)
+        if (!request.signal.aborted) {
+          if (role) setSubModelCatalog(catalog)
+          else setModelCatalog(catalog)
+        }
+      } catch {
+        // Fall back to registered providers and raw model IDs when the catalog cannot load.
+      }
+    }
+    void loadCatalog()
+    if (isAdmin) void loadCatalog('sub_llm_model')
     return () => request.abort()
-  }, [api, ownKeys, version, activeTab, catalogLlmModel, catalogSubLlmModel])
+  }, [api, isAdmin, ownKeys, version, activeTab, catalogLlmModel, catalogSubLlmModel])
   const [customModelRole, setCustomModelRole] = useState<'llm_model' | 'sub_llm_model' | null>(null)
   const [ownModelDraft, setOwnModelDraft] = useState<Partial<AccountModels>>({})
   const [sessionModelDraft, setSessionModelDraft] = useState<string | null>(null)
@@ -743,6 +755,7 @@ export function SettingsDialogBody({
   const [loading, setLoading] = useState(true)
   const [mutation, setMutation] = useState<'save' | 'reset' | null>(null)
   const [error, setError] = useState('')
+  const [needsSettingsReset, setNeedsSettingsReset] = useState(false)
   const [notice, setNotice] = useState('')
   const settingsRequestRef = useRef<AbortController | null>(null)
   // Serialize reads and writes so a refresh cannot replace a saved snapshot.
@@ -779,6 +792,7 @@ export function SettingsDialogBody({
       .then((view) => {
         if (signal.aborted) return
         setError('')
+        setNeedsSettingsReset(false)
         setWorkspace(current => ({
           view,
           draft: current
@@ -787,7 +801,12 @@ export function SettingsDialogBody({
         }))
       })
       .catch((failure) => {
-        if (!signal.aborted) setError(errorMessage(failure))
+        if (signal.aborted) return
+        setError(errorMessage(failure))
+        if (failure instanceof ApiError && failure.status === 409) {
+          setNeedsSettingsReset(true)
+          setWorkspace(null)
+        }
       })
       .finally(() => {
         if (!signal.aborted) {
@@ -861,9 +880,10 @@ export function SettingsDialogBody({
 
   const hasChanges = hasSettingsChanges || ownModelsChanged || sessionOverrideChanged
   const overrides = workspace?.view.overrides ?? {}
-  const hasOverrides = Object.keys(overrides).length > 0
+  const canResetSettings = needsSettingsReset || Object.keys(overrides).length > 0
 
   function applySavedSettings(view: WorkspaceSettingsView) {
+    setNeedsSettingsReset(false)
     setWorkspace({ view, draft: toDraft(view.effective) })
     setCustomModelRole(null)
   }
@@ -927,7 +947,7 @@ export function SettingsDialogBody({
   }
 
   async function handleResetDefaults() {
-    if (!isAdmin || settingsReadPending.current || isWritePending() || !hasOverrides) return
+    if (!isAdmin || settingsReadPending.current || isWritePending() || !canResetSettings) return
     setError('')
     setNotice('')
     await runSettingsWrite('reset', async () => {
@@ -1095,6 +1115,7 @@ export function SettingsDialogBody({
                 failure={failure}
                 providers={result?.providers ?? []}
                 modelCatalog={modelCatalog}
+                subModelCatalog={subModelCatalog}
                 customModelRole={customModelRole}
                 session={session}
                 sessionModelValue={sessionModelValue}
@@ -1139,7 +1160,7 @@ export function SettingsDialogBody({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={loading || isMutating || !hasOverrides}
+                  disabled={loading || isMutating || !canResetSettings}
                   onClick={() => void handleResetDefaults()}
                 >
                   <RotateCcw data-icon="inline-start" />

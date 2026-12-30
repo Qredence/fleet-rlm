@@ -17,11 +17,11 @@ from pydantic import (
     model_validator,
 )
 
-from ..config import contains_secret
-from ..optimize.specs import ProgramName
-from ..skills import SkillLabelNames, leading_skill_pins
-from .splits import split_cases
-from .verifiers import AnyText, NonBlank, nonblank, parse_verifier
+from fleet_rlm.config import contains_secret
+from fleet_rlm.datasets.splits import split_cases
+from fleet_rlm.datasets.verifiers import AnyText, NonBlank, nonblank, parse_verifier
+from fleet_rlm.optimize.specs import ProgramName
+from fleet_rlm.skills import SkillLabelNames, leading_skill_pins
 
 type SplitKind = Literal["train", "val", "holdout"]
 
@@ -161,6 +161,13 @@ class SkillRow(DatasetRow):
     secondary_skills: _List[_SkillName] = []
     pinned_skills: _List[_SkillName] = []
     forbidden_skills: _List[_SkillName] = []
+
+    @field_validator("needs_skill", mode="before")
+    @classmethod
+    def _require_boolean_label(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("needs_skill must be a boolean when supplied")
+        return value
 
     def labels(self, known: SkillLabelNames | None, *, location: str) -> SkillLabels:
         """Resolve the row's skill names against the current catalog."""

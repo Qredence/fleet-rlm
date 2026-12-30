@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 from random import Random
 from typing import Any
 
-from ..optimize.specs import ProgramName
+from fleet_rlm.optimize.specs import ProgramName
 
 _GATE = {"train": 0.7, "holdout": 0.3}
 _SHARES: dict[ProgramName, dict[str, float]] = {
@@ -39,7 +39,7 @@ def split_cases[T](
         for index, (case, lineage) in enumerate(zip(cases, lineages, strict=True)):
             groups.setdefault(lineage or index, []).append(case)
         order = list(groups.values())
-        Random(0).shuffle(order)
+        Random(0).shuffle(order)  # noqa: S311  # Deterministic non-cryptographic dataset split
         order.sort(key=lambda group: repr(kind(group[0])))
         for group in order:
             parts[min(parts, key=lambda name: len(parts[name]) / shares[name])].extend(group)

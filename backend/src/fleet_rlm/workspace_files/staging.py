@@ -9,8 +9,8 @@ from itertools import batched
 from pathlib import Path
 from uuid import uuid4
 
-from .. import interpreter
-from ..interpreter import (
+from fleet_rlm import interpreter
+from fleet_rlm.interpreter import (
     AsyncSandbox,
     DaytonaError,
     NotFoundError,
@@ -19,11 +19,11 @@ from ..interpreter import (
     run_script,
     safe_workspace_component,
 )
-from ..skills import SkillDefinition, skill_support_files
-from ..tracing import span as workspace_span
+from fleet_rlm.skills import SkillDefinition, skill_support_files
+from fleet_rlm.tracing import span as workspace_span
 
 OPT_SKILLS_ROOT = "/opt/skills"
-STAGED_SKILLS_ROOT = "/tmp/fleet-skills"
+STAGED_SKILLS_ROOT = "/tmp/fleet-skills"  # noqa: S108  # Isolated Daytona guest VM path
 
 
 async def reset_managed_workspace(sandbox: AsyncSandbox, *, timeout: int) -> None:
@@ -227,7 +227,7 @@ async def stage_prior_prompt(
     sandbox: AsyncSandbox, prompt: str, *, run_id: str, timeout: int, source_kind: str = "prompt"
 ) -> AsyncGenerator[str]:
     """Expose a saved prompt to Python for this turn without creating a workspace attachment."""
-    destination = f"/tmp/fleet-history-{uuid4().hex}.txt"
+    destination = f"/tmp/fleet-history-{uuid4().hex}.txt"  # noqa: S108  # Isolated Daytona guest VM path
     data = prompt.encode("utf-8")
     try:
         with workspace_span(
@@ -253,7 +253,7 @@ async def stage_prior_prompt(
 @asynccontextmanager
 async def project_staging_directory(sandbox: AsyncSandbox, *, timeout: int) -> AsyncGenerator[str]:
     """Hold this turn's verified project copies outside the managed workspace folders."""
-    directory = f"/tmp/fleet-project-{uuid4().hex}"
+    directory = f"/tmp/fleet-project-{uuid4().hex}"  # noqa: S108  # Isolated Daytona guest VM path
     try:
         yield directory
     finally:

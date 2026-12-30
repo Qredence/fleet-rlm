@@ -77,7 +77,7 @@ WRITING_FACTS = (
     r"search (?:is|remains) (?:currently )?(?:running )?slow",
     r"writes? (?:are|remain) unaffected",
     r"(?:the |our )?next update (?:is|will be|will follow) at 14:00 UTC",
-    r"we (?:will|’ll|'ll) (?:provide|share|post|give) (?:the |our )?next update at 14:00 UTC",
+    r"we (?:will|\u2019ll|'ll) (?:provide|share|post|give) (?:the |our )?next update at 14:00 UTC",
 )
 
 
