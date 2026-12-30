@@ -22,7 +22,7 @@ from ..db.core import lock_session
 from ..db.projects import assert_project_member, lock_active_project
 from ..llm import is_timeout_error
 from ..runtime import Runtime
-from ..tracing import active_span, record, root_trace
+from ..tracing import active_span, record, record_trace_failure, root_trace
 from .access import AccountDep, PrincipalDep
 from .dependencies import DbDep, RuntimeDep
 from .models import effective_settings, open_decision_lm, open_sub_lm
@@ -382,16 +382,6 @@ async def _suggest_procedure_scope(
         return "session"
 
 
-def _record_refinement_error(outcome: str, error: BaseException) -> None:
-    if active := active_span():
-        record(active.set_status, "ERROR")
-        record(active.set_attribute, "error.type", type(error).__name__)
-        record(
-            mlflow.update_current_trace,
-            tags={"fleet.outcome": outcome, "fleet.error.stage": "memory_refine"},
-        )
-
-
 async def _run_refinement(
     runtime: Runtime,
     account: Account,
@@ -431,10 +421,11 @@ async def _run_refinement(
                 runtime, account, effective, run.id, draft
             )
         except asyncio.CancelledError as error:
-            _record_refinement_error("cancelled", error)
+            record_trace_failure("cancelled", error, stage="memory_refine")
             raise
         except Exception as error:
-            _record_refinement_error("timeout" if is_timeout_error(error) else "failed", error)
+            outcome = "timeout" if is_timeout_error(error) else "failed"
+            record_trace_failure(outcome, error, stage="memory_refine")
             raise
         if active_span() is not None:
             record(mlflow.update_current_trace, tags={"fleet.outcome": "completed"})

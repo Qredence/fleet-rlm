@@ -90,8 +90,16 @@ class ModelCallUsage:
         self.uses_dspy_cache = type(instance) is dspy.LM and (
             instance.cache if cache is None else cache
         )
+        self._token: Token[tuple[str, ModelCallUsage] | None] | None = None
 
-    def __enter__(self) -> None:
+    @staticmethod
+    def shared(call_id: str) -> "ModelCallUsage | None":
+        """Return the usage another callback already opened for this call."""
+        current = model_call_usage.get()
+        return current[1] if current is not None and current[0] == call_id else None
+
+    def open(self, call_id: str) -> None:
+        """Track usage and share it with later callbacks. Whoever opens it closes it."""
         tracker = self._scope.__enter__()
         self.tracker = tracker
         add_usage = tracker.add_usage
@@ -101,14 +109,17 @@ class ModelCallUsage:
             add_usage(lm, usage_entry)
 
         tracker.add_usage = record_usage
+        self._token = model_call_usage.set((call_id, self))
 
-    def __exit__(self, *exc: Any) -> None:
+    def close(self) -> None:
         if self.tracker is None:
             return
         try:
-            self._scope.__exit__(*exc)
+            self._scope.__exit__(None, None, None)
         finally:
             self.tracker = None
+            if self._token is not None:
+                model_call_usage.reset(self._token)
 
     def result(self, outputs: Any, exception: BaseException | None) -> tuple[dict[str, int], bool]:
         response = outputs if outputs is not None else getattr(exception, "partial", None)
@@ -273,27 +284,27 @@ _REGISTERED_CALLBACK: "FleetMlflowCallback | None" = None
 _CALLBACK_REFS = 0
 
 
-def register_mlflow_callback() -> None:
-    """Register the process-wide FleetMlflowCallback without calling dspy.configure."""
+@contextmanager
+def _registered_callback() -> Generator[None]:
+    """Hold a reference to the process-wide FleetMlflowCallback without dspy.configure."""
     global _REGISTERED_CALLBACK, _CALLBACK_REFS
-    with _CALLBACK_LOCK:
+    registered = False
+    with telemetry_operation("create DSPy callback"), _CALLBACK_LOCK:
         if _REGISTERED_CALLBACK is None:
-            callback = FleetMlflowCallback(require_active_span=True, process_wide=True)
+            callback = FleetMlflowCallback(process_wide=True)
             register_callback(callback)
             _REGISTERED_CALLBACK = callback
         _CALLBACK_REFS += 1
-
-
-def unregister_mlflow_callback() -> None:
-    """Release one reference to the process-wide FleetMlflowCallback."""
-    global _REGISTERED_CALLBACK, _CALLBACK_REFS
-    with _CALLBACK_LOCK:
-        if _CALLBACK_REFS <= 0:
-            return
-        _CALLBACK_REFS -= 1
-        if _CALLBACK_REFS == 0 and _REGISTERED_CALLBACK is not None:
-            unregister_callback(_REGISTERED_CALLBACK)
-            _REGISTERED_CALLBACK = None
+        registered = True
+    try:
+        yield
+    finally:
+        if registered:
+            with telemetry_operation("unregister DSPy callback"), _CALLBACK_LOCK:
+                _CALLBACK_REFS -= 1
+                if _CALLBACK_REFS == 0 and _REGISTERED_CALLBACK is not None:
+                    unregister_callback(_REGISTERED_CALLBACK)
+                    _REGISTERED_CALLBACK = None
 
 
 @contextmanager
@@ -304,10 +315,8 @@ def _worker_capture(
     worker_callback: FleetMlflowCallback | None = None
     with telemetry_operation("create DSPy callback"):
         worker_callback = FleetMlflowCallback(
-            require_active_span=False,
             bounded=bounded,
             secrets=capture_secrets,
-            process_wide=False,
         )
     scoped = [*callbacks, worker_callback] if worker_callback is not None else callbacks
     with _CALLBACK_LOCK:
@@ -322,6 +331,12 @@ def _worker_capture(
 
 
 @contextmanager
+def _server_capture(callbacks: list[Any]) -> Generator[None]:
+    with _registered_callback(), dspy.context(callbacks=callbacks):
+        yield
+
+
+@contextmanager
 def capture(
     settings: Settings, secrets: Sequence[str] = (), *, worker: bool = False
 ) -> Generator[None]:
@@ -330,24 +345,15 @@ def capture(
     capture_secrets = (*settings.secrets(), *secrets)
     token = _CONTEXT.set((bounded, capture_secrets))
     callbacks = [c for c in dspy.settings.callbacks if not isinstance(c, MlflowCallback)]
-    if worker:
-        try:
-            with _worker_capture(callbacks, bounded, capture_secrets):
-                yield
-        finally:
-            _CONTEXT.reset(token)
-        return
-    registered = False
+    scope = (
+        _worker_capture(callbacks, bounded, capture_secrets)
+        if worker
+        else _server_capture(callbacks)
+    )
     try:
-        with telemetry_operation("create DSPy callback"):
-            register_mlflow_callback()
-            registered = True
-        with dspy.context(callbacks=callbacks):
+        with scope:
             yield
     finally:
-        if registered:
-            with telemetry_operation("unregister DSPy callback"):
-                unregister_mlflow_callback()
         _CONTEXT.reset(token)
 
 
@@ -455,7 +461,6 @@ def without_tracing(*, process_wide: bool = False) -> Generator[None]:
     previous_disabled = _WORKER_TRACING_DISABLED
     if process_wide:
         with _CALLBACK_LOCK:
-            previous_disabled = _WORKER_TRACING_DISABLED
             _WORKER_TRACING_DISABLED = True
     try:
         callbacks = [c for c in dspy.settings.callbacks if not isinstance(c, MlflowCallback)]
@@ -487,6 +492,17 @@ def active_span() -> LiveSpan | None:
         with telemetry_operation("get active span"):
             return mlflow.get_current_active_span()
     return None
+
+
+def record_trace_failure(outcome: str, error: BaseException, *, stage: str) -> None:
+    """Mark the active trace as failed without recording the error's message."""
+    if active := active_span():
+        record(active.set_status, "ERROR")
+        record(active.set_attribute, "error.type", type(error).__name__)
+        record(
+            mlflow.update_current_trace,
+            tags={"fleet.outcome": outcome, "fleet.error.stage": stage},
+        )
 
 
 @contextmanager
@@ -574,7 +590,6 @@ class _ModelCall:
     secrets: tuple[str, ...]
     usage: ModelCallUsage
     owns_usage: bool
-    usage_token: Token[tuple[str, ModelCallUsage] | None] | None = None
 
 
 def _record_provider_error(span: LiveSpan, error: BaseException | None) -> None:
@@ -635,13 +650,11 @@ class FleetMlflowCallback(MlflowCallback):
     def __init__(
         self,
         *,
-        require_active_span: bool = True,
         bounded: bool | None = None,
         secrets: tuple[str, ...] = (),
         process_wide: bool = False,
     ):
         super().__init__()
-        self._require_active_span = require_active_span
         self._bounded = bounded
         self._secrets = secrets
         self._process_wide = process_wide
@@ -663,7 +676,7 @@ class FleetMlflowCallback(MlflowCallback):
             ):
                 return False
             return mlflow.get_current_active_span() is not None
-        return not self._require_active_span or mlflow.get_current_active_span() is not None
+        return True
 
     def on_evaluate_start(self, call_id: str, instance: Any, inputs: dict[str, Any]):
         if not _tracing_enabled() or self._process_wide:
@@ -706,15 +719,9 @@ class FleetMlflowCallback(MlflowCallback):
         if not self._trace_active():
             return
         extras = model_option_secrets(instance, inputs.get("options"))
-        existing = model_call_usage.get()
-        owns_usage = existing is None or existing[0] != call_id
-        usage = (
-            existing[1]
-            if existing is not None and existing[0] == call_id
-            else ModelCallUsage(instance, inputs.get("cache"))
-        )
-        call = _ModelCall(extras, usage, owns_usage)
-        self._model_calls[call_id] = call
+        shared = ModelCallUsage.shared(call_id)
+        usage = shared or ModelCallUsage(instance, inputs.get("cache"))
+        self._model_calls[call_id] = _ModelCall(extras, usage, owns_usage=shared is None)
         span_type = SpanType.LLM if instance.model_type == "text" else SpanType.CHAT_MODEL
         self._start_span(
             call_id,
@@ -724,49 +731,29 @@ class FleetMlflowCallback(MlflowCallback):
             attributes=_lm_span_attributes(instance),
         )
         if call_id in self._call_id_to_span:
-            if owns_usage:
-                usage.__enter__()
-                call.usage_token = model_call_usage.set((call_id, usage))
+            if shared is None:
+                usage.open(call_id)
         else:
             self._model_calls.pop(call_id, None)
 
-    def on_lm_end(self, call_id: str, outputs: Any | None, exception: BaseException | None = None):
-        if call_id in self._call_id_to_span or call_id in self._model_calls:
-            self._end_span(call_id, outputs, exception)
-
     def on_adapter_format_start(self, call_id: str, instance: Any, inputs: dict[str, Any]):
-        if not self._trace_active():
-            return
-        self._start_span(
-            call_id,
-            name=f"{instance.__class__.__name__}.format",
-            span_type=SpanType.PARSER,
-            inputs=self._unpack_kwargs(inputs),
-            attributes={},
-        )
-
-    def on_adapter_format_end(
-        self, call_id: str, outputs: Any | None, exception: BaseException | None = None
-    ):
-        if call_id in self._call_id_to_span:
-            self._end_span(call_id, outputs, exception)
+        self._start_adapter_span(call_id, instance, inputs, "format")
 
     def on_adapter_parse_start(self, call_id: str, instance: Any, inputs: dict[str, Any]):
+        self._start_adapter_span(call_id, instance, inputs, "parse")
+
+    def _start_adapter_span(
+        self, call_id: str, instance: Any, inputs: dict[str, Any], operation: str
+    ) -> None:
         if not self._trace_active():
             return
         self._start_span(
             call_id,
-            name=f"{instance.__class__.__name__}.parse",
+            name=f"{instance.__class__.__name__}.{operation}",
             span_type=SpanType.PARSER,
             inputs=self._unpack_kwargs(inputs),
             attributes={},
         )
-
-    def on_adapter_parse_end(
-        self, call_id: str, outputs: Any | None, exception: BaseException | None = None
-    ):
-        if call_id in self._call_id_to_span:
-            self._end_span(call_id, outputs, exception)
 
     def on_tool_start(self, call_id: str, instance: Any, inputs: dict[str, Any]):
         if not self._trace_active() or instance.name == "finish":
@@ -785,11 +772,14 @@ class FleetMlflowCallback(MlflowCallback):
             },
         )
 
-    def on_tool_end(
-        self, call_id: str, outputs: Any | None, exception: BaseException | None = None
-    ):
-        if call_id in self._call_id_to_span:
-            self._end_span(call_id, outputs, exception)
+    def _end_call(self, call_id: str, outputs: Any | None, exception: BaseException | None = None):
+        # _end_span ignores calls that started while tracing was inactive.
+        self._end_span(call_id, outputs, exception)
+
+    on_lm_end = _end_call
+    on_adapter_format_end = _end_call
+    on_adapter_parse_end = _end_call
+    on_tool_end = _end_call
 
     def _start_span(
         self,
@@ -827,11 +817,7 @@ class FleetMlflowCallback(MlflowCallback):
     def _cleanup_span(model: _ModelCall | None, token: Any) -> None:
         try:
             if model is not None and model.owns_usage:
-                try:
-                    model.usage.__exit__(None, None, None)
-                finally:
-                    if model.usage_token is not None:
-                        model_call_usage.reset(model.usage_token)
+                model.usage.close()
         finally:
             if token is not None:
                 detach_span_from_context(token)
@@ -917,18 +903,16 @@ def _experiment_id(settings: Settings, name: str) -> str:
     return experiment.experiment_id
 
 
-async def _initialize(runtime: TrackingRuntime, optimizer: str, registered: list[bool]) -> None:
+async def _initialize(runtime: TrackingRuntime, optimizer: str) -> None:
     uri = runtime.settings.mlflow_tracking_uri
     if not uri:
         return
-    await _initialize_experiment(
-        runtime, uri, runtime.settings.mlflow_experiment, chat=True, registered=registered
-    )
-    await _initialize_experiment(runtime, uri, optimizer, chat=False, registered=registered)
+    await _initialize_experiment(runtime, uri, runtime.settings.mlflow_experiment, chat=True)
+    await _initialize_experiment(runtime, uri, optimizer, chat=False)
 
 
 async def _initialize_experiment(
-    runtime: TrackingRuntime, uri: str, name: str, *, chat: bool, registered: list[bool]
+    runtime: TrackingRuntime, uri: str, name: str, *, chat: bool
 ) -> None:
     degraded = False
     while True:
@@ -940,9 +924,6 @@ async def _initialize_experiment(
             if chat:
                 mlflow.set_tracking_uri(uri)
                 mlflow.tracing.set_destination(MlflowExperimentLocation(experiment))
-                if not registered:
-                    register_mlflow_callback()
-                    registered.append(True)
                 MLFLOW_HTTP_REQUEST_MAX_RETRIES.set(1)
                 runtime.mlflow_experiment_id = experiment
                 runtime.tracking_pending = False
@@ -969,17 +950,16 @@ async def tracking_client(runtime: TrackingRuntime, optimizer: str) -> AsyncGene
     MLFLOW_HTTP_REQUEST_TIMEOUT.set(2)
     MLFLOW_HTTP_REQUEST_MAX_RETRIES.set(0)
     MLFLOW_ENABLE_ASYNC_TRACE_LOGGING.set(True)
-    registered: list[bool] = []
-    setup = asyncio.create_task(_initialize(runtime, optimizer, registered))
     try:
-        yield
+        with _registered_callback():
+            setup = asyncio.create_task(_initialize(runtime, optimizer))
+            try:
+                yield
+            finally:
+                setup.cancel()
+                with suppress(asyncio.CancelledError):
+                    await setup
     finally:
-        setup.cancel()
-        with suppress(asyncio.CancelledError):
-            await setup
-        if registered:
-            with telemetry_operation("unregister DSPy callback"):
-                unregister_mlflow_callback()
         if not runtime.tracking_pending:
             with telemetry_operation("flush"):
                 await asyncio.wait_for(

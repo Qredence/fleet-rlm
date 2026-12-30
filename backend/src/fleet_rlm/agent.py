@@ -140,34 +140,32 @@ def _is_bootstrap_cell(code: str, variables: Mapping[str, Any]) -> bool:
     return False
 
 
-_MISSING_ANSWER = object()
-
-
-def _submitted_answer(submission: Any) -> Any:
-    """Extract the root WorkspaceTask answer from plain or DSPy wire-enveloped submissions.
+def _validate_root_submission(output: FinalOutput) -> None:
+    """Reject a blank root WorkspaceTask answer, plain or in DSPy's wire envelope.
 
     WorkspaceTask.answer intentionally stays bare `str` on dspy==3.5.1 because
     dspy.adapters.utils.parse_value only skips json_repair.loads when `annotation is str`;
     any `str` subclass breaks numeric, quoted, JSON, or bracketed markdown answers.
     """
+    submission = output.output
     if not isinstance(submission, Mapping) or "answer" not in submission:
-        return _MISSING_ANSWER
+        return
     answer = submission["answer"]
     if (
         isinstance(answer, Mapping)
         and answer.keys() == {"__dspy__", "session", "value"}
         and answer["__dspy__"] == "wire"
     ):
-        return answer["value"]
-    return answer
-
-
-def _validate_root_submission(output: FinalOutput) -> None:
-    submitted = _submitted_answer(output.output)
-    if submitted is _MISSING_ANSWER:
-        return
-    if submitted is None or (isinstance(submitted, str) and not submitted.strip()):
+        answer = answer["value"]
+    if answer is None or (isinstance(answer, str) and not answer.strip()):
         raise CodeExecutionError("SUBMIT requires a nonempty answer. Submit the answer text.")
+
+
+async def _abort_all(interpreters: Sequence["_AbortableInterpreter"]) -> list[Exception]:
+    results = await asyncio.gather(
+        *(interp.abort() for interp in interpreters), return_exceptions=True
+    )
+    return [error for error in results if isinstance(error, Exception)]
 
 
 def _drain_orphaned_worker(done: asyncio.Future[Any]) -> None:
@@ -270,7 +268,7 @@ class Workspace:
     program: dspy.RLM | None = None  # Run this program instead of building chat's.
     activity: RunActivity | None = None
     telemetry: TurnTelemetry = field(default_factory=TurnTelemetry)
-    defer_owned_lms: Callable[[asyncio.Future[Any]], None] | None = None
+    # Takes over a worker that outlived cancellation and returns how many are still running.
     on_orphan_worker: Callable[[asyncio.Future[Any]], int] | None = None
     adapter: dspy.Adapter = field(init=False)
     tools_for_run: list[dspy.Tool] = field(init=False, default_factory=list)
@@ -359,19 +357,11 @@ class _Run:
                 ),
             )
 
-    async def _abort_nested(self) -> list[Exception]:
+    async def _abort_nested_on_timeout(self) -> None:
         with self.registration:
             nested = list(self._nested_interpreters)
             self._nested_interpreters.clear()
-        if not nested:
-            return []
-        results = await asyncio.gather(
-            *(interp.abort() for interp in nested), return_exceptions=True
-        )
-        return [error for error in results if isinstance(error, Exception)]
-
-    async def _abort_nested_on_timeout(self) -> None:
-        errors = await self._abort_nested()
+        errors = await _abort_all(nested)
         if not errors:
             return
         cause = (
@@ -422,11 +412,8 @@ class _Run:
             code: str, variables: Mapping[str, Any], execute: Execution
         ) -> str | FinalOutput:
             nonlocal action_started
-            if not action_started and _is_bootstrap_cell(code, variables):
-                is_setup = True
-            else:
-                action_started = True
-                is_setup = False
+            is_setup = not action_started and _is_bootstrap_cell(code, variables)
+            action_started = not is_setup
             token = tools.RUN_DEPTH.set(depth)
             try:
                 return await execute(None, setup=is_setup)
@@ -551,9 +538,6 @@ class _Run:
         self, worker: asyncio.Future[dspy.Prediction], grace: float
     ) -> None:
         worker.add_done_callback(_drain_orphaned_worker)
-        if self.workspace.defer_owned_lms is not None:
-            # Hand off close ownership so request-scoped LMs are not closed mid-recv().
-            self.workspace.defer_owned_lms(worker)
         active_orphans = (
             self.workspace.on_orphan_worker(worker)
             if self.workspace.on_orphan_worker is not None
@@ -585,20 +569,14 @@ class _Run:
     ) -> tuple[list[Exception], bool]:
         if not interpreters:
             return [], False
-
-        async def _abort_all() -> list[Any]:
-            return await asyncio.gather(
-                *(interp.abort() for interp in interpreters), return_exceptions=True
-            )
-
-        task = asyncio.create_task(_abort_all())
+        task = asyncio.create_task(_abort_all(interpreters))
         cancelled = False
         while not task.done():
             try:
                 await asyncio.wait({task})
             except asyncio.CancelledError:
                 cancelled = True
-        return [error for error in task.result() if isinstance(error, Exception)], cancelled
+        return task.result(), cancelled
 
     async def _cancel_and_cleanup(self, worker: asyncio.Future[dspy.Prediction]) -> None:
         with self.registration:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -21,7 +21,7 @@ from dspy.utils.exceptions import AdapterParseError, LMStreamAssemblyError
 from mlflow.dspy.callback import MlflowCallback
 from mlflow.entities import SpanStatusCode
 from pydantic import SecretStr
-from support.workspace import PAYLOAD
+from support.workspace import PAYLOAD, OfflineStorage, OfflineStore
 
 from fleet_rlm import agent, api, db, llm, tracing
 from fleet_rlm import memory as memories_api
@@ -290,21 +290,27 @@ def test_mlflow_shutdown_releases_event_loop_with_blocked_sdk(monkeypatch, block
         worker.join(3)
 
 
-async def test_lifespan_disables_dspy_cache_and_closes_lms_without_configure(
-    monkeypatch, settings, tmp_path
-):
-    from contextlib import asynccontextmanager
-
-    from support.workspace import OfflineStorage, OfflineStore
-
-    store = OfflineStore()
+def patch_lifespan(monkeypatch, lifespan_settings) -> SimpleNamespace:
+    """Let api.lifespan start without external services and return its database engine."""
     engine = SimpleNamespace(dispose=AsyncMock())
-    daytona = SimpleNamespace(v2=SimpleNamespace())
 
     @asynccontextmanager
     async def daytona_client(_settings):
-        yield daytona
+        yield SimpleNamespace(v2=SimpleNamespace())
 
+    monkeypatch.setattr(api, "Settings", lambda: lifespan_settings)
+    monkeypatch.setattr(db, "create_db", lambda _settings: (engine, OfflineStore()))
+    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
+    monkeypatch.setattr(db, "reap_stale_runs", AsyncMock(return_value=0))
+    monkeypatch.setattr(db, "delete_unused_objects", AsyncMock(return_value=[]))
+    monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
+    monkeypatch.setattr(api, "make_daytona_client", daytona_client)
+    return engine
+
+
+async def test_lifespan_disables_dspy_cache_and_closes_lms_without_configure(
+    monkeypatch, settings, tmp_path
+):
     closed: list[str] = []
 
     def fake_async_lm(label: str):
@@ -317,16 +323,10 @@ async def test_lifespan_disables_dspy_cache_and_closes_lms_without_configure(
         return SimpleNamespace(model=label, close=lambda: closed.append(f"close:{label}"))
 
     created = iter([fake_async_lm("root"), fake_sync_lm("sub")])
-    lifespan_settings = settings.model_copy(
-        update={"mlflow_tracking_uri": None, "skills_dir": tmp_path}
+    engine = patch_lifespan(
+        monkeypatch,
+        settings.model_copy(update={"mlflow_tracking_uri": None, "skills_dir": tmp_path}),
     )
-    monkeypatch.setattr(api, "Settings", lambda: lifespan_settings)
-    monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
-    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
-    monkeypatch.setattr(db, "reap_stale_runs", AsyncMock(return_value=0))
-    monkeypatch.setattr(db, "delete_unused_objects", AsyncMock(return_value=[]))
-    monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
-    monkeypatch.setattr(api, "make_daytona_client", daytona_client)
     monkeypatch.setattr(llm, "settings_lm", lambda *_args, **_kwargs: next(created))
     monkeypatch.setattr(dspy, "LM", lambda *_args, **_kwargs: fake_async_lm("decision"))
 
@@ -343,18 +343,6 @@ async def test_lifespan_disables_dspy_cache_and_closes_lms_without_configure(
 async def test_sequential_lifespans_initialize_mlflow_without_configure_owner_error(
     monkeypatch, settings, tmp_path, trace_uri, caplog
 ):
-    from contextlib import asynccontextmanager
-
-    from support.workspace import OfflineStorage, OfflineStore
-
-    store = OfflineStore()
-    engine = SimpleNamespace(dispose=AsyncMock())
-    daytona = SimpleNamespace(v2=SimpleNamespace())
-
-    @asynccontextmanager
-    async def daytona_client(_settings):
-        yield daytona
-
     lifespan_settings = settings.model_copy(
         update={
             "mlflow_tracking_uri": trace_uri,
@@ -362,13 +350,7 @@ async def test_sequential_lifespans_initialize_mlflow_without_configure_owner_er
             "skills_dir": tmp_path,
         }
     )
-    monkeypatch.setattr(api, "Settings", lambda: lifespan_settings)
-    monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
-    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
-    monkeypatch.setattr(db, "reap_stale_runs", AsyncMock(return_value=0))
-    monkeypatch.setattr(db, "delete_unused_objects", AsyncMock(return_value=[]))
-    monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
-    monkeypatch.setattr(api, "make_daytona_client", daytona_client)
+    patch_lifespan(monkeypatch, lifespan_settings)
     monkeypatch.setattr(llm, "settings_lm", lambda *_args, **_kwargs: DummyLM([{"answer": "ok"}]))
     monkeypatch.setattr(dspy, "LM", lambda *_args, **_kwargs: DummyLM([]))
 
@@ -915,8 +897,8 @@ async def test_without_tracing_suppresses_evaluate_callbacks_and_model_call_usag
         lambda self, call_id, outputs, exception=None: eval_calls.append(f"end:{call_id}"),
     )
 
-    process_cb = tracing.FleetMlflowCallback(require_active_span=True, process_wide=True)
-    worker_cb = tracing.FleetMlflowCallback(require_active_span=False, process_wide=False)
+    process_cb = tracing.FleetMlflowCallback(process_wide=True)
+    worker_cb = tracing.FleetMlflowCallback()
 
     # Process-wide server callback never runs MlflowCallback evaluate hooks.
     process_cb.on_evaluate_start("c1", object(), {})
@@ -933,7 +915,7 @@ async def test_without_tracing_suppresses_evaluate_callbacks_and_model_call_usag
     worker_cb.on_evaluate_end("c3", 1.0)
     assert eval_calls == ["start:c3", "end:c3"]
 
-    # Failing ModelCallUsage.__enter__ must not report false cache_hit=True, drop fallback usage,
+    # Failing ModelCallUsage.open must not report false cache_hit=True, drop fallback usage,
     # leak model_call_usage, or leave MLflow's active span stuck on the ended LM span.
     class UsageEngine:
         def complete(self, request):

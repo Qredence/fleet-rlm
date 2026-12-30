@@ -15,7 +15,7 @@ from ... import db as store
 from ... import llm, memory
 from ...activity import RunActivity
 from ...runtime import Runtime
-from ...tracing import active_span, record, root_trace
+from ...tracing import active_span, record, record_trace_failure, root_trace
 from ...tracing import span as workspace_span
 from ..models import effective_settings, open_decision_lm, open_sub_lm
 from .state import Turn
@@ -101,16 +101,6 @@ async def _save_memory(runtime: Runtime, turn: Turn, candidate: memory.MemoryCan
         _LOG.info("Skipped a project memory update outside session %s", turn.session_id)
 
 
-def _record_consolidation_error(outcome: str, error: BaseException) -> None:
-    if active := active_span():
-        record(active.set_status, "ERROR")
-        record(active.set_attribute, "error.type", type(error).__name__)
-        record(
-            mlflow.update_current_trace,
-            tags={"fleet.outcome": outcome, "fleet.error.stage": "memory"},
-        )
-
-
 async def _consolidate_memory(
     runtime: Runtime,
     turn: Turn,
@@ -154,7 +144,7 @@ async def _consolidate_memory(
                     state=versions.get("memory"),
                 )
     except asyncio.CancelledError as error:
-        _record_consolidation_error("cancelled", error)
+        record_trace_failure("cancelled", error, stage="memory")
         raise
     except Exception as error:
         timed_out = llm.is_timeout_error(error)
@@ -164,7 +154,7 @@ async def _consolidate_memory(
             _LOG.warning(
                 "Memory consolidation failed for %s (%s)", turn.run_id, type(error).__name__
             )
-        _record_consolidation_error("timeout" if timed_out else "failed", error)
+        record_trace_failure("timeout" if timed_out else "failed", error, stage="memory")
     else:
         if active_span() is not None:
             record(mlflow.update_current_trace, tags={"fleet.outcome": "completed"})

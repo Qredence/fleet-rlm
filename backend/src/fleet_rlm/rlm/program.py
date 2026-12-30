@@ -18,7 +18,7 @@ def default_agent_adapter() -> dspy.XMLAdapter:
 
 
 class _DefaultExecutionRules:
-    """Fallback interpreter factory supplying Daytona instructions outside an active run."""
+    """Defer to the active run's interpreter factory, or supply only Daytona's instructions."""
 
     @property
     def execution_instructions(self) -> str:
@@ -33,14 +33,6 @@ class _DefaultExecutionRules:
         if active is not None and active is not self:
             return active()
         raise RuntimeError("Each run supplies its own Daytona interpreter")
-
-
-def _resolve_interpreter_factory() -> Callable[[], Any] | None:
-    if dspy.settings.interpreter_factory is not None:
-        # Let dspy.RLM read execution_instructions from the ambient factory without storing
-        # a non-deepcopyable per-turn runner object on self._interpreter_factory.
-        return None
-    return _DefaultExecutionRules()
 
 
 class WorkspaceTask(dspy.Signature):
@@ -117,20 +109,12 @@ def _format_env_block(instructions: str) -> str:
     return f"\nExecution environment:\n{instructions}\n" if instructions else ""
 
 
-def _active_execution_instructions() -> str:
-    factory = dspy.settings.interpreter_factory
-    if factory is None:
-        return DAYTONA_EXECUTION_INSTRUCTIONS
-    instructions = getattr(factory, "execution_instructions", "")
-    return instructions if isinstance(instructions, str) else ""
-
-
 def _refresh_loaded_instructions(program: dspy.RLM, fresh_tool_docs: str) -> None:
     action_signature = program.generate_action.signature
     assert action_signature is not None
     current_instructions = action_signature.instructions or ""
     base = strip_dynamic_tool_docs(current_instructions)
-    runtime_rules = _format_env_block(_active_execution_instructions())
+    runtime_rules = _format_env_block(_DefaultExecutionRules().execution_instructions)
     for candidate in (
         _format_env_block(dspy.PythonInterpreter.execution_instructions),
         _format_env_block(DAYTONA_EXECUTION_INSTRUCTIONS),
@@ -152,10 +136,6 @@ def _construct_rlm(
     sub_lm: dspy.BaseLM | None = None,
     state: dict[str, Any] | None = None,
 ) -> dspy.RLM:
-    factory = _resolve_interpreter_factory()
-    options: dict[str, Any] = {}
-    if factory is not None:
-        options["interpreter_factory"] = factory
     program = dspy.RLM(
         WorkspaceTask,
         max_iters=max_iters,
@@ -163,7 +143,8 @@ def _construct_rlm(
         max_output_chars=max_output_chars,
         sub_lm=cast(dspy.LM | None, sub_lm),
         tools=list(tools),
-        **options,
+        # Stateless, so copies of the program never hold a turn's own interpreter factory.
+        interpreter_factory=_DefaultExecutionRules(),
     )
     if state is not None:
         initial_signature = program.generate_action.signature

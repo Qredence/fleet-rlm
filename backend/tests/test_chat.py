@@ -29,7 +29,7 @@ from dspy.utils.dummies import DummyLM
 from sqlalchemy import create_engine
 from sqlalchemy.exc import DataError
 from starlette.requests import ClientDisconnect
-from support.models import PromptCapture
+from support.models import BlockedModel, IdleInterpreter, PromptCapture
 from support.sandbox import LocalSandbox
 from support.workspace import PAYLOAD, OfflineStorage
 
@@ -47,6 +47,44 @@ from fleet_rlm.storage import (
     StorageError,
     StorageIntegrityError,
 )
+
+
+def chat_connection(path, disconnected, *, spec_version="2.4", fail_send=True):
+    """Build raw ASGI arguments for a chat request whose client leaves at `disconnected`."""
+    request_sent = False
+    sent: list[dict] = []
+
+    async def receive():
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {
+                "type": "http.request",
+                "body": json.dumps(PAYLOAD).encode(),
+                "more_body": False,
+            }
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if fail_send and disconnected.is_set():
+            raise OSError("Client disconnected")
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": spec_version},
+        "method": "POST",
+        "scheme": "https",
+        "path": path,
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"authorization", b"Bearer offline-token"),
+            (b"content-type", b"application/json"),
+        ],
+    }
+    return (scope, receive, send), sent
 
 
 async def test_thread_upload_chat_replay_and_retry_deletion(offline, monkeypatch, tmp_path):
@@ -557,41 +595,13 @@ async def test_disconnect_aborts_context_and_cancels_run(
         id="worker-1", write_stdin=write_stdin, stream_logs=logs, delete=AsyncMock()
     )
     sandbox.process = SimpleNamespace(start=AsyncMock(return_value=worker), kill_all=AsyncMock())
-    request_sent = False
-
-    async def receive():
-        nonlocal request_sent
-        if not request_sent:
-            request_sent = True
-            return {
-                "type": "http.request",
-                "body": json.dumps(PAYLOAD).encode(),
-                "more_body": False,
-            }
-        await disconnected.wait()
-        return {"type": "http.disconnect"}
-
-    sent = []
-
-    async def send(message):
-        if disconnected.is_set() and asgi_version == "2.4":
-            raise OSError("Client disconnected")
-        sent.append(message)
-
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0", "spec_version": asgi_version},
-        "method": "POST",
-        "scheme": "https",
-        "path": f"{offline.base}/chat",
-        "root_path": "",
-        "query_string": b"",
-        "headers": [
-            (b"authorization", b"Bearer offline-token"),
-            (b"content-type", b"application/json"),
-        ],
-    }
-    request = asyncio.create_task(api.app(scope, receive, send))
+    connection, sent = chat_connection(
+        f"{offline.base}/chat",
+        disconnected,
+        spec_version=asgi_version,
+        fail_send=asgi_version == "2.4",
+    )
+    request = asyncio.create_task(api.app(*connection))
     try:
         await asyncio.wait_for(executing.wait(), timeout=3)
         root_id = offline.store.active
@@ -805,8 +815,6 @@ async def test_cancelled_blocked_sync_lm_releases_turn_semaphore_within_grace(
 ):
     from time import monotonic
 
-    from dspy.lm15 import Message, Response, Usage
-
     monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
     offline.sandbox.process = LocalSandbox(tmp_path)
     slots = asyncio.Semaphore(1)
@@ -818,84 +826,17 @@ async def test_cancelled_blocked_sync_lm_releases_turn_semaphore_within_grace(
     )
     api.app.state.runtime = runtime
 
-    entered = threading.Event()
-    release_lm = threading.Event()
-    closed_owned = threading.Event()
-
-    class BlockedEngine:
-        def complete(self, request):
-            entered.set()
-            release_lm.wait(timeout=10)
-            return Response(
-                id=None,
-                model=request.model,
-                message=Message.assistant(
-                    "<plan>\nLate\n</plan>\n<code>\nSUBMIT('late', [])\n</code>"
-                ),
-                finish_reason="stop",
-                usage=Usage(),
-            )
-
-    class OwnedBlockedLM(dspy.BaseLM):
-        def close(self):
-            closed_owned.set()
-
-    owned_lm = OwnedBlockedLM(
-        model="openai/gpt-4o-mini", model_type="chat", cache=False, engine=BlockedEngine()
-    )
-
-    @asynccontextmanager
-    async def fake_open_chat_model(*_args, owned_lms=None, **_kwargs):
-        if owned_lms is not None:
-            owned_lms.track(owned_lm)
-        try:
-            yield owned_lm, "blocked · gpt-4o-mini"
-        finally:
-            if owned_lms is None or not owned_lms.is_deferred(owned_lm):
-                owned_lm.close()
-
-    monkeypatch.setattr(turns, "open_chat_model", fake_open_chat_model)
+    blocked = BlockedModel()
+    monkeypatch.setattr(turns, "open_chat_model", blocked.open_chat_model)
 
     disconnected = asyncio.Event()
-    request_sent = False
-    sent: list[dict] = []
-
-    async def receive():
-        nonlocal request_sent
-        if not request_sent:
-            request_sent = True
-            return {
-                "type": "http.request",
-                "body": json.dumps(PAYLOAD).encode(),
-                "more_body": False,
-            }
-        await disconnected.wait()
-        return {"type": "http.disconnect"}
-
-    async def send(message):
-        if disconnected.is_set():
-            raise OSError("Client disconnected")
-        sent.append(message)
-
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0", "spec_version": "2.4"},
-        "method": "POST",
-        "scheme": "https",
-        "path": f"{offline.base}/chat",
-        "root_path": "",
-        "query_string": b"",
-        "headers": [
-            (b"authorization", b"Bearer offline-token"),
-            (b"content-type", b"application/json"),
-        ],
-    }
+    connection, sent = chat_connection(f"{offline.base}/chat", disconnected)
 
     caplog.clear()
-    request_task = asyncio.create_task(api.app(scope, receive, send))
+    request_task = asyncio.create_task(api.app(*connection))
     try:
         async with asyncio.timeout(3):
-            while not entered.is_set():
+            while not blocked.entered.is_set():
                 await asyncio.sleep(0.01)
         started_cancel = monotonic()
         disconnected.set()
@@ -905,19 +846,19 @@ async def test_cancelled_blocked_sync_lm_releases_turn_semaphore_within_grace(
         elapsed = monotonic() - started_cancel
         assert elapsed < grace + 1.0
         assert slots._value == 1
-        assert not closed_owned.is_set()
+        assert not blocked.closed.is_set()
         assert runtime.orphaned_turn_workers == 1
         assert "orphaned_turn_worker" in caplog.text
         assert offline.finish.await_count == 1
         assert offline.finish.await_args.kwargs["status"] == "cancelled"
         frames_after_cancel = len(sent)
     finally:
-        release_lm.set()
+        blocked.release.set()
 
     async with asyncio.timeout(3):
         while runtime.orphaned_turn_workers > 0:
             await asyncio.sleep(0.01)
-    assert closed_owned.is_set()
+    assert blocked.closed.is_set()
     assert runtime.orphaned_turn_workers == 0
     assert offline.finish.await_count == 1
     assert len(sent) == frames_after_cancel
@@ -928,8 +869,6 @@ async def test_turn_deadline_blocked_sync_lm_times_out_and_defers_lm_close(
 ):
     from time import monotonic
 
-    from dspy.lm15 import Message, Response, Usage
-
     slots = asyncio.Semaphore(1)
     grace = 0.2
     deadline_settings = offline.settings.model_copy(update={"turn_cancel_grace_seconds": grace})
@@ -938,67 +877,12 @@ async def test_turn_deadline_blocked_sync_lm_times_out_and_defers_lm_close(
     runtime = replace(api.app.state.runtime, turn_semaphore=slots, settings=deadline_settings)
     api.app.state.runtime = runtime
 
-    entered = threading.Event()
-    release_lm = threading.Event()
-    closed_owned = threading.Event()
-
-    class InstantInterpreter:
-        execution_instructions = "Execute Python in /workspace."
-
-        def __init__(self, **_kwargs):
-            self.tools = {}
-            self.output_fields = []
-
-        def start(self) -> None:
-            return None
-
-        def execute(self, code: str, variables=None) -> str:
-            del code, variables
-            return ""
-
-        def shutdown(self) -> None:
-            return None
-
-        async def abort(self) -> None:
-            return None
-
-    class BlockedEngine:
-        def complete(self, request):
-            entered.set()
-            release_lm.wait(timeout=10)
-            return Response(
-                id=None,
-                model=request.model,
-                message=Message.assistant(
-                    "<plan>\nLate\n</plan>\n<code>\nSUBMIT('late', [])\n</code>"
-                ),
-                finish_reason="stop",
-                usage=Usage(),
-            )
-
-    class OwnedBlockedLM(dspy.BaseLM):
-        def close(self):
-            closed_owned.set()
-
-    owned_lm = OwnedBlockedLM(
-        model="openai/gpt-4o-mini", model_type="chat", cache=False, engine=BlockedEngine()
-    )
-
-    @asynccontextmanager
-    async def fake_open_chat_model(*_args, owned_lms=None, **_kwargs):
-        if owned_lms is not None:
-            owned_lms.track(owned_lm)
-        try:
-            yield owned_lm, "blocked · gpt-4o-mini"
-        finally:
-            if owned_lms is None or not owned_lms.is_deferred(owned_lm):
-                owned_lm.close()
-
-    monkeypatch.setattr(turns, "open_chat_model", fake_open_chat_model)
+    blocked = BlockedModel()
+    monkeypatch.setattr(turns, "open_chat_model", blocked.open_chat_model)
     monkeypatch.setattr(
         turns,
         "make_interpreter_factory",
-        lambda *_args, **_kwargs: InstantInterpreter,
+        lambda *_args, **_kwargs: IdleInterpreter,
     )
 
     caplog.clear()
@@ -1008,24 +892,24 @@ async def test_turn_deadline_blocked_sync_lm_times_out_and_defers_lm_close(
             offline.client.post(f"{offline.base}/chat", json=PAYLOAD), timeout=grace + 3.0
         )
         elapsed = monotonic() - started
-        assert entered.is_set()
+        assert blocked.entered.is_set()
         assert response.status_code == 200
         assert "Turn timed out" in response.text
         assert elapsed < grace + 1.5
         assert slots._value == 1
-        assert not closed_owned.is_set()
+        assert not blocked.closed.is_set()
         assert runtime.orphaned_turn_workers == 1
         assert "orphaned_turn_worker" in caplog.text
         assert offline.finish.await_count == 1
         assert offline.finish.await_args.kwargs["status"] == "failed"
         assert offline.finish.await_args.kwargs["retire_sandbox_id"] == "test-sandbox"
     finally:
-        release_lm.set()
+        blocked.release.set()
 
     async with asyncio.timeout(3):
         while runtime.orphaned_turn_workers > 0:
             await asyncio.sleep(0.01)
-    assert closed_owned.is_set()
+    assert blocked.closed.is_set()
     assert runtime.orphaned_turn_workers == 0
     assert offline.finish.await_count == 1
 
@@ -1033,62 +917,17 @@ async def test_turn_deadline_blocked_sync_lm_times_out_and_defers_lm_close(
 async def test_double_cancel_during_grace_wait_still_tracks_orphan_and_defers_lm_close(
     settings,
 ):
-    from dspy.lm15 import Message, Response, Usage
-
     from fleet_rlm import llm
 
-    entered = threading.Event()
-    release_lm = threading.Event()
-    closed_owned = threading.Event()
+    blocked = BlockedModel()
     root_aborted = asyncio.Event()
-
-    class SignalingInterpreter:
-        execution_instructions = "Execute Python in /workspace."
-
-        def __init__(self, **_kwargs):
-            self.tools = {}
-            self.output_fields = []
-
-        def start(self) -> None:
-            return None
-
-        def execute(self, code: str, variables=None) -> str:
-            del code, variables
-            return ""
-
-        def shutdown(self) -> None:
-            return None
-
-        async def abort(self) -> None:
-            root_aborted.set()
-
-    class BlockedEngine:
-        def complete(self, request):
-            entered.set()
-            release_lm.wait(timeout=10)
-            return Response(
-                id=None,
-                model=request.model,
-                message=Message.assistant(
-                    "<plan>\nLate\n</plan>\n<code>\nSUBMIT('late', [])\n</code>"
-                ),
-                finish_reason="stop",
-                usage=Usage(),
-            )
-
-    class OwnedBlockedLM(dspy.BaseLM):
-        def close(self):
-            closed_owned.set()
-
-    owned_lm = OwnedBlockedLM(
-        model="openai/gpt-4o-mini", model_type="chat", cache=False, engine=BlockedEngine()
-    )
     owned_lms = llm.OwnedLMs()
-    owned_lms.track(owned_lm)
+    owned_lms.track(blocked.lm)
     active_orphans = 0
 
     def track_orphan(worker: asyncio.Future[object]) -> int:
         nonlocal active_orphans
+        owned_lms.defer_to(worker)
         active_orphans += 1
 
         def release(_done: asyncio.Future[object]) -> None:
@@ -1102,19 +941,18 @@ async def test_double_cancel_during_grace_wait_still_tracks_orphan_and_defers_lm
     workspace = agent.Workspace(
         long_grace,
         inputs=agent.WorkspaceInputs(task="Double cancel", files_manifest=[], memories=[]),
-        root_lm=owned_lm,
-        sub_lm=owned_lm,
+        root_lm=blocked.lm,
+        sub_lm=blocked.lm,
         run_id="double-cancel",
         emit=AsyncMock(),
-        interpreter_factory=SignalingInterpreter,
-        defer_owned_lms=owned_lms.defer_to,
+        interpreter_factory=lambda **kwargs: IdleInterpreter(root_aborted.set, **kwargs),
         on_orphan_worker=track_orphan,
     )
 
     task = asyncio.create_task(agent.run_workspace_task(workspace))
     try:
         async with asyncio.timeout(3):
-            while not entered.is_set():
+            while not blocked.entered.is_set():
                 await asyncio.sleep(0.01)
         # First cancel enters _cancel_and_cleanup, aborts root, and waits on the 5s grace period.
         task.cancel()
@@ -1125,15 +963,15 @@ async def test_double_cancel_during_grace_wait_still_tracks_orphan_and_defers_lm
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=1.0)
         assert active_orphans == 1
-        assert owned_lms.is_deferred(owned_lm)
-        assert not closed_owned.is_set()
+        assert owned_lms.is_deferred(blocked.lm)
+        assert not blocked.closed.is_set()
     finally:
-        release_lm.set()
+        blocked.release.set()
 
     async with asyncio.timeout(3):
         while active_orphans > 0:
             await asyncio.sleep(0.01)
-    assert closed_owned.is_set()
+    assert blocked.closed.is_set()
     assert active_orphans == 0
 
 
@@ -1204,38 +1042,8 @@ async def test_queued_client_disconnect_never_admits_root(
     api.app.state.runtime = replace(api.app.state.runtime, turn_semaphore=semaphore)
     admit = AsyncMock()
     monkeypatch.setattr(db, "start_run", admit)
-    sent = []
-    request_sent = False
-
-    async def receive():
-        nonlocal request_sent
-        if not request_sent:
-            request_sent = True
-            return {
-                "type": "http.request",
-                "body": json.dumps(PAYLOAD).encode(),
-                "more_body": False,
-            }
-        await disconnected.wait()
-        return {"type": "http.disconnect"}
-
-    async def send(message):
-        sent.append(message)
-
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0", "spec_version": "2.4"},
-        "method": "POST",
-        "scheme": "https",
-        "path": f"{offline.base}/chat",
-        "root_path": "",
-        "query_string": b"",
-        "headers": [
-            (b"authorization", b"Bearer offline-token"),
-            (b"content-type", b"application/json"),
-        ],
-    }
-    request = asyncio.create_task(api.app(scope, receive, send))
+    connection, sent = chat_connection(f"{offline.base}/chat", disconnected, fail_send=False)
+    request = asyncio.create_task(api.app(*connection))
     try:
         await asyncio.wait_for(queued.wait(), timeout=2)
         if slot_available_at_disconnect:

@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import Any
 
 import dspy
 from dspy.clients.base_lm import BaseLM
+from dspy.lm15 import Message, Response, Usage
 from dspy.utils import BaseCallback
 
 from fleet_rlm import skills
@@ -148,3 +150,72 @@ def skill_decisions(predictor, scores):
             confidence=0.9,
         )
     return dspy.Prediction(**decisions)
+
+
+class BlockedModel:
+    """A request-owned LM whose call blocks its worker thread until `release` is set."""
+
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.closed = threading.Event()
+        model = self
+
+        class Engine:
+            def complete(self, request):
+                model.entered.set()
+                model.release.wait(timeout=10)
+                return Response(
+                    id=None,
+                    model=request.model,
+                    message=Message.assistant(
+                        "<plan>\nLate\n</plan>\n<code>\nSUBMIT('late', [])\n</code>"
+                    ),
+                    finish_reason="stop",
+                    usage=Usage(),
+                )
+
+        class OwnedLM(dspy.BaseLM):
+            def close(self) -> None:
+                model.closed.set()
+
+        self.lm = OwnedLM(
+            model="openai/gpt-4o-mini", model_type="chat", cache=False, engine=Engine()
+        )
+
+    @asynccontextmanager
+    async def open_chat_model(
+        self, *_args, owned_lms=None, **_kwargs
+    ) -> AsyncGenerator[tuple[dspy.BaseLM, str]]:
+        """Stand in for http.models.open_chat_model, including deferred closing."""
+        if owned_lms is not None:
+            owned_lms.track(self.lm)
+        try:
+            yield self.lm, "blocked · gpt-4o-mini"
+        finally:
+            if owned_lms is None or not owned_lms.is_deferred(self.lm):
+                self.lm.close()
+
+
+class IdleInterpreter:
+    """An interpreter that runs nothing."""
+
+    execution_instructions = "Execute Python in /workspace."
+
+    def __init__(self, on_abort: Callable[[], object] = lambda: None, **_kwargs) -> None:
+        self.tools: dict[str, Callable] = {}
+        self.output_fields: list = []
+        self._on_abort = on_abort
+
+    def start(self) -> None:
+        return None
+
+    def execute(self, code: str, variables=None) -> str:
+        del code, variables
+        return ""
+
+    def shutdown(self) -> None:
+        return None
+
+    async def abort(self) -> None:
+        self._on_abort()

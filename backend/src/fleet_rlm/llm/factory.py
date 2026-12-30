@@ -7,7 +7,7 @@ import math
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -176,12 +176,9 @@ async def _close_lm_quietly(model: dspy.BaseLM) -> None:
 
 
 def _schedule_lm_close(model: dspy.BaseLM) -> None:
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop is not None and not loop.is_closed() and callable(getattr(model, "aclose", None)):
-        task = loop.create_task(_close_lm_quietly(model))
+    """Close an LM from a callback on the running event loop."""
+    if callable(getattr(model, "aclose", None)):
+        task = asyncio.get_running_loop().create_task(_close_lm_quietly(model))
         _PENDING_LM_CLOSES.add(task)
         task.add_done_callback(_PENDING_LM_CLOSES.discard)
         return
@@ -267,30 +264,25 @@ def _is_gate_model(dialect: str | None, model: str) -> bool:
     return dialect == "typesafe" or model.lower().startswith(("typesafe:", "typesafe/"))
 
 
+def _lm_limit(settings: Settings | None, name: str) -> Any:
+    """Read an LM limit, or its declared default for callers without settings."""
+    return Settings.model_fields[name].default if settings is None else getattr(settings, name)
+
+
 def _default_retries(settings: Settings | None, *, is_gate: bool) -> int:
-    if settings is None:
-        return 0 if is_gate else 1
-    return settings.gate_num_retries if is_gate else settings.lm_num_retries
+    return _lm_limit(settings, "gate_num_retries" if is_gate else "lm_num_retries")
 
 
 def default_lm_timeout(
     settings: Settings | None = None, *, gate: bool = False
 ) -> dspy.lm15.Timeouts:
     """Build a JSON-serializable finite 4-component lm15 Timeouts for chat or gate calls."""
-    if settings is None:
-        return dspy.lm15.Timeouts(
-            connect=10.0,
-            read=30.0 if gate else 180.0,
-            write=30.0,
-            pool=10.0,
-        )
+    read = "gate_read_timeout_seconds" if gate else "lm_read_timeout_seconds"
     return dspy.lm15.Timeouts(
-        connect=float(settings.lm_connect_timeout_seconds),
-        read=float(
-            settings.gate_read_timeout_seconds if gate else settings.lm_read_timeout_seconds
-        ),
-        write=float(settings.lm_write_timeout_seconds),
-        pool=float(settings.lm_pool_timeout_seconds),
+        connect=float(_lm_limit(settings, "lm_connect_timeout_seconds")),
+        read=float(_lm_limit(settings, read)),
+        write=float(_lm_limit(settings, "lm_write_timeout_seconds")),
+        pool=float(_lm_limit(settings, "lm_pool_timeout_seconds")),
     )
 
 
@@ -306,29 +298,25 @@ def _positive_seconds(value: Any) -> float:
     return number
 
 
-def _timeout_part(value: Any, fallback: float | None, default: float) -> float:
-    resolved_fallback = float(fallback) if fallback is not None else default
-    return resolved_fallback if value is None else _positive_seconds(value)
-
-
 def _normalize_timeout(timeout: Any, default: dspy.lm15.Timeouts) -> dspy.lm15.Timeouts:
-    """Ensure every LM receives a finite JSON-serializable 4-component dspy.lm15.Timeouts."""
+    """Fill missing parts from `default`, which default_lm_timeout always sets in full."""
     if timeout is None:
         return default
     if isinstance(timeout, (httpx.Timeout, dspy.lm15.Timeouts)):
+
+        def part(name: str) -> float:
+            value = getattr(timeout, name)
+            return getattr(default, name) if value is None else _positive_seconds(value)
+
         return dspy.lm15.Timeouts(
-            connect=_timeout_part(timeout.connect, default.connect, 10.0),
-            read=_timeout_part(timeout.read, default.read, 180.0),
-            write=_timeout_part(timeout.write, default.write, 30.0),
-            pool=_timeout_part(timeout.pool, default.pool, 10.0),
+            connect=part("connect"), read=part("read"), write=part("write"), pool=part("pool")
         )
     value = _positive_seconds(timeout)
-    pool_default = float(default.pool) if default.pool is not None else 10.0
     return dspy.lm15.Timeouts(
         connect=min(default.connect, value),
         read=value,
         write=min(default.write, value),
-        pool=min(pool_default, value),
+        pool=min(cast(float, default.pool), value),
     )
 
 

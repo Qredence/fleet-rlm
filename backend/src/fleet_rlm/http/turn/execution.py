@@ -4,6 +4,7 @@ import asyncio
 import logging
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
+from typing import Any
 
 import dspy
 import mlflow
@@ -332,6 +333,12 @@ class TurnExecution:
         # A key replaced since admission is not among the turn's `account_keys`.
         for lm in (root_lm, sub_lm):
             self.activity.protect(*model_option_secrets(lm, None))
+
+        def hand_off_worker(worker: asyncio.Future[Any]) -> int:
+            # Hand off close ownership so request-scoped LMs are not closed mid-recv().
+            owned_lms.defer_to(worker)
+            return self.runtime.track_orphaned_worker(worker)
+
         return await agent.run_workspace_task(
             agent.Workspace(
                 settings,
@@ -378,8 +385,7 @@ class TurnExecution:
                 optimized_state=prepared.versions.get("agent"),
                 telemetry=self.telemetry,
                 activity=self.activity,
-                defer_owned_lms=owned_lms.defer_to,
-                on_orphan_worker=self.runtime.track_orphaned_worker,
+                on_orphan_worker=hand_off_worker,
             )
         )
 

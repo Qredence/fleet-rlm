@@ -25,12 +25,7 @@ class TurnTelemetry:
         if len(self.error_samples) < 5:
             self.error_samples.append(message[:160])
 
-    def record_completion(
-        self,
-        result: dspy.Prediction,
-        *,
-        used_extract: bool | None = None,
-    ) -> None:
+    def record_completion(self, result: dspy.Prediction, *, used_extract: bool) -> None:
         trajectory = getattr(result, "trajectory", []) or []
         self.root_actions = len(trajectory)
         self.python_errors = 0
@@ -39,13 +34,10 @@ class TurnTelemetry:
             output = str(step.get("output", "")) if isinstance(step, Mapping) else ""
             if output.startswith(_TRAJECTORY_ERROR_PREFIXES):
                 self.python_error(output)
-        if used_extract is True:
+        if used_extract:
             self.completion = "iteration_limit"
             return
         if trajectory and isinstance(trajectory[-1], Mapping):
             final_output = str(trajectory[-1].get("output", ""))
             if final_output.startswith("FINAL: "):
                 self.completion = "submit"
-                return
-        if used_extract is None and trajectory:
-            self.completion = "iteration_limit"

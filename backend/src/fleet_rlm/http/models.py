@@ -142,6 +142,20 @@ async def _resolve_chat_model(
 
 
 @asynccontextmanager
+async def _closing_owned(
+    lm: dspy.BaseLM, owned: bool, owned_lms: llm.OwnedLMs | None
+) -> AsyncGenerator[None]:
+    """Close a request-owned LM on exit unless an orphaned worker still needs it."""
+    if owned and owned_lms is not None:
+        owned_lms.track(lm)
+    try:
+        yield
+    finally:
+        if owned and (owned_lms is None or not owned_lms.is_deferred(lm)):
+            await llm.close_lm(lm)
+
+
+@asynccontextmanager
 async def open_chat_model(
     runtime: Runtime,
     account: Account,
@@ -152,13 +166,8 @@ async def open_chat_model(
     owned_lms: llm.OwnedLMs | None = None,
 ) -> AsyncGenerator[tuple[dspy.BaseLM, str]]:
     lm, label, owned = await _resolve_chat_model(runtime, account, effective, override, preference)
-    if owned and owned_lms is not None:
-        owned_lms.track(lm)
-    try:
+    async with _closing_owned(lm, owned, owned_lms):
         yield lm, label
-    finally:
-        if owned and (owned_lms is None or not owned_lms.is_deferred(lm)):
-            await llm.close_lm(lm)
 
 
 def registered_model_reference(selected: str) -> tuple[UUID, str]:
@@ -253,13 +262,8 @@ async def open_sub_lm(
     owned_lms: llm.OwnedLMs | None = None,
 ) -> AsyncGenerator[dspy.BaseLM]:
     lm, owned = await _resolve_sub_lm(runtime, account, effective)
-    if owned and owned_lms is not None:
-        owned_lms.track(lm)
-    try:
+    async with _closing_owned(lm, owned, owned_lms):
         yield lm
-    finally:
-        if owned and (owned_lms is None or not owned_lms.is_deferred(lm)):
-            await llm.close_lm(lm)
 
 
 def chat_model_label(name: str) -> str:
@@ -412,11 +416,8 @@ async def open_decision_lm(
     runtime: Runtime, account: Account, effective: Settings
 ) -> AsyncGenerator[dspy.BaseLM]:
     lm, owned = await _resolve_decision_lm(runtime, account, effective)
-    try:
+    async with _closing_owned(lm, owned, None):
         yield lm
-    finally:
-        if owned:
-            await llm.close_lm(lm)
 
 
 def cached_models(provider: store.LLMProvider) -> list[llm.ProviderModel]:

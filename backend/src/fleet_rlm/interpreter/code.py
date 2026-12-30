@@ -146,10 +146,6 @@ class _Output:
             _LOG.warning("Could not publish Python stdout (%s)", type(error).__name__)
 
 
-def _final_output(submission: dict[str, Any]) -> FinalOutput:
-    return FinalOutput(submission)
-
-
 def _raise_guest_error(err: Any) -> NoReturn:
     if not isinstance(err, Mapping):
         raise CodeExecutionError(str(err))
@@ -717,7 +713,7 @@ class DaytonaCodeInterpreter:
         if "error" in result:
             _raise_guest_error(result["error"])
         if "submission" in result:
-            return _final_output(result["submission"])
+            return FinalOutput(result["submission"])
         return output.finish()
 
 

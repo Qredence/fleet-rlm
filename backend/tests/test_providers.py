@@ -1489,23 +1489,18 @@ def test_lm_builders_attach_finite_lm15_timeouts_retry_bounds_and_cache(
     assert gate_role_lm.kwargs.get("prompt_cache") is None
 
     # lm15.Timeouts must serialize in dspy.cache keys so optimizer memory caching hits.
-    previous_disk = dspy.cache.enable_disk_cache
-    previous_mem = dspy.cache.enable_memory_cache
-    try:
-        dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=True)
-        cache_key = dspy.cache.cache_key(
-            {"model": chat_lm.model, "timeout": chat_lm.kwargs["timeout"], "messages": ["ping"]}
-        )
-        assert isinstance(cache_key, str) and len(cache_key) == 64
-        dspy.cache.put(
-            {"model": chat_lm.model, "timeout": chat_lm.kwargs["timeout"], "messages": ["ping"]},
-            {"answer": "pong"},
-        )
-        assert dspy.cache.get(
-            {"model": chat_lm.model, "timeout": chat_lm.kwargs["timeout"], "messages": ["ping"]}
-        ) == {"answer": "pong"}
-    finally:
-        dspy.configure_cache(enable_disk_cache=previous_disk, enable_memory_cache=previous_mem)
+    dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=True)
+    cache_key = dspy.cache.cache_key(
+        {"model": chat_lm.model, "timeout": chat_lm.kwargs["timeout"], "messages": ["ping"]}
+    )
+    assert isinstance(cache_key, str) and len(cache_key) == 64
+    dspy.cache.put(
+        {"model": chat_lm.model, "timeout": chat_lm.kwargs["timeout"], "messages": ["ping"]},
+        {"answer": "pong"},
+    )
+    assert dspy.cache.get(
+        {"model": chat_lm.model, "timeout": chat_lm.kwargs["timeout"], "messages": ["ping"]}
+    ) == {"answer": "pong"}
 
 
 async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
@@ -1523,33 +1518,22 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
         gate_read_timeout_seconds=14.0,
         gate_num_retries=1,
     )
-    chat_provider = db.LLMProvider(
-        id=UUID("11111111-1111-4111-8111-111111111111"),
-        name="Registered OpenAI",
-        dialect="openai",
-        api_mode="auto",
-        base_url=None,
-        api_key_ciphertext=None,
-        credential_source="explicit",
-        cached_models_json=[],
-    )
-    gate_provider = db.LLMProvider(
-        id=UUID("22222222-2222-4222-8222-222222222222"),
-        name="Registered Jev",
-        dialect="typesafe",
-        api_mode="auto",
-        base_url=None,
-        api_key_ciphertext=None,
-        credential_source="explicit",
-        cached_models_json=[],
-    )
-    providers = {chat_provider.id: chat_provider, gate_provider.id: gate_provider}
-
-    async def fake_get_provider(_sessionmaker, provider_id, *, owner=None):
-        del owner
-        return providers.get(provider_id)
-
-    monkeypatch.setattr(db, "get_llm_provider", fake_get_provider)
+    store = MemoryProviders()
+    chat_provider, gate_provider = [
+        await store.create(
+            None,
+            owner=None,
+            name=name,
+            dialect=dialect,
+            api_mode="auto",
+            base_url=None,
+            api_key_ciphertext=None,
+            credential_source="explicit",
+            cached_models_json=[],
+        )
+        for name, dialect in (("Registered OpenAI", "openai"), ("Registered Jev", "typesafe"))
+    ]
+    monkeypatch.setattr(db, "get_llm_provider", store.get)
 
     closed: list[dspy.BaseLM] = []
 

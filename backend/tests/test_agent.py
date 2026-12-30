@@ -81,6 +81,11 @@ from fleet_rlm.workspace_files import (
     verify_staged_files,
 )
 
+TINY_PNG = (
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+
 
 async def test_a_child_gets_neither_the_conversation_nor_the_instructions(settings, tmp_path):
     loop = asyncio.get_running_loop()
@@ -253,17 +258,13 @@ async def test_nested_rlm_timeout_recovers_wire_input_without_replaying_action(s
     configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 3})
     loop = asyncio.get_running_loop()
     factory = make_interpreter_factory(sandbox, configured, loop)
-    tiny_png = (
-        "data:image/png;base64,"
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    )
     root_lm = DummyLM(
         [
             {
                 "plan": "Delegate image inspection to a nested RLM",
                 "code": (
                     "import dspy\n"
-                    f"img = dspy.Image(url={tiny_png!r})\n"
+                    f"img = dspy.Image(url={TINY_PNG!r})\n"
                     "res = dspy.RLM('img, task -> answer', max_iters=3)(img=img, task='recover')\n"
                     "SUBMIT(res.answer, [])"
                 ),
@@ -594,10 +595,6 @@ async def test_concurrent_nested_rlms_timeout_reset_never_replays_actions(settin
     configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 2})
     loop = asyncio.get_running_loop()
     factory = make_interpreter_factory(sandbox, configured, loop)
-    tiny_png = (
-        "data:image/png;base64,"
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    )
 
     class RoutingSubEngine:
         def __init__(self) -> None:
@@ -646,7 +643,7 @@ async def test_concurrent_nested_rlms_timeout_reset_never_replays_actions(settin
                 "plan": "Spawn two concurrent nested RLMs that both hit timeout reset",
                 "code": (
                     "import concurrent.futures, dspy\n"
-                    f"img = dspy.Image(url={tiny_png!r})\n"
+                    f"img = dspy.Image(url={TINY_PNG!r})\n"
                     "def run_child(label):\n"
                     "    rlm = dspy.RLM('img, task -> answer', max_iters=3)\n"
                     "    return rlm(img=img, task=label).answer\n"

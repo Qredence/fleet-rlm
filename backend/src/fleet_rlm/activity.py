@@ -14,7 +14,7 @@ import dspy
 from dspy.utils import BaseCallback
 
 from .llm import is_timeout_error
-from .tracing import ModelCallUsage, model_call_usage, payload
+from .tracing import ModelCallUsage, payload
 
 
 def public_transcript(messages: list[dict], *, is_admin: bool) -> list[dict]:
@@ -315,12 +315,7 @@ class _ModelActivity(BaseCallback):
         self._submodel = submodel
         self._predict: ContextVar[_Predict | None] = ContextVar("activity_predict", default=None)
         self._predicts: dict[str, tuple[_Predict, Token]] = {}
-        self._calls: dict[
-            str,
-            tuple[
-                str | None, ModelCallUsage, bool, Token[tuple[str, ModelCallUsage] | None] | None
-            ],
-        ] = {}
+        self._calls: dict[str, tuple[str, ModelCallUsage, bool]] = {}
         self._parses: dict[str, bool] = {}
 
     def _parent(self) -> str | None:
@@ -355,20 +350,16 @@ class _ModelActivity(BaseCallback):
         model = _display_name(instance.model) if isinstance(instance.model, str) else ""
         row_id = self._activity.start("model", parent_id=self._parent(), role=role, model=model)
         if row_id is not None:
-            existing = model_call_usage.get()
-            if existing is not None and existing[0] == call_id:
-                self._calls[call_id] = row_id, existing[1], False, None
-            else:
-                usage = ModelCallUsage(instance, inputs.get("cache"))
-                self._calls[call_id] = row_id, usage, False, None
-                usage.__enter__()
-                token = model_call_usage.set((call_id, usage))
-                self._calls[call_id] = row_id, usage, True, token
+            shared = ModelCallUsage.shared(call_id)
+            usage = shared or ModelCallUsage(instance, inputs.get("cache"))
+            self._calls[call_id] = row_id, usage, shared is None
+            if shared is None:
+                usage.open(call_id)
 
     def on_lm_end(self, call_id, outputs, exception=None):
         if (call := self._calls.pop(call_id, None)) is None:
             return
-        row_id, usage, owns_usage, token = call
+        row_id, usage, owns_usage = call
         try:
             tokens, cached = usage.result(outputs, exception)
             fields: Fields = {"cached": cached}
@@ -380,11 +371,7 @@ class _ModelActivity(BaseCallback):
             self._end(row_id, exception, **fields)
         finally:
             if owns_usage:
-                try:
-                    usage.__exit__(None, None, None)
-                finally:
-                    if token is not None:
-                        model_call_usage.reset(token)
+                usage.close()
 
     def on_adapter_parse_start(self, call_id, instance, inputs):
         self._parses[call_id] = isinstance(instance, dspy.XMLAdapter)
