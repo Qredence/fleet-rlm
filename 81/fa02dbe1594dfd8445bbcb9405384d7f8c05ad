@@ -1,0 +1,30 @@
+frontend/src/components/ProjectContext.test.tsx
+  h_f276322eb5eb9f 162-178
+frontend/src/components/ProjectContext.tsx
+  h_f276322eb5eb9f 15,240
+frontend/src/components/agent/SessionWorkspace.tsx
+  h_f276322eb5eb9f 77-78,95,118,120,131-132,144-152,256
+frontend/src/hooks/use-project-knowledge.ts
+  h_f276322eb5eb9f 4-5,51-55
+frontend/src/hooks/use-session-chat.test.ts
+  h_f276322eb5eb9f 40-43,45-48,133-134,144,153,159,178-179,185,189-210
+frontend/src/hooks/use-session-chat.ts
+  h_f276322eb5eb9f 16,23,31-34,41-50,55,59-61,68-74,90
+frontend/src/hooks/use-sessions.test.ts
+  h_f276322eb5eb9f 1-168
+frontend/src/hooks/use-sessions.ts
+  h_f276322eb5eb9f 4,7,16-37,46-48,57-107,109-128,132-136,142-144,188-192,206-210,220-224,238
+frontend/src/lib/chat-stream.test.ts
+  h_f276322eb5eb9f 86,94,103
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "81fa02dbe1594dfd8445bbcb9405384d7f8c05ad",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
