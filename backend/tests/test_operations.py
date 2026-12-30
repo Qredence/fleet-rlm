@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import httpx
@@ -17,11 +18,16 @@ from daytona.v2.errors import ImageNameTakenError
 from dotenv import dotenv_values
 from packaging.requirements import Requirement
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
+from support.workspace import OfflineStore
 from typer.testing import CliRunner
 
-from fleet_rlm import cli, interpreter, onboarding, sandbox_image
+from fleet_rlm import cli, interpreter, maintenance, onboarding, sandbox_image
 from fleet_rlm import db as store
 from fleet_rlm.config import Settings, image_name
+from fleet_rlm.maintenance import resume_session_deletes
+from fleet_rlm.runtime import Services
+from fleet_rlm.storage import StorageError
 
 
 @pytest.fixture
@@ -403,6 +409,71 @@ def test_auth_delete_keys_reports_what_it_erased_or_why_not(
     assert busy.exit_code == 1 and "running turn" in busy.output
     shared = runner.invoke(cli.app, ["auth", "delete-keys", "--user", "fleet:workspace"])
     assert shared.exit_code == 1
+
+
+async def test_resuming_session_deletes_sweeps_once_after_the_pass(settings, monkeypatch):
+    db = OfflineStore()
+    marked = [store.Session(id=uuid4(), deleting=True) for _ in range(2)]
+    db.sessions.update((session.id, session) for session in marked)
+    monkeypatch.setattr(store, "list_deleting_sessions", AsyncMock(return_value=(marked, 2)))
+
+    async def unused_objects(*_args):
+        assert all(session.id not in db.sessions for session in marked)
+        return []
+
+    scan = AsyncMock(side_effect=unused_objects)
+    monkeypatch.setattr(store, "delete_unused_objects", scan)
+    runtime = Services(settings, db, SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
+
+    report = await resume_session_deletes(runtime, limit=2)
+
+    assert report.completed == [str(session.id) for session in marked]
+    scan.assert_awaited_once()
+
+
+async def test_resuming_session_deletes_sweeps_incomplete_cleanup_with_no_marked_rows(
+    settings, monkeypatch
+):
+    monkeypatch.setattr(store, "list_deleting_sessions", AsyncMock(return_value=([], 0)))
+    scan = AsyncMock(return_value=["objects/left-by-interrupted-delete"])
+    monkeypatch.setattr(store, "delete_unused_objects", scan)
+    storage = AsyncMock()
+    runtime = Services(settings, OfflineStore(), SimpleNamespace(), storage)  # type: ignore[arg-type]
+
+    report = await resume_session_deletes(runtime, limit=2)
+
+    assert report.ok and report.completed == []
+    scan.assert_awaited_once()
+    storage.delete.assert_awaited_once_with(["objects/left-by-interrupted-delete"])
+
+
+async def test_resuming_session_deletes_sweeps_when_an_unexpected_error_stops_it(
+    settings, monkeypatch
+):
+    marked = [store.Session(id=uuid4(), deleting=True) for _ in range(2)]
+    monkeypatch.setattr(store, "list_deleting_sessions", AsyncMock(return_value=(marked, 2)))
+    release = AsyncMock(side_effect=[True, SQLAlchemyError("connection lost")])
+    monkeypatch.setattr(maintenance, "release_deleting_session", release)
+    sweep = AsyncMock(return_value=True)
+    monkeypatch.setattr(maintenance, "sweep_objects", sweep)
+    runtime = Services(settings, OfflineStore(), SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
+
+    with pytest.raises(SQLAlchemyError):
+        await resume_session_deletes(runtime, limit=2)
+
+    sweep.assert_awaited_once_with(runtime)
+
+
+async def test_resuming_session_deletes_reports_a_sweep_that_did_not_finish(settings, monkeypatch):
+    monkeypatch.setattr(store, "list_deleting_sessions", AsyncMock(return_value=([], 0)))
+    monkeypatch.setattr(store, "delete_unused_objects", AsyncMock(return_value=["objects/unused"]))
+    storage = AsyncMock()
+    storage.delete.side_effect = StorageError("storage down")
+    runtime = Services(settings, OfflineStore(), SimpleNamespace(), storage)  # type: ignore[arg-type]
+
+    report = await resume_session_deletes(runtime, limit=2)
+
+    assert not report.swept and not report.ok and report.failed == []
 
 
 class ScriptedToolkit:

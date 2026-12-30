@@ -82,7 +82,7 @@ async def release_deleting_session(
     pending_name: str | None,
     sandbox_user_id: str | None,
 ) -> bool:
-    """Remove a session already marked deleting: its VM first, then the row, then its files.
+    """Remove a session already marked deleting: its VM first, then the row.
 
     Provider calls run outside any transaction. A provider error propagates and leaves the
     row marked deleting, so the API or the operator command can retry it. Every step is
@@ -94,15 +94,15 @@ async def release_deleting_session(
         if session is None or not session.deleting:
             return False
         await db.delete(session)
-    await sweep_objects(runtime)
     return True
 
 
-async def sweep_objects(runtime: Services) -> None:
+async def sweep_objects(runtime: Services) -> bool:
     """Delete stored objects that no file has pointed at for as long as an upload takes.
 
     Storage is called inside the transaction. If it fails, the records stay for the next
     sweep, so an object never loses its record while it exists. Only unused records are locked.
+    A storage or database failure is logged and returns False.
     """
     try:
         while True:
@@ -111,6 +111,7 @@ async def sweep_objects(runtime: Services) -> None:
                 if keys:
                     await runtime.storage.delete(keys)
             if len(keys) < _SWEEP_OBJECTS:
-                return
+                return True
     except (StorageError, SQLAlchemyError) as error:
         _LOG.warning("Unused objects will be deleted later (%s)", type(error).__name__)
+        return False
