@@ -1918,10 +1918,34 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     )
     assert personal_catalog.models == []
 
-    # TTL expiration clears cached gateway chat models.
+    # Decision alias expires on TTL, while cached gateway chat routes stay until discovery replaces.
     future = llm_gateway.time.monotonic() + llm_gateway._CACHE_TTL_SECONDS + 10.0
     monkeypatch.setattr(llm_gateway.time, "monotonic", lambda: future)
-    assert llm.cached_gateway_chat_models(gateway_host) == ()
+    assert llm.cached_gateway_decision_model(gateway_host) is None
+    assert llm.cached_gateway_chat_models(gateway_host) == ("claude-sonnet-5-5", "gpt-5-mini")
+
+    # Warm gateway cache rejects a retired gateway model, while cold cache after restart keeps
+    # valid saved gateway overrides usable and still blocks invalid/decision overrides with 409.
+    session = offline.store.session
+    session.model_override = "claude-retired"
+    assert (await offline.client.get(f"{offline.base}/chat-model")).status_code == 409
+
+    llm.invalidate_gateway_cache(gateway_host)
+    session.model_override = "claude-sonnet-5-5"
+    cold_ok = await offline.client.get(f"{offline.base}/chat-model")
+    assert cold_ok.status_code == 200
+    assert cold_ok.json()["id"] == "claude-sonnet-5-5"
+
+    session.model_override = "typesafeai-jev-1-14-0"
+    cold_bad = await offline.client.get(f"{offline.base}/chat-model")
+    assert cold_bad.status_code == 409
+    assert (
+        await offline.client.post(
+            f"{offline.base}/chat",
+            json={"messages": [{"role": "user", "parts": [{"type": "text", "text": "Hi"}]}]},
+        )
+    ).status_code == 409
+    session.model_override = None
 
     # 3. Direct OpenAI route: dialect and route/role checks on Settings, preview, session, chat, CLI
     direct_settings = runtime.settings.model_copy(
@@ -1945,6 +1969,15 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
         "role": "chat",
     }
     assert direct_by_id["openai/gpt-5-nano"]["dialect"] == "openai"
+
+    # Mismatched direct sub_llm_model provider is omitted from chat options so picker stays valid.
+    mixed_direct = direct_settings.model_copy(
+        update={"sub_llm_model": "anthropic/claude-haiku-4-5"}
+    )
+    monkeypatch.setattr(runtime, "settings", mixed_direct)
+    mixed_catalog = (await offline.client.get("/api/settings/models")).json()
+    assert [item["id"] for item in mixed_catalog["models"]] == ["openai/gpt-5-mini"]
+    monkeypatch.setattr(runtime, "settings", direct_settings)
 
     # Generic prefixes map dialect to None; custom llm_base_url maps to openai_compatible.
     assert llm.env_model_dialect(direct_settings, "llm_model", "custom/model") is None

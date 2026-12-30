@@ -98,13 +98,11 @@ def env_chat_models(
     entries: list[tuple[str, str, ProviderDialect | None]] = []
 
     def add(name: str, role: llm.WorkspaceModelRole) -> None:
-        if (
-            not name
-            or name in seen
-            or name.startswith("provider/")
-            or llm.is_neon_jev_model(name)
-            or name.lower().startswith(("typesafe:", "typesafe/"))
-        ):
+        if not name or name in seen or name.startswith("provider/"):
+            return
+        try:
+            llm.validate_env_model(runtime.settings, "llm_model", name)
+        except ValueError:
             return
         seen.add(name)
         provider = (
@@ -125,6 +123,14 @@ def listed_env_chat_model_ids(runtime: Runtime, effective: Settings) -> set[str]
     return {model_id for model_id, _, _ in env_chat_models(runtime, effective)}
 
 
+def _has_cold_gateway_cache(settings: Settings) -> bool:
+    return (
+        llm.uses_env_neon_gateway(settings, "llm_model")
+        and settings.neon_ai_gateway_base_url is not None
+        and not llm.cached_gateway_chat_models(settings.neon_ai_gateway_base_url)
+    )
+
+
 async def _usable_override(
     runtime: Runtime, account: Account, effective: Settings, override: str | None
 ) -> str | None:
@@ -141,7 +147,9 @@ async def _usable_override(
                 "This thread's model is no longer available. "
                 "Reset it to Default model or choose another model."
             ) from None
-        if override not in listed_env_chat_model_ids(runtime, effective):
+        if not _has_cold_gateway_cache(effective) and (
+            override not in listed_env_chat_model_ids(runtime, effective)
+        ):
             raise UnavailableThreadModelError(
                 "This thread's model is no longer available. "
                 "Reset it to Default model or choose another model."

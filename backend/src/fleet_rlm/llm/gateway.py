@@ -302,10 +302,11 @@ def _is_gateway_chat_model(model: str, endpoints: Sequence[str]) -> bool:
 
 
 def cached_gateway_chat_models(host: str) -> tuple[str, ...]:
+    """Return cached chat-compatible gateway models until discovery replaces the host entry."""
     normalized = normalize_neon_ai_gateway_base_url(host)
     with _CACHE_LOCK:
         entry = _HOST_CACHE.get(normalized)
-        if entry is None or entry.decision_expires_at <= time.monotonic():
+        if entry is None:
             return ()
         return tuple(
             model

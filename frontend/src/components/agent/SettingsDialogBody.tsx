@@ -716,6 +716,13 @@ export function SettingsDialogBody({
     return () => request.abort()
   }, [api, managesProviders, version, activeTab])
 
+  const refreshAccount = account?.refresh
+  useEffect(() => { refreshAccount?.() }, [refreshAccount])
+
+  const [workspace, setWorkspace] = useState<{ view: WorkspaceSettingsView; draft: SettingsDraft } | null>(null)
+  const catalogLlmModel = workspace?.view.effective.llm_model
+  const catalogSubLlmModel = workspace?.view.effective.sub_llm_model
+
   useEffect(() => {
     if (ownKeys || activeTab !== 'models') return
     const request = new AbortController()
@@ -725,12 +732,7 @@ export function SettingsDialogBody({
       // Fall back to registered providers and raw model IDs when the catalog cannot load.
     })
     return () => request.abort()
-  }, [api, ownKeys, version, activeTab])
-
-  const refreshAccount = account?.refresh
-  useEffect(() => { refreshAccount?.() }, [refreshAccount])
-
-  const [workspace, setWorkspace] = useState<{ view: WorkspaceSettingsView; draft: SettingsDraft } | null>(null)
+  }, [api, ownKeys, version, activeTab, catalogLlmModel, catalogSubLlmModel])
   const [customModelRole, setCustomModelRole] = useState<'llm_model' | 'sub_llm_model' | null>(null)
   const [ownModelDraft, setOwnModelDraft] = useState<Partial<AccountModels>>({})
   const [sessionModelDraft, setSessionModelDraft] = useState<string | null>(null)
