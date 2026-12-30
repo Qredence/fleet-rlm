@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
-from typing import Any, cast
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -21,7 +20,6 @@ from .dialects import KEYLESS_API_KEY as KEYLESS_API_KEY
 from .dialects import format_model_and_type
 from .gateway import (
     NEON_GATEWAY_PROVIDERS,
-    NEON_RESPONSES_PROVIDER,
     WorkspaceModelRole,
     cached_gateway_decision_model,
     compile_gateway_route,
@@ -32,19 +30,6 @@ from .gateway import (
 )
 
 _PROMPT_CACHE = dspy.lm15.CacheConfig(mode="auto", prefix="history")
-_NON_NATIVE_LM_KWARGS = frozenset(
-    {
-        "headers",
-        "extra_headers",
-        "organization",
-        "project",
-        "api_version",
-        "extra_query",
-        "custom_llm_provider",
-        "azure_ad_token_provider",
-    }
-)
-_RESPONSES_PROVIDERS = frozenset({"openai", "azure", "moonshotai", NEON_RESPONSES_PROVIDER})
 
 
 class RoleModelConfig(BaseModel):
@@ -62,7 +47,6 @@ class RoleModelConfig(BaseModel):
     provider_name: str | None = Field(
         default=None, validation_alias=AliasChoices("provider_name", "name")
     )
-    timeout: float | None = Field(default=None, strict=True, gt=0, allow_inf_nan=False)
     reasoning_effort: ReasoningEffort | None = None
 
     @field_validator("dialect", "api_mode", mode="before")
@@ -238,35 +222,9 @@ def resolve_lm15_route(model: str) -> dspy.lm15.Resolution | None:
         return None
 
 
-def _has_unsupported_timeout(timeout: Any) -> bool:
-    return isinstance(timeout, httpx.Timeout) and any(
-        getattr(timeout, part) is None for part in ("connect", "read", "write", "pool")
-    )
-
-
-def _is_native_lm15_route(lm: dspy.LM) -> bool:
-    if not isinstance(lm.engine, str) or lm.engine == "litellm" or lm.model_type == "text":
-        return False
-    if any(lm.kwargs.get(key) is not None for key in _NON_NATIVE_LM_KWARGS):
-        return False
-    if _has_unsupported_timeout(lm.kwargs.get("timeout")):
-        return False
-    resolution = resolve_lm15_route(lm.model)
-    if resolution is None:
-        return False
-    return (
-        lm.model_type != "responses"
-        or resolution.provider.removesuffix("-chat") in _RESPONSES_PROVIDERS
-    )
-
-
 def _with_native_prompt_cache(lm: dspy.LM) -> dspy.LM:
-    """Attach history-prefix prompt caching only to native non-decision lm15 routes."""
-    if (
-        lm.kwargs.get("prompt_cache") is not None
-        or lm.supports_decision_requests
-        or not _is_native_lm15_route(lm)
-    ):
+    """Cache the history prefix on ordinary calls, where lm15 knows the route."""
+    if lm.supports_decision_requests or resolve_lm15_route(lm.model) is None:
         return lm
     return lm.copy(prompt_cache=_PROMPT_CACHE)
 
@@ -301,49 +259,6 @@ def default_lm_timeout(
     )
 
 
-def _positive_seconds(value: Any) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(
-            f"timeout must be a positive number of seconds, httpx.Timeout, or lm15.Timeouts, "
-            f"not {type(value).__name__}"
-        )
-    number = float(value)
-    if not math.isfinite(number) or number <= 0:
-        raise ValueError("timeout must be a positive finite number of seconds")
-    return number
-
-
-def _normalize_timeout(timeout: Any, default: dspy.lm15.Timeouts) -> dspy.lm15.Timeouts:
-    """Fill missing parts from `default`, which default_lm_timeout always sets in full."""
-    if timeout is None:
-        return default
-    if isinstance(timeout, (httpx.Timeout, dspy.lm15.Timeouts)):
-
-        def part(name: str) -> float:
-            value = getattr(timeout, name)
-            return getattr(default, name) if value is None else _positive_seconds(value)
-
-        return dspy.lm15.Timeouts(
-            connect=part("connect"), read=part("read"), write=part("write"), pool=part("pool")
-        )
-    value = _positive_seconds(timeout)
-    return dspy.lm15.Timeouts(
-        connect=min(default.connect, value),
-        read=value,
-        write=min(default.write, value),
-        pool=min(cast(float, default.pool), value),
-    )
-
-
-def _apply_lm_bounds(
-    lm_kwargs: dict[str, Any], *, settings: Settings | None = None, is_gate: bool
-) -> None:
-    lm_kwargs["timeout"] = _normalize_timeout(
-        lm_kwargs.get("timeout"), default_lm_timeout(settings, gate=is_gate)
-    )
-    lm_kwargs.setdefault("num_retries", _default_retries(settings, is_gate=is_gate))
-
-
 def _clean_optional_str(value: str | None) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
@@ -376,7 +291,9 @@ def build_dspy_lm(
         lm_kwargs["api_key"] = resolved_key
     if resolved_base := _clean_optional_str(base_url):
         lm_kwargs["api_base"] = resolved_base
-    _apply_lm_bounds(lm_kwargs, settings=settings, is_gate=_is_gate_model(dialect, full_model))
+    is_gate = _is_gate_model(dialect, full_model)
+    lm_kwargs.setdefault("timeout", default_lm_timeout(settings, gate=is_gate))
+    lm_kwargs.setdefault("num_retries", _default_retries(settings, is_gate=is_gate))
 
     lm = dspy.LM(full_model, model_type=resolved_model_type, **lm_kwargs)
     return lm if "prompt_cache" in kwargs else _with_native_prompt_cache(lm)
@@ -507,7 +424,7 @@ def role_lm(
         api_key=spec.api_key,
         base_url=spec.base_url,
         settings=settings,
-        timeout=_normalize_timeout(spec.timeout, default_timeout),
+        timeout=default_timeout,
         num_retries=retries,
         **extra,
     )
