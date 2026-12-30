@@ -1,0 +1,40 @@
+backend/src/fleet_rlm/agent.py
+  h_f276322eb5eb9f 4,7,30,36,39-40,106,125-140,143-176,180,202-203,273-274,281,301,307-313,384-386,399-400,402,421-423,425-427,429,461,465,545-547,550-602,607-608,612-613,617-619,621-629,660-661,678
+backend/src/fleet_rlm/http/chat.py
+  h_f276322eb5eb9f 141-144,146
+backend/src/fleet_rlm/http/turn/execution.py
+  h_f276322eb5eb9f 14,313,321,325-330,381-382,437,440-445
+backend/src/fleet_rlm/interpreter/code.py
+  h_f276322eb5eb9f 17-19,45,47,66,153-187,321,335,349,390,402-403,422,590,592,685-688,718
+backend/src/fleet_rlm/rlm/__init__.py
+  h_f276322eb5eb9f 6
+backend/src/fleet_rlm/rlm/program.py
+  h_f276322eb5eb9f 12-43,48-54,84-85,91-92,97-98,103-104,108,110,120-127,132-141,155-158,166,202-203,242-244
+backend/src/fleet_rlm/rlm/telemetry.py
+  h_f276322eb5eb9f 9,28-33,36-37,40,42,49-51
+backend/src/fleet_rlm/tools.py
+  h_f276322eb5eb9f 204
+backend/tests/golden/program_state.json
+  h_f276322eb5eb9f 10-16,50,100,123,137-143,186,206-212,246,296,317,331-337,380,400-406,440,490,513,527-533,576
+backend/tests/golden/turn_messages.json
+  h_f276322eb5eb9f 12,23-29,113,135,166,178,190,206,259,290,302,314,330,385,416,428,440,456
+backend/tests/test_agent.py
+  h_f276322eb5eb9f 58,430,466,477,483-556,558-634,636-637,639-923,926-929
+backend/tests/test_chat.py
+  h_f276322eb5eb9f 803-1139,1699-1702
+backend/tests/test_contracts.py
+  h_f276322eb5eb9f 227-234,382,400-418
+docs/architecture.md
+  h_f276322eb5eb9f 54-56,104-110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6f453a79255c343c6a59afee13ad8af3dbc940ec",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
