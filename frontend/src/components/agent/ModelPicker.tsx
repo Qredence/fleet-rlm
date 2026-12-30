@@ -15,14 +15,16 @@ interface ModelOption {
   value: string
   label: string
   provider: string
-  dialect?: LLMProviderDialect
+  dialect?: LLMProviderDialect | null
 }
 
 function modelOptions(catalog: ModelCatalog | null): ModelOption[] {
   return [
     { value: '', label: 'Default model', provider: catalog ? modelName(catalog.workspace_default) : '' },
     ...(catalog?.models ?? [])
-      .filter(({ role, dialect }) => role !== 'decision' && dialect !== 'typesafe')
+      .filter(({ id, role, dialect }) =>
+        role !== 'decision' && dialect !== 'typesafe' && id !== catalog?.workspace_default,
+      )
       .map(({ id, ...item }) => ({ value: id, ...item })),
   ]
 }
@@ -118,7 +120,7 @@ export function ModelPicker({ api, model, disabled, saving, onChange, effort, al
                   setAttempt((value) => value + 1)
                 }}>Retry</Button>
               </>
-            ) : catalog ? 'To choose another model, add a provider in Settings and fetch its models.' : (
+            ) : catalog ? 'Only the workspace default is available.' : (
               <span className="shimmer motion-reduce:shimmer-none">Loading models…</span>
             )}
           </div>

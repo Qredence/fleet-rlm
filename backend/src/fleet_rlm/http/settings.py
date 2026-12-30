@@ -59,7 +59,7 @@ class WorkspaceSettingsView(BaseModel):
 
 class ProviderCatalogModel(CatalogModel):
     provider: str
-    dialect: ProviderDialect
+    dialect: ProviderDialect | None = None
     role: llm.ModelRoleKind = "chat"
 
 
@@ -126,10 +126,28 @@ async def _workspace_settings_view(
 
 @router.get("/models")
 async def list_models(runtime: RuntimeDep, response: Response, account: AccountDep) -> ModelCatalog:
-    """The models of the providers added in Settings."""
+    """List configured environment models and available registered provider models."""
     effective = await effective_settings(runtime, account)
     response.headers["Cache-Control"] = "private, no-store"
     models = []
+    if account.owner is None:
+        for role in ("llm_model", "sub_llm_model"):
+            for name in dict.fromkeys((getattr(effective, role), getattr(runtime.settings, role))):
+                if not name or name.startswith("provider/") or llm.is_neon_jev_model(name):
+                    continue
+                if any(model.id == name for model in models):
+                    continue
+                models.append(
+                    ProviderCatalogModel(
+                        id=name,
+                        label=chat_model_label(name),
+                        provider=(
+                            "Neon AI Gateway"
+                            if llm.uses_env_neon_gateway(effective, role)
+                            else "Environment"
+                        ),
+                    )
+                )
     for provider in await store.list_llm_providers(runtime.sessionmaker, owner=account.owner):
         roles: dict[str, llm.ModelRoleKind] = {
             model.id: ("decision" if provider.dialect == "typesafe" else model.role)

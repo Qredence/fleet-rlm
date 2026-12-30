@@ -290,6 +290,16 @@ def cached_gateway_decision_model(host: str) -> str | None:
         return entry.default_decision_model
 
 
+def cached_gateway_chat_models(host: str) -> tuple[str, ...]:
+    with _CACHE_LOCK:
+        entry = _HOST_CACHE.get(normalize_neon_ai_gateway_base_url(host))
+        return (
+            tuple(model for model in entry.endpoints_by_model if not is_neon_jev_model(model))
+            if entry
+            else ()
+        )
+
+
 def is_neon_jev_model(model: str) -> bool:
     """Return True if *model* names a TypeSafe Jev decision model (direct or Neon Gateway)."""
     return bool(_JEV_PATTERN.fullmatch(model.strip()))

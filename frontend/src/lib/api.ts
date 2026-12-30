@@ -146,11 +146,11 @@ export type LLMProviderModelRole = 'chat' | 'decision'
 
 export interface ProviderCatalogModel extends CatalogModel {
   provider: string
-  dialect: LLMProviderDialect
+  dialect: LLMProviderDialect | null
   role?: LLMProviderModelRole
 }
 
-/** The models of the providers added in Settings. */
+/** Configured environment models and available registered provider models. */
 export interface ModelCatalog {
   workspace_default: string
   models: ProviderCatalogModel[]
