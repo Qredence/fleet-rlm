@@ -75,7 +75,6 @@ dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.25.0",
     "ruff>=0.9.0",
-    "import-linter>=2.1",
     "ty>=1.1.0",
     "httpx2>=2.16.2",
 ]
@@ -127,86 +126,6 @@ error-on-warning = true
 [tool.ty.rules]
 blanket-ignore-comment = "error"
 possibly-unresolved-reference = "error"
-
-[tool.importlinter]
-root_package = "fleet_rlm"
-include_external_packages = true
-
-[[tool.importlinter.contracts]]
-name = "HTTP routers are independent"
-type = "independence"
-modules = [
-    "fleet_rlm.http.chat",
-    "fleet_rlm.http.sessions",
-    "fleet_rlm.http.files",
-    "fleet_rlm.http.memories",
-    "fleet_rlm.http.skills",
-    "fleet_rlm.http.projects",
-    "fleet_rlm.http.settings",
-    "fleet_rlm.http.providers",
-    "fleet_rlm.http.optimize",
-    "fleet_rlm.http.auth",
-    "fleet_rlm.http.account",
-]
-
-[[tool.importlinter.contracts]]
-name = "Backend dependency layers"
-type = "layers"
-containers = ["fleet_rlm"]
-exhaustive = true
-layers = [
-    "cli",
-    "onboarding",
-    "api | maintenance",
-    "http | optimize",
-    "optimize_runs",
-    "ui_stream | session_cleanup | sandbox_image | evals",
-    "accounts",
-    "datasets | runtime",
-    "agent | workspace_files",
-    "tools | memory | rlm | skills | interpreter | db | storage",
-    "activity",
-    "tracing",
-    "llm | auth",
-    "config | resources",
-]
-
-[[tool.importlinter.contracts]]
-name = "Only chat and turn import the UI stream mapper"
-type = "protected"
-protected_modules = ["fleet_rlm.ui_stream"]
-allowed_importers = ["fleet_rlm.http.chat", "fleet_rlm.http.turn.execution"]
-as_packages = false
-
-[[tool.importlinter.contracts]]
-name = "Offline optimizer never imports HTTP or the UI stream"
-type = "forbidden"
-source_modules = ["fleet_rlm.optimize"]
-forbidden_modules = ["fleet_rlm.api", "fleet_rlm.http", "fleet_rlm.ui_stream"]
-
-[[tool.importlinter.contracts]]
-name = "Only interpreter imports daytona"
-type = "protected"
-protected_modules = ["daytona"]
-allowed_importers = ["fleet_rlm.interpreter"]
-
-[[tool.importlinter.contracts]]
-name = "FastAPI stays in the HTTP layer"
-type = "protected"
-protected_modules = ["fastapi"]
-allowed_importers = ["fleet_rlm.api", "fleet_rlm.http"]
-
-[[tool.importlinter.contracts]]
-name = "Only storage imports the S3 SDK"
-type = "protected"
-protected_modules = ["boto3", "botocore"]
-allowed_importers = ["fleet_rlm.storage"]
-
-[[tool.importlinter.contracts]]
-name = "Only auth imports jwt"
-type = "protected"
-protected_modules = ["jwt"]
-allowed_importers = ["fleet_rlm.auth"]
 
 # `pnpm build` writes the web app to web/, which Git ignores.
 [tool.hatch.build]

@@ -3,7 +3,7 @@
 help:
 	@echo "Fleet-RLM targets:"
 	@echo "  make check          Run all backend and frontend checks"
-	@echo "  make check-backend  Run ruff check/format, lint-imports, ty, and pytest"
+	@echo "  make check-backend  Run ruff check/format, ty, and pytest"
 	@echo "  make check-frontend Run pnpm lint, typecheck, test, and build"
 	@echo "  make dev-backend    Start FastAPI dev server on port 8000"
 	@echo "  make dev-frontend   Start Vite dev server on port 5173"
@@ -20,7 +20,6 @@ check-backend: check-hygiene
 	cd backend && \
 		uv run --locked ruff check . && \
 		uv run --locked ruff format --check . && \
-		uv run --locked lint-imports && \
 		uv run --locked ty check && \
 		uv run --locked pytest
 

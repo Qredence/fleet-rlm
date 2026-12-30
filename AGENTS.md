@@ -23,7 +23,7 @@ From the repository root, run `make dev-backend` and `make dev-frontend` in sepa
 
 ## Backend contracts
 
-Paths below are relative to [backend/src/fleet_rlm/](backend/src/fleet_rlm/). Register new top-level modules in the [import layers](backend/pyproject.toml).
+Paths below are relative to [backend/src/fleet_rlm/](backend/src/fleet_rlm/). Follow the module ownership and dependency guidance in the [architecture guide](docs/architecture.md).
 
 - **HTTP** — `api.py` assembles independent routers in `http/`. Keep workspace access and provider administration distinct in `http/access.py`.
 - **Chat** — Follow `http/chat.py` through `http/turn/` and `ui_stream.py` to the [React hook](frontend/src/hooks/use-session-chat.ts). Cancel on disconnect. Release database connections before yielding. Commit the answer and artifacts before sending final success frames. End the AI SDK stream with raw `[DONE]`.

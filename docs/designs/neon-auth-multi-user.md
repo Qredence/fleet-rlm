@@ -119,7 +119,7 @@ flowchart LR
 
 ### 2. Auth Modes, `Settings` Validation, and `Principal` Contract
 
-A new leaf module `backend/src/fleet_rlm/auth.py` (using `pyjwt` added via `uv add` alongside existing `cryptography`, registered in `backend/pyproject.toml` `[tool.importlinter]` on the `llm | auth` layer alongside `llm`, with a new protected contract `"Only auth imports jwt"`) owns `Principal`, `AuthMode`, user-ID formatting, and async EdDSA JWKS verification.
+A new leaf module `backend/src/fleet_rlm/auth.py` (using `pyjwt` added via `uv add` alongside existing `cryptography`) owns `Principal`, `AuthMode`, user-ID formatting, and async EdDSA JWKS verification.
 
 ```python
 type AuthMode = Literal["local", "bearer", "neon_auth"]
@@ -428,11 +428,11 @@ Work is partitioned into five sequential phases. Each phase leaves the repositor
 #### Target Files
 
 ##### 1. `backend/pyproject.toml` & `backend/uv.lock` (Modify)
-*   **Proposed Changes:** Add bare `pyjwt>=2.10,<3` via `uv add` (reusing existing `cryptography`, no `pyjwt[crypto]` extra) for EdDSA JWT decoding. Register `fleet_rlm.auth` on the `llm | auth` layer in `[tool.importlinter]` `Backend dependency layers`, register `fleet_rlm.http.auth` in `HTTP routers are independent`, and add a protected contract `"Only auth imports jwt"` restricting `jwt` imports to `fleet_rlm.auth`.
+*   **Proposed Changes:** Add bare `pyjwt>=2.10,<3` via `uv add` (reusing existing `cryptography`, no `pyjwt[crypto]` extra) for EdDSA JWT decoding. Keep JWT imports in `fleet_rlm.auth` and keep the auth router independent.
 
 ##### 2. `backend/src/fleet_rlm/config.py` (Modify)
 *   **Proposed Changes:**
-    *   Define `WORKSPACE_USER_ID = "fleet:workspace"`, `ADMIN_TOKEN_USER_ID = "fleet:admin-token"`, `normalize_neon_user_id(raw: str) -> str` (accepts `neon:<sub>` or bare `<sub>`, rejects any `fleet:*` prefix and any `sub` not matching `^[A-Za-z0-9._:@-]{1,128}$`), and `normalize_member_user_id(raw: str) -> str` (accepts `"fleet:workspace"` verbatim, rejects `"fleet:admin-token"` and other `fleet:*`, otherwise delegates to `normalize_neon_user_id`). Keeping these constants and normalizers in `config.py` (alongside `normalize_neon_ai_gateway_base_url`) prevents an import-linter layer violation between `config` and `auth`.
+    *   Define `WORKSPACE_USER_ID = "fleet:workspace"`, `ADMIN_TOKEN_USER_ID = "fleet:admin-token"`, `normalize_neon_user_id(raw: str) -> str` (accepts `neon:<sub>` or bare `<sub>`, rejects any `fleet:*` prefix and any `sub` not matching `^[A-Za-z0-9._:@-]{1,128}$`), and `normalize_member_user_id(raw: str) -> str` (accepts `"fleet:workspace"` verbatim, rejects `"fleet:admin-token"` and other `fleet:*`, otherwise delegates to `normalize_neon_user_id`). Keeping these constants and normalizers in `config.py` (alongside `normalize_neon_ai_gateway_base_url`) lets `auth` depend on `config` without creating a circular dependency.
     *   Add `neon_auth_base_url: str | None = None` (`AliasChoices("FLEET_NEON_AUTH_BASE_URL", "NEON_AUTH_BASE_URL")`), `neon_auth_jwks_url: str | None = None` (`AliasChoices("FLEET_NEON_AUTH_JWKS_URL", "NEON_AUTH_JWKS_URL")`, defaulting to `${neon_auth_base_url}/.well-known/jwks.json`), `neon_auth_require_email_verification: bool = False` (`FLEET_NEON_AUTH_REQUIRE_EMAIL_VERIFICATION`), `admin_user_ids: Annotated[frozenset[str], NoDecode] = frozenset()` (`FLEET_ADMIN_USER_IDS`, with a `mode="before"` validator accepting empty string, comma-separated strings, or a JSON array of strings and normalizing each entry via `normalize_neon_user_id`), and `max_concurrent_turns_per_user: int = Field(default=0, ge=0)` (`FLEET_MAX_CONCURRENT_TURNS_PER_USER`).
     *   Normalize blank or whitespace-only `api_bearer_token`, `provider_admin_token`, `neon_auth_base_url`, and `neon_auth_jwks_url` to `None` before evaluating `auth_mode` and dual-auth conflicts.
     *   Strip trailing `/` on `neon_auth_base_url`; reuse existing `secure_endpoint_scheme` and `_has_unsafe_url_chars` to validate both `neon_auth_base_url` and `neon_auth_jwks_url` (rejecting embedded credentials, query strings, fragments, and non-HTTPS on non-loopback hosts).
@@ -465,7 +465,7 @@ Work is partitioned into five sequential phases. Each phase leaves the repositor
     *   `backend/tests/test_db_schema.py`: Add a `0032` → `0033` upgrade backfill test (separate from the already-migrated `postgres` fixture) verifying pre-existing projects are assigned to `fleet:workspace`, plus `transfer_projects` one-transaction handoff and active-run refusal on an isolated Neon branch.
 
 #### Phase 1 Checkpoint
-`cd backend && uv run --locked ruff format --check && uv run --locked ruff check && uv run --locked lint-imports && uv run --locked ty check && uv run --locked pytest tests/test_auth.py`
+`cd backend && uv run --locked ruff format --check && uv run --locked ruff check && uv run --locked ty check && uv run --locked pytest tests/test_auth.py`
 
 ---
 
