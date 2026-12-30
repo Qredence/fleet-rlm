@@ -97,11 +97,12 @@ async def release_deleting_session(
     return True
 
 
-async def sweep_objects(runtime: Services) -> None:
+async def sweep_objects(runtime: Services) -> bool:
     """Delete stored objects that no file has pointed at for as long as an upload takes.
 
     Storage is called inside the transaction. If it fails, the records stay for the next
     sweep, so an object never loses its record while it exists. Only unused records are locked.
+    A storage or database failure is logged and returns False.
     """
     try:
         while True:
@@ -110,6 +111,7 @@ async def sweep_objects(runtime: Services) -> None:
                 if keys:
                     await runtime.storage.delete(keys)
             if len(keys) < _SWEEP_OBJECTS:
-                return
+                return True
     except (StorageError, SQLAlchemyError) as error:
         _LOG.warning("Unused objects will be deleted later (%s)", type(error).__name__)
+        return False

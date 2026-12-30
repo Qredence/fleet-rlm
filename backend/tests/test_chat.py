@@ -40,6 +40,7 @@ from fleet_rlm.accounts import SERVER_ACCOUNT
 from fleet_rlm.config import Settings, scrub_secrets
 from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import dependencies
+from fleet_rlm.http import sessions as session_routes
 from fleet_rlm.http.turn import execution as turns
 from fleet_rlm.http.turn import workspace as turn_workspace
 from fleet_rlm.http.turn.state import TurnPermit
@@ -126,6 +127,20 @@ async def test_thread_upload_chat_replay_and_retry_deletion(offline, monkeypatch
     deletion = await client.delete(path)
     assert deletion.status_code == 204
     assert (await client.get(path)).status_code == 404
+
+
+@pytest.mark.parametrize("removed", [True, False])
+async def test_thread_deletion_sweeps_only_when_it_removed_the_row(offline, monkeypatch, removed):
+    release = AsyncMock(return_value=removed)
+    sweep = AsyncMock()
+    monkeypatch.setattr(session_routes, "release_deleting_session", release)
+    monkeypatch.setattr(session_routes, "sweep_objects", sweep)
+
+    deletion = await offline.client.delete(offline.base)
+
+    assert deletion.status_code == 204
+    release.assert_awaited_once()
+    assert sweep.await_count == int(removed)
 
 
 async def test_chat_recovers_inline_documents_with_empty_recent_history(offline, monkeypatch):

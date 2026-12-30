@@ -347,7 +347,7 @@ async def _stop(worker: asyncio.subprocess.Process) -> None:
             await worker.wait()
 
 
-async def stop_all(tasks: set[asyncio.Task[None]]) -> None:
+async def stop_all(tasks: set[asyncio.Task[Any]]) -> None:
     """Cancel the runs this server started, and wait until their workers are gone."""
     for task in tasks:
         task.cancel()

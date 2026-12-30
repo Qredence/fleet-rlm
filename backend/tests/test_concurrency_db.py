@@ -751,7 +751,8 @@ async def test_resume_session_deletes_is_bounded_and_retryable(
         deleted_vms.append(sandbox_id)
 
     daytona = SimpleNamespace(v2=SimpleNamespace(delete=delete_vm))
-    runtime = Services(isolated_settings, postgres, daytona, SimpleNamespace())  # type: ignore[arg-type]
+    storage = SimpleNamespace(delete=AsyncMock())
+    runtime = Services(isolated_settings, postgres, daytona, storage)  # type: ignore[arg-type]
     try:
         first = await maintenance.resume_session_deletes(runtime, limit=2)
         assert first.completed == [str(healthy.id)]

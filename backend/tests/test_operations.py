@@ -18,14 +18,16 @@ from daytona.v2.errors import ImageNameTakenError
 from dotenv import dotenv_values
 from packaging.requirements import Requirement
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from support.workspace import OfflineStore
 from typer.testing import CliRunner
 
-from fleet_rlm import cli, interpreter, onboarding, sandbox_image
+from fleet_rlm import cli, interpreter, maintenance, onboarding, sandbox_image
 from fleet_rlm import db as store
 from fleet_rlm.config import Settings, image_name
 from fleet_rlm.maintenance import resume_session_deletes
 from fleet_rlm.runtime import Services
+from fleet_rlm.storage import StorageError
 
 
 @pytest.fixture
@@ -443,6 +445,35 @@ async def test_resuming_session_deletes_sweeps_incomplete_cleanup_with_no_marked
     assert report.ok and report.completed == []
     scan.assert_awaited_once()
     storage.delete.assert_awaited_once_with(["objects/left-by-interrupted-delete"])
+
+
+async def test_resuming_session_deletes_sweeps_when_an_unexpected_error_stops_it(
+    settings, monkeypatch
+):
+    marked = [store.Session(id=uuid4(), deleting=True) for _ in range(2)]
+    monkeypatch.setattr(store, "list_deleting_sessions", AsyncMock(return_value=(marked, 2)))
+    release = AsyncMock(side_effect=[True, SQLAlchemyError("connection lost")])
+    monkeypatch.setattr(maintenance, "release_deleting_session", release)
+    sweep = AsyncMock(return_value=True)
+    monkeypatch.setattr(maintenance, "sweep_objects", sweep)
+    runtime = Services(settings, OfflineStore(), SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
+
+    with pytest.raises(SQLAlchemyError):
+        await resume_session_deletes(runtime, limit=2)
+
+    sweep.assert_awaited_once_with(runtime)
+
+
+async def test_resuming_session_deletes_reports_a_sweep_that_did_not_finish(settings, monkeypatch):
+    monkeypatch.setattr(store, "list_deleting_sessions", AsyncMock(return_value=([], 0)))
+    monkeypatch.setattr(store, "delete_unused_objects", AsyncMock(return_value=["objects/unused"]))
+    storage = AsyncMock()
+    storage.delete.side_effect = StorageError("storage down")
+    runtime = Services(settings, OfflineStore(), SimpleNamespace(), storage)  # type: ignore[arg-type]
+
+    report = await resume_session_deletes(runtime, limit=2)
+
+    assert not report.swept and not report.ok and report.failed == []
 
 
 class ScriptedToolkit:

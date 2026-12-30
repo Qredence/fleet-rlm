@@ -63,7 +63,7 @@ async def _warm_neon_gateway_catalog(settings: Settings) -> None:
         _LOG.warning("Could not warm Neon AI Gateway model catalog (%s)", type(error).__name__)
 
 
-def _log_sweep_failure(sweep: asyncio.Task[None]) -> None:
+def _log_sweep_failure(sweep: asyncio.Task[bool]) -> None:
     if not sweep.cancelled() and (error := sweep.exception()):
         _LOG.warning("Unused objects will be deleted later (%s)", type(error).__name__)
 

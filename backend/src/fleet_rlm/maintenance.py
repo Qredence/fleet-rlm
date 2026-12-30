@@ -24,36 +24,40 @@ class DeleteReport:
     completed: list[str] = field(default_factory=list)
     failed: list[dict[str, str]] = field(default_factory=list)
     deferred: int = 0
+    swept: bool = True
 
     @property
     def ok(self) -> bool:
-        return not self.failed
+        return not self.failed and self.swept
 
 
 async def resume_session_deletes(runtime: Services, limit: int) -> DeleteReport:
     """Finish at most `limit` sessions already marked deleting, oldest first.
 
     This reuses the API's cleanup order and holds no transaction across provider calls.
-    A provider failure leaves that session marked deleting for a later pass.
+    A provider failure leaves that session marked deleting for a later pass. The pass ends
+    with one sweep of all unused objects, even if an unexpected error stops it early.
     """
     sessions, total = await store.list_deleting_sessions(runtime.sessionmaker, limit)
     report = DeleteReport(deferred=total - len(sessions))
-    for session in sessions:
-        try:
-            await release_deleting_session(
-                runtime,
-                session.id,
-                session.daytona_sandbox_id,
-                session.pending_sandbox_name,
-                session.sandbox_user_id,
-            )
-        except (DaytonaError, SandboxStartupError) as error:
-            report.failed.append({"session_id": str(session.id), "error": type(error).__name__})
-            continue
-        # A concurrent API retry may have removed the row first; the session is gone either way.
-        report.completed.append(str(session.id))
-    # An interrupted pass may have removed rows before reaching its sweep.
-    await sweep_objects(runtime)
+    try:
+        for session in sessions:
+            try:
+                await release_deleting_session(
+                    runtime,
+                    session.id,
+                    session.daytona_sandbox_id,
+                    session.pending_sandbox_name,
+                    session.sandbox_user_id,
+                )
+            except (DaytonaError, SandboxStartupError) as error:
+                report.failed.append({"session_id": str(session.id), "error": type(error).__name__})
+                continue
+            # A concurrent API retry may have removed the row first; the session is gone either way.
+            report.completed.append(str(session.id))
+    finally:
+        # Rows removed here or by an interrupted pass may still have unused objects.
+        report.swept = await sweep_objects(runtime)
     return report
 
 
@@ -93,4 +97,5 @@ async def delete_command(settings: Settings, limit: int) -> tuple[bool, dict[str
         "completed": report.completed,
         "failed": report.failed,
         "deferred": report.deferred,
+        "swept": report.swept,
     }
