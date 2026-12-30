@@ -174,7 +174,6 @@ root = ["./src"]
 
 [tool.ty.src]
 include = ["src", "alembic"]
-exclude = ["alembic/versions/**"]
 
 [tool.ty.terminal]
 error-on-warning = true
