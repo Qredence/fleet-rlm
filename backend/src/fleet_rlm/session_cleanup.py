@@ -82,7 +82,7 @@ async def release_deleting_session(
     pending_name: str | None,
     sandbox_user_id: str | None,
 ) -> bool:
-    """Remove a session already marked deleting: its VM first, then the row, then its files.
+    """Remove a session already marked deleting: its VM first, then the row.
 
     Provider calls run outside any transaction. A provider error propagates and leaves the
     row marked deleting, so the API or the operator command can retry it. Every step is
@@ -94,7 +94,6 @@ async def release_deleting_session(
         if session is None or not session.deleting:
             return False
         await db.delete(session)
-    await sweep_objects(runtime)
     return True
 
 

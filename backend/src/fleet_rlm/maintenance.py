@@ -15,7 +15,7 @@ from .accounts import load_account
 from .config import Settings
 from .interpreter import DaytonaError, SandboxStartupError, make_daytona_client
 from .runtime import Services
-from .session_cleanup import drop_sandboxes, release_deleting_session
+from .session_cleanup import drop_sandboxes, release_deleting_session, sweep_objects
 from .storage import ObjectStorage
 
 
@@ -52,6 +52,8 @@ async def resume_session_deletes(runtime: Services, limit: int) -> DeleteReport:
             continue
         # A concurrent API retry may have removed the row first; the session is gone either way.
         report.completed.append(str(session.id))
+    # An interrupted pass may have removed rows before reaching its sweep.
+    await sweep_objects(runtime)
     return report
 
 

@@ -22,7 +22,7 @@ from .. import db as store
 from ..activity import public_transcript
 from ..db.projects import lock_member
 from ..interpreter import DaytonaError, SandboxStartupError
-from ..session_cleanup import release_deleting_session
+from ..session_cleanup import release_deleting_session, sweep_objects
 from .access import AccountDep, PrincipalDep
 from .dependencies import DbDep, OptionalText, RuntimeDep, refuse_null, require_idle
 from .models import (
@@ -240,11 +240,13 @@ async def delete_session(session_id: UUID, runtime: RuntimeDep, principal: Princ
         pending_name = session.pending_sandbox_name
         sandbox_user_id = session.sandbox_user_id
     try:
-        await release_deleting_session(
+        removed = await release_deleting_session(
             runtime, session_id, sandbox_id, pending_name, sandbox_user_id
         )
     except (DaytonaError, SandboxStartupError) as error:
         raise HTTPException(503, "Workspace deletion can be retried") from error
+    if removed:
+        await sweep_objects(runtime)
 
 
 class UIMessage(BaseModel):

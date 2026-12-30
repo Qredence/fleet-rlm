@@ -331,7 +331,7 @@ PyPI never accepts the same version twice. To fix a bad release, publish a new v
 uv run fleet-rlm resume-session-deletes --limit 20
 ```
 
-Each pass attempts at most `--limit` marked sessions, oldest first, in the same order as the API: sandbox, then the row. It holds no transaction during Daytona calls. Stored files that nothing else uses are deleted afterwards, once they are an hour old. The JSON report lists `completed` and `failed` sessions and the number `deferred` to a later pass, and the command exits with status 1 when any session failed. A failed session keeps its row and files and is retried on the next pass. Overlapping passes and API retries are safe because each step is idempotent and only touches that session's resources.
+Each pass attempts at most `--limit` marked sessions, oldest first, in the same order as the API: sandbox, then the row. It holds no transaction during Daytona calls. After processing the batch, one sweep removes stored objects that are at least an hour old and have no remaining file references. The sweep runs even if no sessions were removed, so a retry can clean up objects left by an interrupted pass. The JSON report lists `completed` and `failed` sessions and the number `deferred` to a later pass, and the command exits with status 1 when any session failed. A failed session keeps its row and files and is retried on the next pass. Overlapping passes and API retries are safe because each step is idempotent and only touches that session's resources.
 
 ## Review project cases offline
 
