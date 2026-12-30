@@ -1,0 +1,33 @@
+backend/src/fleet_rlm/maintenance.py
+  s_d6b0721183659f::t_273e203121414b 55-56
+  s_d6b0721183659f::t_5baa8a1eeadfc4 18
+backend/tests/test_operations.py
+  s_d6b0721183659f::t_4ac90e3f68781f 423,426,429,432-447
+  s_d6b0721183659f::t_b2fd6a92efa3f0 420-422
+  s_d6b0721183659f::t_48ae2a20dacab7 424-425
+  s_d6b0721183659f::t_6e7edf2f06c2fe 427-428
+  s_d6b0721183659f::t_88976e6235322c 430-431
+  s_d6b0721183659f::t_45f25425c1401b 12,21,27-28,412-419
+docs/runbooks/operating-fleet-rlm.md
+  s_d6b0721183659f::t_2b3560aed5463b 334
+backend/src/fleet_rlm/http/sessions.py
+  s_d6b0721183659f::t_0d76ab9e9a4eb2 25,243,248-249
+backend/src/fleet_rlm/session_cleanup.py
+  s_d6b0721183659f::t_a3995afbc25274 85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e4279e15beb8ac09280c695e4226babb086a8e77",
+  "prompts": {},
+  "sessions": {
+    "s_d6b0721183659f": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a2c7ae-5198-72e4-9873-5325f3788706",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
