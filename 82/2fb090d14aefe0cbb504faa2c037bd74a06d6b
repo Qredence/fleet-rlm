@@ -1,0 +1,31 @@
+backend/tests/test_agent.py
+  s_9c2ab2117cd65e::t_77c1504a329f72 1647,1667-1669,1728,1740-1742,1745,1754-1755
+backend/src/fleet_rlm/guest/prepare_workspace.py
+  s_4a34422a699447::t_240b13338671fa 3,20-21
+backend/src/fleet_rlm/interpreter/sandbox.py
+  s_4a34422a699447::t_783f54efe3be9b 151-153,156,162,265
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "822fb090d14aefe0cbb504faa2c037bd74a06d6b",
+  "prompts": {},
+  "sessions": {
+    "s_4a34422a699447": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c931-685b-70c1-9a3b-283c0a7d016e",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_9c2ab2117cd65e": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a2c933-90d8-7706-a87c-26d7e7afefe5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
