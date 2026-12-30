@@ -1,0 +1,39 @@
+backend/src/fleet_rlm/http/models.py
+  s_6a87eb58bddbc1::t_d495b7d60d9cc6 122,142,146,149-159,163,167-168,170-188,191-222,233,304-306,309,312-313,364
+backend/src/fleet_rlm/http/providers.py
+  s_6a87eb58bddbc1::t_668aa14b44ef19 135
+backend/src/fleet_rlm/http/settings.py
+  s_6a87eb58bddbc1::t_84c71033e18e1e 135
+backend/src/fleet_rlm/llm/__init__.py
+  s_6a87eb58bddbc1::t_e413c9d331df27 17,36,48-49,53,58
+backend/src/fleet_rlm/llm/factory.py
+  s_6a87eb58bddbc1::t_be43183b4b94e8 1,30,55,264-270,272-283,285
+backend/src/fleet_rlm/llm/resolution.py
+  s_6a87eb58bddbc1::t_09d71c7eea81e5 1,6-8,17-21,24,26,28,47-48,52-56,102-103,108,111-112,115-134,136,138-139,142-143,145-146,148-150,165-200,202-205,210-234
+backend/src/fleet_rlm/optimize/programs.py
+  s_6a87eb58bddbc1::t_47b76faaf512d4 9,66
+backend/src/fleet_rlm/optimize_runs.py
+  s_6a87eb58bddbc1::t_b79b617dca8af2 167-170,172-179,199-200,214-217
+backend/tests/test_optimization.py
+  s_6a87eb58bddbc1::t_fc85076008c01f 256-259,342,524,628
+backend/tests/test_providers.py
+  s_6a87eb58bddbc1::t_e03727e9e4e681 51-66,105,418,506-507,562,1432,1776,1783
+docs/architecture.md
+  s_6a87eb58bddbc1::t_9f23cd5b6ccc39 33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1cf7407bae8af32f5a87c17d72de2069fb373c1a",
+  "prompts": {},
+  "sessions": {
+    "s_6a87eb58bddbc1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f4ef5897-1be4-4053-a7ae-3873d67b1375",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
