@@ -18,9 +18,13 @@ from .models import (
     WorkspaceSettingsFields,
     chat_model_label,
     effective_settings,
+    env_chat_model_label,
+    env_chat_models,
     primary_chat_model,
     settings_fields,
+    validate_chat_model,
     validate_decision_model,
+    validate_workspace_model,
 )
 
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -59,7 +63,7 @@ class WorkspaceSettingsView(BaseModel):
 
 class ProviderCatalogModel(CatalogModel):
     provider: str
-    dialect: ProviderDialect
+    dialect: ProviderDialect | None
     role: llm.ModelRoleKind = "chat"
 
 
@@ -126,10 +130,20 @@ async def _workspace_settings_view(
 
 @router.get("/models")
 async def list_models(runtime: RuntimeDep, response: Response, account: AccountDep) -> ModelCatalog:
-    """The models of the providers added in Settings."""
+    """List configured environment models and available registered provider models."""
     effective = await effective_settings(runtime, account)
     response.headers["Cache-Control"] = "private, no-store"
     models = []
+    if account.owner is None:
+        models.extend(
+            ProviderCatalogModel(
+                id=name,
+                label=env_chat_model_label(name),
+                provider=provider_label,
+                dialect=dialect,
+            )
+            for name, provider_label, dialect in env_chat_models(runtime, effective)
+        )
     for provider in await store.list_llm_providers(runtime.sessionmaker, owner=account.owner):
         roles: dict[str, llm.ModelRoleKind] = {
             model.id: ("decision" if provider.dialect == "typesafe" else model.role)
@@ -164,9 +178,13 @@ async def preview_chat_model(
 ) -> ChatModel:
     """Resolve supported effort choices before creating a thread."""
     response.headers["Cache-Control"] = "private, no-store"
-    return await primary_chat_model(
-        runtime, account, await effective_settings(runtime, account), model
-    )
+    effective = await effective_settings(runtime, account)
+    if model is not None:
+        try:
+            await validate_chat_model(runtime, account, model, effective=effective)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+    return await primary_chat_model(runtime, account, effective, model)
 
 
 @router.get("")
@@ -184,11 +202,17 @@ async def patch_settings(
     payload: WorkspaceSettingsPatch, runtime: RuntimeDep, _admin: AdminDep
 ) -> WorkspaceSettingsView:
     changes = payload.model_dump(exclude_unset=True)
-    if payload.decision_model is not None:
-        try:
+    try:
+        if payload.llm_model is not None:
+            await validate_workspace_model(runtime, SERVER_ACCOUNT, "llm_model", payload.llm_model)
+        if payload.sub_llm_model is not None:
+            await validate_workspace_model(
+                runtime, SERVER_ACCOUNT, "sub_llm_model", payload.sub_llm_model
+            )
+        if payload.decision_model is not None:
             await validate_decision_model(runtime, SERVER_ACCOUNT, payload.decision_model)
-        except ValueError as error:
-            raise HTTPException(422, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     if changes:
         overrides = await store.update_workspace_settings_overrides(runtime.sessionmaker, changes)
     else:

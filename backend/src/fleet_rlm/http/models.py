@@ -82,12 +82,79 @@ async def effective_settings(
     return account.scope(effective.model_copy(update=empty_models))
 
 
-async def _usable_override(runtime: Runtime, account: Account, override: str | None) -> str | None:
-    """Drop a thread's model when its provider is gone or belongs to someone else."""
+class UnavailableThreadModelError(llm.InvalidWorkspaceSettings):
+    """A thread's saved model override is no longer available on the current route."""
+
+
+def env_chat_model_label(selected: str) -> str:
+    return chat_model_label(re.split(r"[/:]", selected, maxsplit=1)[-1])
+
+
+def env_chat_models(
+    runtime: Runtime, effective: Settings
+) -> list[tuple[str, str, ProviderDialect | None]]:
+    """Deduplicated environment chat models: configured/effective roles plus cached gateway."""
+    seen: set[str] = set()
+    entries: list[tuple[str, str, ProviderDialect | None]] = []
+
+    def add(name: str, role: llm.WorkspaceModelRole) -> None:
+        if not name or name in seen or name.startswith("provider/"):
+            return
+        try:
+            llm.validate_env_model(runtime.settings, "llm_model", name)
+        except ValueError:
+            return
+        seen.add(name)
+        provider = (
+            "Neon AI Gateway" if llm.uses_env_neon_gateway(effective, role) else "Environment"
+        )
+        entries.append((name, provider, llm.env_model_dialect(effective, role, name)))
+
+    for role in ("llm_model", "sub_llm_model"):
+        for name in (getattr(effective, role), getattr(runtime.settings, role)):
+            add(name, role)
+    if llm.uses_env_neon_gateway(effective, "llm_model") and effective.neon_ai_gateway_base_url:
+        for name in llm.cached_gateway_chat_models(effective.neon_ai_gateway_base_url):
+            add(name, "llm_model")
+    return entries
+
+
+def listed_env_chat_model_ids(runtime: Runtime, effective: Settings) -> set[str]:
+    return {model_id for model_id, _, _ in env_chat_models(runtime, effective)}
+
+
+def _has_cold_gateway_cache(settings: Settings) -> bool:
+    return (
+        llm.uses_env_neon_gateway(settings, "llm_model")
+        and settings.neon_ai_gateway_base_url is not None
+        and not llm.cached_gateway_chat_models(settings.neon_ai_gateway_base_url)
+    )
+
+
+async def _usable_override(
+    runtime: Runtime, account: Account, effective: Settings, override: str | None
+) -> str | None:
+    """Drop a deleted provider override, or reject an unavailable environment override."""
     if override is None:
         return None
     if not override.startswith("provider/"):
-        return override if account.owner is None else None
+        if account.owner is not None:
+            return None
+        try:
+            llm.validate_env_model(runtime.settings, "llm_model", override)
+        except ValueError:
+            raise UnavailableThreadModelError(
+                "This thread's model is no longer available. "
+                "Reset it to Default model or choose another model."
+            ) from None
+        if not _has_cold_gateway_cache(effective) and (
+            override not in listed_env_chat_model_ids(runtime, effective)
+        ):
+            raise UnavailableThreadModelError(
+                "This thread's model is no longer available. "
+                "Reset it to Default model or choose another model."
+            )
+        return override
     parsed = llm.parse_provider_model(override)
     if parsed is None:
         return override
@@ -95,6 +162,12 @@ async def _usable_override(runtime: Runtime, account: Account, override: str | N
     if await store.get_llm_provider(runtime.sessionmaker, provider_id, owner=account.owner) is None:
         return None
     return override
+
+
+async def ensure_usable_override(
+    runtime: Runtime, account: Account, effective: Settings, override: str | None
+) -> str | None:
+    return await _usable_override(runtime, account, effective, override)
 
 
 @asynccontextmanager
@@ -190,7 +263,7 @@ async def open_chat_model(
     *,
     owned_lms: llm.OwnedLMs | None = None,
 ) -> AsyncGenerator[tuple[dspy.BaseLM, str]]:
-    override = await _usable_override(runtime, account, override)
+    override = await _usable_override(runtime, account, effective, override)
     selected = override or effective.llm_model
     effort = (
         applied_effort(await primary_chat_model(runtime, account, effective, override), preference)
@@ -284,7 +357,7 @@ async def primary_chat_model(
 ) -> ChatModel:
     if fallback_deleted_provider:
         try:
-            override = await _usable_override(runtime, account, override)
+            override = await _usable_override(runtime, account, effective, override)
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
     selected = override or effective.llm_model
@@ -322,10 +395,49 @@ def applied_effort(model: ChatModel, preference: dict | None) -> ReasoningEffort
     return None
 
 
-async def validate_chat_model(runtime: Runtime, account: Account, selection: str) -> None:
-    provider, _ = await _registered_model(runtime, account, selection)
+def _ensure_provider_chat_model(provider: store.LLMProvider, name: str) -> None:
     if provider.dialect == "typesafe":
         raise ValueError("Select a chat model. TypeSafe models only make decisions")
+    if provider.dialect == "neon_ai_gateway":
+        cached_role = next(
+            (item.role for item in llm.cached_models(provider) if item.id == name), None
+        )
+        if cached_role == "decision" or llm.is_neon_jev_model(name):
+            raise ValueError("Select a chat model. TypeSafe models only make decisions")
+
+
+async def validate_workspace_model(
+    runtime: Runtime, account: Account, role: llm.WorkspaceModelRole, selection: str
+) -> None:
+    """Validate a workspace Settings model override for *role*."""
+    account.require_own_model(selection)
+    if role == "decision_model":
+        await validate_decision_model(runtime, account, selection)
+        return
+    if selection.startswith("provider/"):
+        provider, name = await _registered_model(runtime, account, selection)
+        _ensure_provider_chat_model(provider, name)
+        return
+    llm.validate_env_model(runtime.settings, role, selection)
+
+
+async def validate_chat_model(
+    runtime: Runtime,
+    account: Account,
+    selection: str,
+    *,
+    effective: Settings | None = None,
+) -> None:
+    """Validate a thread chat model pick against registered providers or listed env chat models."""
+    account.require_own_model(selection)
+    if selection.startswith("provider/"):
+        provider, name = await _registered_model(runtime, account, selection)
+        _ensure_provider_chat_model(provider, name)
+        return
+    llm.validate_env_model(runtime.settings, "llm_model", selection)
+    resolved = effective if effective is not None else await effective_settings(runtime, account)
+    if selection not in listed_env_chat_model_ids(runtime, resolved):
+        raise ValueError("Select a chat model from the available model list")
 
 
 async def validate_decision_model(runtime: Runtime, account: Account, selection: str) -> None:

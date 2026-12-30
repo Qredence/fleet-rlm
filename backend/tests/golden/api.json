@@ -3010,20 +3010,25 @@
               "label": "string",
               "provider": "string",
               "dialect": {
-                "type": "string",
-                "enum": [
-                  "openai",
-                  "openai_compatible",
-                  "anthropic",
-                  "gemini",
-                  "openrouter",
-                  "xai",
-                  "groq",
-                  "deepseek",
-                  "ollama",
-                  "vllm",
-                  "typesafe",
-                  "neon_ai_gateway"
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "openai",
+                      "openai_compatible",
+                      "anthropic",
+                      "gemini",
+                      "openrouter",
+                      "xai",
+                      "groq",
+                      "deepseek",
+                      "ollama",
+                      "vllm",
+                      "typesafe",
+                      "neon_ai_gateway"
+                    ]
+                  },
+                  "null"
                 ]
               },
               "role?": {

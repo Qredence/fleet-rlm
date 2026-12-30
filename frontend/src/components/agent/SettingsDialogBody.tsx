@@ -152,6 +152,7 @@ function buildRoleModelOptions(
   savedModel: string,
   current: string,
   providers: LLMProviderView[],
+  modelCatalog: ModelCatalog | null,
 ): Map<string, string> {
   const decision = role === 'decision_model'
   const options = new Map<string, string>()
@@ -160,6 +161,16 @@ function buildRoleModelOptions(
   }
   if (decision && !options.has('typesafe:jev-latest')) {
     options.set('typesafe:jev-latest', 'TypeSafe · jev-latest')
+  }
+  if (!decision) {
+    for (const item of modelCatalog?.models ?? []) {
+      if (item.id.startsWith('provider/') || item.role === 'decision' || item.dialect === 'typesafe') {
+        continue
+      }
+      if (!options.has(item.id)) {
+        options.set(item.id, `${item.provider} · ${item.label}`)
+      }
+    }
   }
   for (const provider of providers) {
     addProviderRoleOptions(options, provider, decision)
@@ -378,7 +389,7 @@ function GlobalModelRow({
 }) {
   const label = modelRoleLabels[role]
   const options = isAdmin
-    ? buildRoleModelOptions(role, environmentDefault, savedModel, current, providers)
+    ? buildRoleModelOptions(role, environmentDefault, savedModel, current, providers, modelCatalog)
     : buildReadOnlyModelOptions(current, modelCatalog)
   const enteringModel = isAdmin && customModelRole === role
 
@@ -705,21 +716,23 @@ export function SettingsDialogBody({
     return () => request.abort()
   }, [api, managesProviders, version, activeTab])
 
-  useEffect(() => {
-    if (managesProviders || activeTab !== 'models') return
-    const request = new AbortController()
-    void api.listModels(request.signal).then(catalog => {
-      if (!request.signal.aborted) setModelCatalog(catalog)
-    }).catch(() => {
-      // Non-admin read-only labels fall back to raw model IDs when the catalog cannot load.
-    })
-    return () => request.abort()
-  }, [api, managesProviders, activeTab])
-
   const refreshAccount = account?.refresh
   useEffect(() => { refreshAccount?.() }, [refreshAccount])
 
   const [workspace, setWorkspace] = useState<{ view: WorkspaceSettingsView; draft: SettingsDraft } | null>(null)
+  const catalogLlmModel = workspace?.view.effective.llm_model
+  const catalogSubLlmModel = workspace?.view.effective.sub_llm_model
+
+  useEffect(() => {
+    if (ownKeys || activeTab !== 'models') return
+    const request = new AbortController()
+    void api.listModels(request.signal).then(catalog => {
+      if (!request.signal.aborted) setModelCatalog(catalog)
+    }).catch(() => {
+      // Fall back to registered providers and raw model IDs when the catalog cannot load.
+    })
+    return () => request.abort()
+  }, [api, ownKeys, version, activeTab, catalogLlmModel, catalogSubLlmModel])
   const [customModelRole, setCustomModelRole] = useState<'llm_model' | 'sub_llm_model' | null>(null)
   const [ownModelDraft, setOwnModelDraft] = useState<Partial<AccountModels>>({})
   const [sessionModelDraft, setSessionModelDraft] = useState<string | null>(null)

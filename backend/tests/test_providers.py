@@ -1861,3 +1861,203 @@ def test_build_dspy_lm_accepts_settings_and_detects_neon_jev_gate_models() -> No
         connect=6.0, read=13.0, write=18.0, pool=7.0
     )
     assert gateway_jev_role.num_retries == 1
+
+
+async def test_environment_model_catalog_route_validation_and_thread_override_lifecycle(
+    offline, monkeypatch
+):
+    from fleet_rlm import cli
+    from fleet_rlm.accounts import Account
+    from fleet_rlm.http import settings as http_settings
+
+    runtime = api.app.state.runtime
+    gateway_host = "https://br-env-catalog-api.ai.us-east-2.aws.neon.tech"
+
+    # 1. Gateway cache filters out decision & non-chat endpoints and enforces TTL.
+    llm.record_gateway_models(
+        gateway_host,
+        [
+            ("claude-sonnet-5-5", ("/anthropic/v1/messages",)),
+            ("gpt-5-mini", ("/openai/v1/responses",)),
+            ("typesafeai-jev-1-14-0", ("/typesafe/v1/systemone",)),
+            ("text-embedding-3-large", ("/v1/embeddings",)),
+        ],
+    )
+    assert llm.cached_gateway_chat_models(gateway_host) == ("claude-sonnet-5-5", "gpt-5-mini")
+
+    # 2. GET /api/settings/models populates Neon AI Gateway cached chat models + normalized labels.
+    gateway_settings = runtime.settings.model_copy(
+        update={
+            "llm_model": "openai/gpt-5-mini",
+            "sub_llm_model": "gpt-5-mini",
+            "llm_api_key": None,
+            "llm_base_url": None,
+            "neon_ai_gateway_base_url": gateway_host,
+            "neon_ai_gateway_token": SecretStr("gw-env-token"),
+        }
+    )
+    monkeypatch.setattr(runtime, "settings", gateway_settings)
+    gw_catalog = (await offline.client.get("/api/settings/models")).json()
+    by_id = {item["id"]: item for item in gw_catalog["models"]}
+    assert by_id["openai/gpt-5-mini"]["label"] == "GPT-5-mini"
+    assert by_id["openai/gpt-5-mini"]["dialect"] == "neon_ai_gateway"
+    assert by_id["openai/gpt-5-mini"]["provider"] == "Neon AI Gateway"
+    assert by_id["claude-sonnet-5-5"]["dialect"] == "neon_ai_gateway"
+    assert "typesafeai-jev-1-14-0" not in by_id
+    assert "text-embedding-3-large" not in by_id
+
+    # Personal accounts never see server environment models in /api/settings/models.
+    personal = Account(
+        owner="neon:personal-1",
+        models={"llm_model": "", "sub_llm_model": "", "decision_model": ""},
+    )
+    personal_catalog = await http_settings.list_models(
+        runtime,
+        SimpleNamespace(headers={}),  # type: ignore[arg-type]
+        personal,
+    )
+    assert personal_catalog.models == []
+
+    # Decision alias expires on TTL, while cached gateway chat routes stay until discovery replaces.
+    future = llm_gateway.time.monotonic() + llm_gateway._CACHE_TTL_SECONDS + 10.0
+    monkeypatch.setattr(llm_gateway.time, "monotonic", lambda: future)
+    assert llm.cached_gateway_decision_model(gateway_host) is None
+    assert llm.cached_gateway_chat_models(gateway_host) == ("claude-sonnet-5-5", "gpt-5-mini")
+
+    # Warm gateway cache rejects a retired gateway model, while cold cache after restart keeps
+    # valid saved gateway overrides usable and still blocks invalid/decision overrides with 409.
+    session = offline.store.session
+    session.model_override = "claude-retired"
+    assert (await offline.client.get(f"{offline.base}/chat-model")).status_code == 409
+
+    llm.invalidate_gateway_cache(gateway_host)
+    session.model_override = "claude-sonnet-5-5"
+    cold_ok = await offline.client.get(f"{offline.base}/chat-model")
+    assert cold_ok.status_code == 200
+    assert cold_ok.json()["id"] == "claude-sonnet-5-5"
+
+    session.model_override = "typesafeai-jev-1-14-0"
+    cold_bad = await offline.client.get(f"{offline.base}/chat-model")
+    assert cold_bad.status_code == 409
+    assert (
+        await offline.client.post(
+            f"{offline.base}/chat",
+            json={"messages": [{"role": "user", "parts": [{"type": "text", "text": "Hi"}]}]},
+        )
+    ).status_code == 409
+    session.model_override = None
+
+    # 3. Direct OpenAI route: dialect and route/role checks on Settings, preview, session, chat, CLI
+    direct_settings = runtime.settings.model_copy(
+        update={
+            "llm_model": "openai/gpt-5-mini",
+            "sub_llm_model": "openai/gpt-5-nano",
+            "llm_api_key": SecretStr("sk-openai-direct"),
+            "llm_base_url": None,
+            "neon_ai_gateway_base_url": None,
+            "neon_ai_gateway_token": None,
+        }
+    )
+    monkeypatch.setattr(runtime, "settings", direct_settings)
+    direct_catalog = (await offline.client.get("/api/settings/models")).json()
+    direct_by_id = {item["id"]: item for item in direct_catalog["models"]}
+    assert direct_by_id["openai/gpt-5-mini"] == {
+        "id": "openai/gpt-5-mini",
+        "label": "GPT-5-mini",
+        "provider": "Environment",
+        "dialect": "openai",
+        "role": "chat",
+    }
+    assert direct_by_id["openai/gpt-5-nano"]["dialect"] == "openai"
+
+    # Mismatched direct sub_llm_model provider is omitted from chat options so picker stays valid.
+    mixed_direct = direct_settings.model_copy(
+        update={"sub_llm_model": "anthropic/claude-haiku-4-5"}
+    )
+    monkeypatch.setattr(runtime, "settings", mixed_direct)
+    mixed_catalog = (await offline.client.get("/api/settings/models")).json()
+    assert [item["id"] for item in mixed_catalog["models"]] == ["openai/gpt-5-mini"]
+    monkeypatch.setattr(runtime, "settings", direct_settings)
+
+    # Generic prefixes map dialect to None; custom llm_base_url maps to openai_compatible.
+    assert llm.env_model_dialect(direct_settings, "llm_model", "custom/model") is None
+    custom_settings = direct_settings.model_copy(
+        update={
+            "llm_model": "openai/deepseek/deepseek-v4.1-flash",
+            "llm_base_url": "http://127.0.0.1:8000/v1",
+            "llm_api_key": None,
+        }
+    )
+    assert (
+        llm.env_model_dialect(custom_settings, "llm_model", "openai/deepseek/deepseek-v4.1-flash")
+        == "openai_compatible"
+    )
+    monkeypatch.setattr(runtime, "settings", custom_settings)
+    assert (
+        await offline.client.patch(
+            "/api/settings", json={"llm_model": "openai/deepseek/deepseek-v4.1-flash"}
+        )
+    ).status_code == 200
+    await offline.client.delete("/api/settings")
+
+    # Restore direct OpenAI route and verify 422 rejections on Settings PATCH and preview.
+    monkeypatch.setattr(runtime, "settings", direct_settings)
+    for bad_patch in (
+        {"llm_model": "typesafe:jev-1.14.0"},
+        {"sub_llm_model": "typesafe:jev-1.14.0"},
+        {"llm_model": "anthropic/claude-sonnet-4-6"},
+        {"sub_llm_model": "gemini/gemini-2.5-pro"},
+        {"llm_model": "bogus/model"},
+        {"decision_model": "openai/gpt-5-mini"},
+    ):
+        resp = await offline.client.patch("/api/settings", json=bad_patch)
+        assert resp.status_code == 422, bad_patch
+
+    preview_ok = await offline.client.get(
+        "/api/settings/chat-model", params={"model": "openai/gpt-5-nano"}
+    )
+    assert preview_ok.status_code == 200
+    assert preview_ok.json()["label"] == "GPT-5-nano"
+
+    for bad_preview in (
+        "typesafe:jev-1.14.0",
+        "anthropic/claude-sonnet-4-6",
+        "openai/gpt-4.1-unlisted",
+        "bogus/model",
+    ):
+        resp = await offline.client.get("/api/settings/chat-model", params={"model": bad_preview})
+        assert resp.status_code == 422, bad_preview
+
+    # 4. Session PATCH restricts picks to listed chat options; unavailable override returns 409.
+    session = offline.store.session
+    for bad_override in ("typesafe:jev-1.14.0", "anthropic/claude-sonnet-4-6", "openai/unlisted"):
+        resp = await offline.client.patch(offline.base, json={"model_override": bad_override})
+        assert resp.status_code == 422, bad_override
+
+    session.model_override = "openai/gpt-retired"
+    chat_model_409 = await offline.client.get(f"{offline.base}/chat-model")
+    assert chat_model_409.status_code == 409
+    assert "Reset it to Default model" in chat_model_409.json()["detail"]
+
+    chat_409 = await offline.client.post(
+        f"{offline.base}/chat",
+        json={"messages": [{"role": "user", "parts": [{"type": "text", "text": "Hi"}]}]},
+    )
+    assert chat_409.status_code == 409
+    assert "Reset it to Default model" in chat_409.json()["detail"]
+    assert session.model_override == "openai/gpt-retired"  # Preserved for UI reset.
+    offline.finish.assert_not_awaited()
+
+    # 5. CLI optimization rejects incompatible model/role combinations before touching DB slots.
+    engine = SimpleNamespace(dispose=AsyncMock())
+    monkeypatch.setattr(db, "create_db", lambda _s: (engine, object()))
+    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
+    monkeypatch.setattr(db, "get_workspace_settings_overrides", AsyncMock(return_value={}))
+    for program, bad_model in (
+        ("agent", "typesafe:jev-1.14.0"),
+        ("agent", "anthropic/claude-sonnet-4-6"),
+        ("skills", "openai/gpt-5-mini"),
+    ):
+        req = optimize_runs.Request(program=program, kind="evaluate", rows=[], model=bad_model)
+        with pytest.raises(ValueError, match="Select|does not match"):
+            await cli._optimize(direct_settings, req, lambda _line: None)

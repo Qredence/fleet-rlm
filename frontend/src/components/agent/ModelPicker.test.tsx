@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import '@/test/dom'
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { createBearerApi } from '@/lib/api'
 import { ModelPicker } from './ModelPicker'
@@ -99,13 +100,122 @@ describe('ModelPicker', () => {
         </ModelPicker>,
       )
 
-      expect(
-        await screen.findByText(
-          'To choose another model, add a provider in Settings and fetch its models.',
-        ),
-      ).toBeTruthy()
+      expect(await screen.findByText('Only the workspace default is available.')).toBeTruthy()
       expect(screen.queryByText('TypeSafe Jev')).toBeNull()
       expect(screen.queryByText('Direct Jev')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('lists environment chat models and shows Retry when refresh fails after caching options', async () => {
+    const user = userEvent.setup()
+    let calls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        calls += 1
+        if (calls === 2) return new Response(JSON.stringify({ detail: 'offline' }), { status: 503 })
+        return new Response(
+          JSON.stringify({
+            workspace_default: 'openai/gpt-5-mini',
+            models: [
+              {
+                id: 'openai/gpt-5-mini',
+                label: 'GPT-5-mini',
+                provider: 'Environment',
+                dialect: 'openai',
+                role: 'chat',
+              },
+              {
+                id: 'openai/gpt-5-nano',
+                label: 'GPT-5-nano',
+                provider: 'Environment',
+                dialect: null,
+                role: 'chat',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }),
+    )
+
+    try {
+      render(
+        <ModelPicker
+          api={createBearerApi('token')}
+          model={null}
+          disabled={false}
+          saving={false}
+          onChange={vi.fn()}
+          trigger={<button type="button" aria-label="Choose model">Choose model</button>}
+        >
+          Choose model
+        </ModelPicker>,
+      )
+
+      expect(await screen.findByText('GPT-5-nano')).toBeTruthy()
+      // Close and reopen: second fetch fails, yet Retry banner must still appear with cached options.
+      await user.keyboard('{Escape}')
+      await user.click(screen.getByRole('combobox', { name: 'Choose model' }))
+      expect(await screen.findByText('The model list could not load.')).toBeTruthy()
+      await user.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(await screen.findByText('GPT-5-nano')).toBeTruthy()
+      expect(calls).toBe(3)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('surfaces an unavailable saved override and offers resetting to the workspace default', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            workspace_default: 'openai/gpt-5-mini',
+            models: [
+              {
+                id: 'openai/gpt-5-mini',
+                label: 'GPT-5-mini',
+                provider: 'Environment',
+                dialect: 'openai',
+                role: 'chat',
+              },
+              {
+                id: 'openai/gpt-5-nano',
+                label: 'GPT-5-nano',
+                provider: 'Environment',
+                dialect: 'openai',
+                role: 'chat',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      ),
+    )
+
+    try {
+      render(
+        <ModelPicker
+          api={createBearerApi('token')}
+          model="openai/gpt-retired"
+          disabled={false}
+          saving={false}
+          onChange={onChange}
+          trigger={<button type="button">Choose model</button>}
+        >
+          Choose model
+        </ModelPicker>,
+      )
+
+      expect(await screen.findByText('GPT-retired is unavailable.')).toBeTruthy()
+      await user.click(screen.getByRole('button', { name: 'Reset to default' }))
+      expect(onChange).toHaveBeenCalledWith(null)
     } finally {
       vi.unstubAllGlobals()
     }

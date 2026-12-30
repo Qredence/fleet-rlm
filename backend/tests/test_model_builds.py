@@ -229,3 +229,91 @@ async def test_every_source_builds_the_same_models(saved, golden, monkeypatch):
         }
 
     golden("model_builds", built)
+
+
+async def test_environment_model_builds_cover_keyless_ambient_keys_stale_effort_and_route_limits(
+    saved, monkeypatch
+):
+    # Keyless local custom endpoint must never pick up ambient OPENAI_API_KEY from the host.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-ambient-host-secret-must-not-leak")
+    keyless = _settings(
+        llm_model="openai/deepseek/deepseek-v4.1-flash",
+        sub_llm_model="vllm/qwen3",
+        llm_base_url="http://127.0.0.1:8000/v1",
+        llm_api_key=None,
+        decision_model="typesafe:jev-1.14.0",
+        lm_connect_timeout_seconds=7.0,
+        lm_read_timeout_seconds=85.0,
+        lm_write_timeout_seconds=15.0,
+        lm_pool_timeout_seconds=6.0,
+        lm_num_retries=2,
+        gate_read_timeout_seconds=12.0,
+        gate_num_retries=1,
+    )
+    runtime = SimpleNamespace(
+        settings=keyless, sessionmaker=None, lm=None, sub_lm=None, decision_lm=None
+    )
+    # Chat and evaluation must build identical wire model, host, key, timeout, cache, and retries.
+    async with http_models.open_chat_model(
+        runtime,
+        SERVER_ACCOUNT,
+        keyless,
+        "openai/deepseek/deepseek-v4.1-flash",
+        preference={"model": "openai/other-stale-model", "effort": "high"},
+    ) as (chat_lm, label):
+        assert label == "127.0.0.1 · openai/deepseek/deepseek-v4.1-flash"
+        assert chat_lm.kwargs["api_key"] == llm.KEYLESS_API_KEY
+        assert "sk-ambient-host-secret-must-not-leak" not in repr(chat_lm.kwargs)
+        assert chat_lm.kwargs["api_base"] == "http://127.0.0.1:8000/v1"
+        assert chat_lm.kwargs.get("reasoning_effort") is None  # Stale preference ignored.
+        chat_spec = _built(chat_lm)
+
+    _, job = await optimize_runs.start(
+        _database(saved.rows),
+        keyless,
+        optimize_runs.Request(
+            program="agent",
+            kind="evaluate",
+            rows=[],
+            model="openai/deepseek/deepseek-v4.1-flash",
+        ),
+        base_settings=keyless,
+    )
+    worker = Settings(
+        _env_file=None, database_url=NOWHERE, database_direct_url=NOWHERE, **job.settings
+    )
+    eval_lm = programs._lm(job, worker, "llm_model")
+    assert _built(eval_lm) == chat_spec
+    assert eval_lm.kwargs["api_key"] == llm.KEYLESS_API_KEY
+
+    # Direct provider route rejects cross-provider redirection, bad roles, and unknown prefixes.
+    direct_openai = _settings(
+        llm_model="openai/gpt-5-mini",
+        sub_llm_model="openai/gpt-5-nano",
+        llm_api_key="sk-openai-only",
+        decision_model="typesafe:jev-1.14.0",
+    )
+    llm.validate_env_model(direct_openai, "llm_model", "openai/gpt-4.1")
+    for role, bad_model in (
+        ("llm_model", "anthropic/claude-sonnet-4-6"),
+        ("sub_llm_model", "gemini/gemini-2.5-pro"),
+        ("llm_model", "typesafe:jev-1.14.0"),
+        ("llm_model", "bogus/model"),
+        ("decision_model", "openai/gpt-5-mini"),
+    ):
+        with pytest.raises(ValueError, match="Select|does not match"):
+            llm.validate_env_model(direct_openai, role, bad_model)
+
+    for program, bad_model in (
+        ("agent", "typesafe:jev-1.14.0"),
+        ("agent", "anthropic/claude-sonnet-4-6"),
+        ("skills", "openai/gpt-5-mini"),
+        ("memory", "openai/gpt-5-mini"),
+    ):
+        with pytest.raises(ValueError, match="Select|does not match"):
+            await optimize_runs.start(
+                _database(saved.rows),
+                direct_openai,
+                optimize_runs.Request(program=program, kind="evaluate", rows=[], model=bad_model),
+                base_settings=direct_openai,
+            )

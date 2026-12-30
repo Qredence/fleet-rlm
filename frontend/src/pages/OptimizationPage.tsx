@@ -201,7 +201,7 @@ function ProgramPanel({ api, program, overview, openRun, refresh }: {
         <div className="flex min-w-0 flex-col gap-1.5">
           <span className="text-xs text-muted-foreground">{program === 'agent' ? 'Model' : 'Decision model, set in Settings'}</span>
           {program === 'agent'
-            ? <ModelSelector api={api} model={model} disabled={false} saving={false} onChange={setModel} />
+            ? <ModelSelector api={api} model={model} disabled={busy || !!running} saving={false} onChange={setModel} />
             : <span className="flex h-8 items-center text-sm wrap-anywhere">{modelName(overview.models[program])}</span>}
         </div>
         {program === 'agent' && (

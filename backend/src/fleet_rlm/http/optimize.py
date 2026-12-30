@@ -197,7 +197,9 @@ async def start(payload: StartRun, runtime: RuntimeDep) -> UUID:
         **payload.model_dump(exclude={"dataset_id"}), dataset=name, rows=rows
     )
     try:
-        run_id, job = await optimize_runs.start(runtime.sessionmaker, effective, request)
+        run_id, job = await optimize_runs.start(
+            runtime.sessionmaker, effective, request, base_settings=runtime.settings
+        )
     except store.OptimizationBusyError as error:
         raise HTTPException(409, str(error)) from error
     except (ValueError, llm.CredentialEncryptionError) as error:

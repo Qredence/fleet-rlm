@@ -15,14 +15,16 @@ interface ModelOption {
   value: string
   label: string
   provider: string
-  dialect?: LLMProviderDialect
+  dialect?: LLMProviderDialect | null
 }
 
 function modelOptions(catalog: ModelCatalog | null): ModelOption[] {
   return [
     { value: '', label: 'Default model', provider: catalog ? modelName(catalog.workspace_default) : '' },
     ...(catalog?.models ?? [])
-      .filter(({ role, dialect }) => role !== 'decision' && dialect !== 'typesafe')
+      .filter(({ id, role, dialect }) =>
+        role !== 'decision' && dialect !== 'typesafe' && id !== catalog?.workspace_default,
+      )
       .map(({ id, ...item }) => ({ value: id, ...item })),
   ]
 }
@@ -65,7 +67,9 @@ export function ModelPicker({ api, model, disabled, saving, onChange, effort, al
   }
 
   const options = modelOptions(catalog)
-  const selection = options.find(({ value }) => value === (model ?? '')) ?? null
+  const effectiveValue = model && catalog?.workspace_default === model ? '' : (model ?? '')
+  const selection = options.find(({ value }) => value === effectiveValue) ?? null
+  const unavailableOverride = Boolean(model) && catalog !== null && selection === null
 
   return (
     <Combobox<ModelOption>
@@ -108,7 +112,27 @@ export function ModelPicker({ api, model, disabled, saving, onChange, effort, al
           </RowHighlight>
         </ComboboxList>
         {effort && effort.model.efforts.length > 0 && <EffortChoice model={effort.model} disabled={saving} onChange={changeEffort} />}
-        {options.length <= 1 && (
+        {unavailableOverride && model && (
+          <div role="status" className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
+            <span className="min-w-0 truncate" title={model}>
+              {modelName(model)} is unavailable.
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={saving}
+              onClick={() => {
+                chose.current = true
+                onChange(null)
+                setOpen(false)
+              }}
+            >
+              Reset to default
+            </Button>
+          </div>
+        )}
+        {(failed || options.length <= 1) && (
           <div role="status" className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
             {failed ? (
               <>
@@ -118,7 +142,7 @@ export function ModelPicker({ api, model, disabled, saving, onChange, effort, al
                   setAttempt((value) => value + 1)
                 }}>Retry</Button>
               </>
-            ) : catalog ? 'To choose another model, add a provider in Settings and fetch its models.' : (
+            ) : catalog ? 'Only the workspace default is available.' : (
               <span className="shimmer motion-reduce:shimmer-none">Loading models…</span>
             )}
           </div>
