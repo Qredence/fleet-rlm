@@ -1,0 +1,23 @@
+backend/src/fleet_rlm/api.py
+  s_3d82e071f36d16::t_745f556421d922 66-70,128-131
+backend/tests/test_tracing.py
+  s_3d82e071f36d16::t_461e95d5c9746e 344-374
+docs/architecture.md
+  s_3d82e071f36d16::t_8cda06cfadb0a0 122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0e3a3d538f95a66de92666bff550955d547dea3a",
+  "prompts": {},
+  "sessions": {
+    "s_3d82e071f36d16": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d1145b88-52ef-494c-bc3c-388f3f5153cd",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
