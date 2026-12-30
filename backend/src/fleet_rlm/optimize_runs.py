@@ -26,12 +26,12 @@ from . import db as store
 from .config import ARTIFACT_LIMITS, LM_LIMITS, RLM_LIMITS, Settings, scrub_secrets
 from .optimize.specs import BUILTIN as BUILTIN
 from .optimize.specs import Budget as Budget
-from .optimize.specs import Job, ModelRole, Request
+from .optimize.specs import Job, ModelRole, ProgramName, Request
 from .resources import BACKEND_ROOT, bundled
 
 _LOG = logging.getLogger(__name__)
 
-_ROLES: dict[store.ProgramName, tuple[ModelRole, ...]] = {
+_ROLES: dict[ProgramName, tuple[ModelRole, ...]] = {
     "agent": ("llm_model", "sub_llm_model"),
     "skills": ("decision_model",),
     "memory": ("decision_model",),
@@ -94,7 +94,7 @@ _STOP_SECONDS = 60.0
 
 
 @cache
-def builtin_rows(program: store.ProgramName) -> list[dict[str, Any]]:
+def builtin_rows(program: ProgramName) -> list[dict[str, Any]]:
     """The cases that ship with Fleet."""
     return datasets.read_dataset(
         (bundled("eval_datasets") / f"{program}.jsonl").read_bytes(), program
@@ -106,7 +106,7 @@ def experiment(settings: Settings) -> str:
     return f"{settings.mlflow_experiment}-optimization"
 
 
-def model_role(program: store.ProgramName) -> ModelRole:
+def model_role(program: ProgramName) -> ModelRole:
     """The setting that holds the model a program runs on."""
     return _ROLES[program][0]
 
@@ -168,7 +168,7 @@ async def start(db: store.SessionFactory, settings: Settings, request: Request) 
         return await store.start_optimization(session, run), job
 
 
-def _worker_settings(settings: Settings, program: store.ProgramName) -> dict[str, Any]:
+def _worker_settings(settings: Settings, program: ProgramName) -> dict[str, Any]:
     """Only the agent's cases need the workspace model key and a sandbox."""
     agent = program == "agent"
     disabled = "disabled"

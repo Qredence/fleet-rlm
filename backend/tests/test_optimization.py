@@ -7,6 +7,8 @@ import concurrent.futures
 import gc
 import io
 import json
+import subprocess
+import sys
 import threading
 import warnings
 from contextlib import asynccontextmanager, suppress
@@ -776,6 +778,32 @@ def _swallow(fn):
         fn()
 
 
+def test_worker_and_datasets_import_without_db_or_storage():
+    code = (
+        "import json, sys\n"
+        "import fleet_rlm.datasets\n"
+        "import fleet_rlm.optimize.programs\n"
+        "import fleet_rlm.optimize.specs\n"
+        "import fleet_rlm.optimize.worker\n"
+        "forbidden = (\n"
+        "    'fleet_rlm.db', 'fleet_rlm.optimize_runs', 'fleet_rlm.storage',\n"
+        "    'sqlalchemy', 'alembic', 'psycopg', 'boto3', 'botocore',\n"
+        ")\n"
+        "loaded = sorted(\n"
+        "    name for name in sys.modules\n"
+        "    if any(name == bad or name.startswith(f'{bad}.') for bad in forbidden)\n"
+        ")\n"
+        "print(json.dumps(loaded))\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(completed.stdout) == []
+
+
 def test_a_case_that_stops_with_an_error_scores_zero(settings, local_sandbox, monkeypatch):
     lm = PolicyLM()
     monkeypatch.setattr(llm, "role_lm", lambda *_, **__: lm)
@@ -789,7 +817,15 @@ def test_a_case_that_stops_with_an_error_scores_zero(settings, local_sandbox, mo
     monkeypatch.setattr(programs.AgentCases, "forward", forward)
     result, _ = _run(_job(settings, "agent", _agent_rows(), kind="evaluate"))
     assert result["cases"][0]["feedback"] == "The case stopped with an error."
+    assert result["cases"][0]["before"] == 0.0
     assert result["cases"][1]["feedback"] != result["cases"][0]["feedback"]
+
+    def fail_all(self, task, case_id):
+        raise RuntimeError("Every sandbox failed")
+
+    monkeypatch.setattr(programs.AgentCases, "forward", fail_all)
+    with pytest.raises(Exception, match="Execution cancelled due to errors"):
+        _run(_job(settings, "agent", _agent_rows(), kind="evaluate"))
 
 
 def test_reanchor_tunes_the_memory_gate(settings, monkeypatch):
