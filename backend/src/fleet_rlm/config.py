@@ -9,7 +9,15 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote, unquote_plus, urlsplit
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    Field,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 type ProviderDialect = Literal[
@@ -583,3 +591,37 @@ def _scrub_recursive(value: Any, ordered_extras: Sequence[str]) -> Any:
     if isinstance(value, tuple):
         return tuple(_scrub_recursive(item, ordered_extras) for item in value)
     return value
+
+
+ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class WorkspaceSettingsPatch(BaseModel, extra="forbid"):
+    """Fields to override. Null removes an override."""
+
+    llm_model: ModelName | None = None
+    sub_llm_model: ModelName | None = None
+    decision_model: ModelName | None = None
+    rlm_max_iters: RlmMaxIters | None = None
+    rlm_max_llm_calls: RlmMaxLlmCalls | None = None
+    rlm_max_depth: RlmMaxDepth | None = None
+    rlm_max_output_chars: RlmMaxOutputChars | None = None
+    history_max_turns: HistoryMaxTurns | None = None
+    history_max_chars: HistoryMaxChars | None = None
+    daytona_exec_timeout_seconds: ExecTimeoutSeconds | None = None
+
+    @field_validator(
+        "rlm_max_iters",
+        "rlm_max_llm_calls",
+        "rlm_max_depth",
+        "rlm_max_output_chars",
+        "history_max_turns",
+        "history_max_chars",
+        "daytona_exec_timeout_seconds",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_limits(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("must be an integer, not a boolean")
+        return value

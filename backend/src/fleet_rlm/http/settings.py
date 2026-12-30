@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from .. import db as store
 from .. import llm
 from ..accounts import SERVER_ACCOUNT, Account
-from ..config import ProviderDialect, Settings
+from ..config import ProviderDialect, Settings, WorkspaceSettingsPatch
 from ..runtime import Runtime
 from .access import AccountDep, AdminDep, PrincipalDep
 from .dependencies import RuntimeDep, display_endpoint_url, skill_registry
@@ -16,7 +16,6 @@ from .models import (
     CatalogModel,
     ChatModel,
     WorkspaceSettingsFields,
-    WorkspaceSettingsPatch,
     chat_model_label,
     effective_settings,
     primary_chat_model,
@@ -84,9 +83,11 @@ async def _workspace_settings_view(
     base = runtime.settings
     if account.owner is not None:
         # A user sees the workspace's limits with their own models.
-        base = llm.merge_settings(account.scope(base), dict.fromkeys(account.models, ""))
+        base = account.scope(base).model_copy(update=dict.fromkeys(account.models, ""))
+    effective = base.model_copy(update=overrides)
+    if account.owner is not None:
+        effective = effective.model_copy(update=account.models)
         overrides |= account.models
-    effective = llm.merge_settings(base, overrides)
     status = None
     if include_status:
         unclaimed = (

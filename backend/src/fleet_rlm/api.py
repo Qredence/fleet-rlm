@@ -174,6 +174,7 @@ app = FastAPI(
     max_body_size=1 * 1024 * 1024,
     exception_handlers={
         RequestValidationError: _invalid_request,
+        llm.InvalidWorkspaceSettings: _answer(409),
         ProjectError: _project_error,
         store.QuotaExceededError: _quota_exceeded,
         AccountNotReadyError: _answer(409),

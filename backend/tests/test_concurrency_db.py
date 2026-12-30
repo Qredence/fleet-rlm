@@ -1234,6 +1234,34 @@ async def test_choosing_and_deleting_a_provider_at_once_leaves_no_dangling_choic
         await _forget(postgres, user)
 
 
+async def test_concurrent_workspace_settings_edits_preserve_separate_fields(
+    postgres: SessionFactory,
+) -> None:
+    saved = await db.get_workspace_settings_overrides(postgres)
+    try:
+        await db.reset_workspace_settings_overrides(postgres)
+        await asyncio.gather(
+            db.update_workspace_settings_overrides(postgres, {"rlm_max_iters": 9}),
+            db.update_workspace_settings_overrides(postgres, {"history_max_turns": 6}),
+        )
+        assert await db.get_workspace_settings_overrides(postgres) == {
+            "rlm_max_iters": 9,
+            "history_max_turns": 6,
+        }
+        await asyncio.gather(
+            db.update_workspace_settings_overrides(postgres, {"rlm_max_depth": 3}),
+            db.update_workspace_settings_overrides(postgres, {"history_max_turns": None}),
+        )
+        assert await db.get_workspace_settings_overrides(postgres) == {
+            "rlm_max_iters": 9,
+            "rlm_max_depth": 3,
+        }
+    finally:
+        await db.reset_workspace_settings_overrides(postgres)
+        if saved:
+            await db.update_workspace_settings_overrides(postgres, saved)
+
+
 async def test_a_turn_freezes_the_users_models_instead_of_the_workspaces(postgres):
     user = _user()
     project = db.Project(name="Own keys")

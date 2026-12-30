@@ -44,7 +44,7 @@ from .gateway import (
     uses_env_neon_gateway,
 )
 from .resolution import (
-    EDITABLE_SETTINGS_FIELDS,
+    InvalidWorkspaceSettings,
     ProviderRow,
     cached_models,
     is_valid_decision_model_name,

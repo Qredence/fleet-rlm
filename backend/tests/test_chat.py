@@ -36,10 +36,11 @@ from support.workspace import PAYLOAD, OfflineStorage
 from fleet_rlm import agent, api, db, interpreter, skills, ui_stream, workspace_files
 from fleet_rlm import memory as memories_api
 from fleet_rlm import tools as tool_api
-from fleet_rlm.accounts import SERVER_ACCOUNT
+from fleet_rlm.accounts import SERVER_ACCOUNT, Account
 from fleet_rlm.config import Settings, scrub_secrets
 from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import dependencies
+from fleet_rlm.http import models as http_models
 from fleet_rlm.http import sessions as session_routes
 from fleet_rlm.http.turn import execution as turns
 from fleet_rlm.http.turn import workspace as turn_workspace
@@ -674,6 +675,102 @@ async def test_active_root_is_http_409(offline):
     assert response.headers["content-type"] == "application/json"
     offline.daytona.v2.get.assert_not_awaited()
     offline.finish.assert_not_awaited()
+
+
+@pytest.mark.parametrize("source", ["workspace_overrides", "settings_snapshot"])
+async def test_chat_rejects_invalid_workspace_settings_without_lm_call_or_stranded_run(
+    offline, monkeypatch, source
+):
+    secret = "sk-secret-invalid-setting-42"
+    if source == "workspace_overrides":
+        offline.store.workspace_overrides = {"rlm_max_iters": secret}
+    else:
+        original_start = offline.store.start_run
+
+        async def start_with_bad_snapshot(*args, **kwargs):
+            run = await original_start(*args, **kwargs)
+            run.settings_snapshot = {"rlm_max_iters": secret}
+            return run
+
+        monkeypatch.setattr(db, "start_run", start_with_bad_snapshot)
+
+    run_task = AsyncMock(side_effect=AssertionError("LM must not run with invalid settings"))
+    monkeypatch.setattr(agent, "run_workspace_task", run_task)
+    open_lm = AsyncMock(side_effect=AssertionError("LM must not open with invalid settings"))
+    monkeypatch.setattr(turns, "open_chat_model", open_lm)
+
+    response = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+    assert response.status_code == 200 and response.text.endswith("data: [DONE]\n\n")
+    frames = [
+        json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")
+    ]
+    error_frames = [frame for frame in frames if frame.get("type") == "error"]
+    assert error_frames
+    assert "Saved workspace settings are invalid. Reset Settings." in error_frames[0]["errorText"]
+    assert secret not in response.text
+    run_task.assert_not_awaited()
+    open_lm.assert_not_called()
+    offline.daytona.v2.get.assert_not_awaited()
+    offline.finish.assert_awaited_once()
+    assert offline.finish.await_args.kwargs["status"] == "failed"
+    assert offline.store.active_by_session == {}
+
+
+async def test_turn_keeps_pinned_settings_snapshot_and_personal_empty_model_sentinel(
+    offline, monkeypatch, tmp_path
+):
+    offline.store.workspace_overrides = {"rlm_max_iters": 12}
+    original_start = offline.store.start_run
+
+    async def admit_then_edit(*args, **kwargs):
+        run = await original_start(*args, **kwargs)
+        run.settings_snapshot = dict(offline.store.workspace_overrides)
+        # Simulate a Settings PATCH landing right after turn admission.
+        offline.store.workspace_overrides = {"rlm_max_iters": 30}
+        return run
+
+    seen_iters: list[int] = []
+
+    async def capture_task(workspace, *_args, **_kwargs):
+        seen_iters.append(workspace.settings.rlm_max_iters)
+        return dspy.Prediction(answer="Pinned", artifact_paths=[])
+
+    sandbox = LocalSandbox(tmp_path)
+    monkeypatch.setattr(db, "start_run", admit_then_edit)
+    monkeypatch.setattr(turn_workspace, "allocate_session_sandbox", AsyncMock(return_value=sandbox))
+    monkeypatch.setattr(turn_workspace, "prepare_sandbox", AsyncMock())
+    monkeypatch.setattr(agent, "run_workspace_task", capture_task)
+
+    response = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+    assert response.status_code == 200 and response.text.endswith("data: [DONE]\n\n")
+    assert seen_iters == [12]
+
+    # Personal accounts preserve the "" empty model sentinel in pinned settings_snapshot.
+    personal = Account(
+        owner="neon:user-1",
+        models={
+            "llm_model": "provider/p1/gpt",
+            "sub_llm_model": "provider/p1/gpt",
+            "decision_model": "",
+        },
+        daytona_api_key=None,
+        daytona_key_ciphertext=None,
+        daytona_project_id=None,
+        tavily_api_key=None,
+        image=None,
+    )
+    resolved = await http_models.effective_settings(
+        api.app.state.runtime,
+        personal,
+        snapshot={
+            "rlm_max_iters": 12,
+            "llm_model": "provider/p1/gpt",
+            "sub_llm_model": "provider/p1/gpt",
+            "decision_model": "",
+        },
+    )
+    assert resolved.rlm_max_iters == 12
+    assert resolved.decision_model == ""
 
 
 async def test_cancelled_workspace_probe_keeps_pending_reservation(offline, monkeypatch):

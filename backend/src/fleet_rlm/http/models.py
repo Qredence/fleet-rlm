@@ -5,13 +5,13 @@ import os
 import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Annotated, cast
+from typing import cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import dspy
 from fastapi import HTTPException
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel
 
 from .. import db as store
 from .. import llm
@@ -31,8 +31,6 @@ from ..config import (
 from ..llm import merge_settings
 from ..runtime import Runtime
 
-ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-
 
 class WorkspaceSettingsFields(BaseModel):
     # Empty for a user who has not chosen one yet.
@@ -46,21 +44,6 @@ class WorkspaceSettingsFields(BaseModel):
     history_max_turns: HistoryMaxTurns
     history_max_chars: HistoryMaxChars
     daytona_exec_timeout_seconds: ExecTimeoutSeconds
-
-
-class WorkspaceSettingsPatch(BaseModel, extra="forbid"):
-    """Fields to override. Null removes an override."""
-
-    llm_model: ModelName | None = None
-    sub_llm_model: ModelName | None = None
-    decision_model: ModelName | None = None
-    rlm_max_iters: RlmMaxIters | None = None
-    rlm_max_llm_calls: RlmMaxLlmCalls | None = None
-    rlm_max_depth: RlmMaxDepth | None = None
-    rlm_max_output_chars: RlmMaxOutputChars | None = None
-    history_max_turns: HistoryMaxTurns | None = None
-    history_max_chars: HistoryMaxChars | None = None
-    daytona_exec_timeout_seconds: ExecTimeoutSeconds | None = None
 
 
 class CatalogModel(BaseModel):
@@ -86,8 +69,17 @@ async def effective_settings(
     """
     if snapshot is None:
         overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
-        snapshot = {**overrides, **account.models}
-    return account.scope(merge_settings(runtime.settings, snapshot))
+        effective = merge_settings(runtime.settings, overrides)
+        return account.scope(effective.model_copy(update=account.models))
+    empty_models = {
+        role: ""
+        for role in account.models
+        if account.owner is not None and snapshot.get(role) == ""
+    }
+    effective = merge_settings(
+        runtime.settings, {k: v for k, v in snapshot.items() if k not in empty_models}
+    )
+    return account.scope(effective.model_copy(update=empty_models))
 
 
 async def _usable_override(runtime: Runtime, account: Account, override: str | None) -> str | None:
