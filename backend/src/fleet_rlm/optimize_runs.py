@@ -164,16 +164,20 @@ async def start(db: store.SessionFactory, settings: Settings, request: Request) 
         )
     for role in _ROLES[request.program]:
         if role in registered:
+            if (provider := registered[role]) is None:
+                raise ValueError("The selected provider no longer exists")
+            chosen = llm.parse_provider_model(getattr(settings, role))
+            assert chosen is not None  # `registered` holds only provider choices.
             job.providers[role] = await asyncio.to_thread(
-                _credential, settings, role, registered[role]
+                llm.resolve_provider_role_config, settings, provider, chosen[1]
             )
-        elif env_role := await asyncio.to_thread(
-            llm.resolve_env_role_config,
-            settings,
-            role,
-            allow_floating_expansion=(request.kind != "optimize"),
-        ):
-            job.providers[role] = env_role
+        else:
+            job.providers[role] = await asyncio.to_thread(
+                llm.resolve_env_role_config,
+                settings,
+                role,
+                allow_floating_expansion=(request.kind != "optimize"),
+            )
     run = store.OptimizationRun(
         program=request.program,
         kind=request.kind,
@@ -188,38 +192,12 @@ async def start(db: store.SessionFactory, settings: Settings, request: Request) 
         return await store.start_optimization(session, run), job
 
 
-def _credential(
-    settings: Settings, role: ModelRole, provider: store.LLMProvider | None
-) -> llm.RoleModelConfig:
-    if provider is None:
-        raise ValueError("The selected provider no longer exists")
-    base = provider.base_url
-    if base:
-        base = llm.validate_endpoint_url(base, allow_private=settings.allow_private_llm_endpoints)
-    encrypted = provider.api_key_ciphertext
-    parsed = llm.parse_provider_model(getattr(settings, role))
-    assert parsed is not None
-    spec = llm.ProviderSpec(
-        name=provider.name,
-        dialect=provider.dialect,
-        credential_source=provider.credential_source,
-        api_mode=provider.api_mode,
-        base_url=base,
-        api_key=None
-        if provider.credential_source == "branch_env"
-        else (llm.decrypt_secret(encrypted, settings) if encrypted else llm.KEYLESS_API_KEY),
-        cached_models=tuple(
-            llm.ProviderModel.model_validate(item) for item in provider.cached_models_json or []
-        ),
-    )
-    return llm.resolve_provider_role_config(settings, spec, parsed[1])
-
-
 def _worker_settings(settings: Settings, program: store.ProgramName) -> dict[str, Any]:
     """Only the agent's cases need the workspace model key and a sandbox."""
     agent = program == "agent"
     disabled = "disabled"
-    # Preserve the empty key for local gateways so settings_lm uses the same placeholder as chat.
+    # The job's providers carry the keys its models use. The worker still needs the workspace key
+    # to remove it from traces, and an empty key is valid only beside a custom address.
     use_workspace_key = agent and (settings.llm_api_key_value or settings.llm_base_url)
     return settings.model_dump(mode="json", include=_WORKER_SETTINGS) | {
         "mlflow_experiment": experiment(settings),
@@ -233,10 +211,10 @@ def _worker_settings(settings: Settings, program: store.ProgramName) -> dict[str
 
 def _worker_env(job: Job) -> dict[str, str]:
     env = {key: os.environ[key] for key in _WORKER_ENVIRONMENT if key in os.environ}
-    # DSPy reads this key itself when the decision model is not a registered provider's.
-    if job.program != "agent" and "decision_model" not in job.providers:
-        if key := os.environ.get("TYPESAFE_API_KEY"):
-            env["TYPESAFE_API_KEY"] = key
+    # A `.env` decision model has no key of its own. DSPy reads this one for it.
+    decision = job.providers.get("decision_model")
+    if decision and decision.api_key is None and (key := os.environ.get("TYPESAFE_API_KEY")):
+        env["TYPESAFE_API_KEY"] = key
     paths = [str(BACKEND_ROOT / "src"), *filter(None, [env.get("PYTHONPATH")])]
     return env | {"PYTHONPATH": os.pathsep.join(paths), "PYTHONUNBUFFERED": "1"}
 

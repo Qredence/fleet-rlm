@@ -1,10 +1,11 @@
-"""Pure model and workspace-settings resolution shared across API, CLI, and optimizer."""
+"""Turn a model choice, from settings or a saved provider, into what `role_lm` builds from."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
+
+import dspy
 
 from ..config import (
     ProviderApiMode,
@@ -13,12 +14,18 @@ from ..config import (
     ReasoningEffort,
     Settings,
 )
-from .catalog import ProviderModel
-from .factory import KEYLESS_API_KEY, RoleModelConfig, resolve_env_gateway_route
+from .catalog import ProviderModel, discover_gateway_decision_model_sync
+from .credentials import decrypt_secret
+from .dialects import KEYLESS_API_KEY, PROVIDER_DIALECTS
+from .endpoints import validate_endpoint_url
+from .factory import RoleModelConfig, role_lm
 from .gateway import (
     WorkspaceModelRole,
+    cached_gateway_decision_model,
     compile_gateway_route,
+    is_floating_jev_model,
     is_neon_jev_model,
+    uses_env_neon_gateway,
 )
 
 EDITABLE_SETTINGS_FIELDS = frozenset(
@@ -37,17 +44,16 @@ EDITABLE_SETTINGS_FIELDS = frozenset(
 )
 
 
-@dataclass(frozen=True, slots=True)
-class ProviderSpec:
-    """Pure, DB-free projection of a registered provider row."""
+class ProviderRow(Protocol):
+    """What resolution reads from a saved provider."""
 
     name: str
     dialect: ProviderDialect
-    credential_source: ProviderCredentialSource = "explicit"
-    api_mode: ProviderApiMode = "auto"
-    base_url: str | None = None
-    api_key: str | None = None
-    cached_models: tuple[ProviderModel, ...] = ()
+    credential_source: ProviderCredentialSource
+    api_mode: ProviderApiMode
+    base_url: str | None
+    api_key_ciphertext: str | None
+    cached_models_json: list[Any] | None
 
 
 def sanitize_overrides(raw: Mapping[str, Any]) -> dict[str, Any]:
@@ -93,48 +99,55 @@ def resolve_provider_credentials(
     return base_url, api_key
 
 
-def _cached_endpoints(models: tuple[ProviderModel, ...], model_name: str) -> tuple[str, ...]:
-    for item in models:
-        if item.id == model_name:
-            return item.endpoints
-    return ()
+def cached_models(provider: ProviderRow) -> list[ProviderModel]:
+    return [ProviderModel.model_validate(model) for model in provider.cached_models_json or []]
 
 
 def resolve_provider_role_config(
     settings: Settings,
-    provider: ProviderSpec,
+    provider: ProviderRow,
     model_name: str,
     *,
+    user_owned: bool = False,
+    include_secret: bool = True,
     reasoning_effort: ReasoningEffort | None = None,
 ) -> RoleModelConfig:
-    """Resolve a registered provider + model into a concrete RoleModelConfig for build_dspy_lm."""
+    """Resolve one of a saved provider's models.
+
+    A custom address is checked against private networks, which resolves its name.
+    """
+    base_url = provider.base_url
+    if user_owned:
+        # Name the official address. DSPy would otherwise send the user's key wherever the
+        # server's environment points, such as OPENAI_BASE_URL.
+        base_url = PROVIDER_DIALECTS[provider.dialect].default_base_url
+    elif base_url:
+        base_url = validate_endpoint_url(
+            base_url, allow_private=settings.allow_private_llm_endpoints
+        )
+    api_key = None
+    if (
+        include_secret
+        and provider.api_key_ciphertext
+        and provider.credential_source != "branch_env"
+    ):
+        api_key = decrypt_secret(provider.api_key_ciphertext, settings)
     base_url, api_key = resolve_provider_credentials(
-        settings,
-        provider.dialect,
-        provider.credential_source,
-        provider.base_url,
-        provider.api_key,
+        settings, provider.dialect, provider.credential_source, base_url, api_key
     )
-    if provider.dialect == "neon_ai_gateway":
+    dialect, api_mode, model = provider.dialect, provider.api_mode, model_name
+    if dialect == "neon_ai_gateway":
         if not base_url:
             raise ValueError("Neon AI Gateway provider requires a base URL or branch environment")
-        endpoints = _cached_endpoints(provider.cached_models, model_name)
-        route_model, resolved_mode, compiled_base = compile_gateway_route(
-            base_url, model_name, provider.api_mode, endpoints
+        endpoints = next(
+            (item.endpoints for item in cached_models(provider) if item.id == model_name), ()
         )
-        return RoleModelConfig(
-            model=route_model,
-            dialect=None,
-            api_mode=resolved_mode,
-            api_key=api_key or KEYLESS_API_KEY,
-            base_url=compiled_base,
-            provider_name=provider.name,
-            reasoning_effort=reasoning_effort,
-        )
+        model, api_mode, base_url = compile_gateway_route(base_url, model, api_mode, endpoints)
+        dialect = None
     return RoleModelConfig(
-        model=model_name,
-        dialect=provider.dialect,
-        api_mode=provider.api_mode,
+        model=model,
+        dialect=dialect,
+        api_mode=api_mode,
         api_key=api_key or KEYLESS_API_KEY,
         base_url=base_url,
         provider_name=provider.name,
@@ -149,23 +162,74 @@ def resolve_env_role_config(
     *,
     reasoning_effort: ReasoningEffort | None = None,
     allow_floating_expansion: bool = True,
-) -> RoleModelConfig | None:
-    """Compile an env-bound Neon AI Gateway RoleModelConfig, or return None for standard env LMs."""
-    route = resolve_env_gateway_route(
-        settings, role, model_name, allow_floating_expansion=allow_floating_expansion
-    )
-    if route is None:
-        return None
-    route_model, resolved_mode, compiled_base, token = route
+    allow_sync_discovery: bool = True,
+) -> RoleModelConfig:
+    """Resolve a model named by the server's settings or by a thread."""
+    name = model_name or getattr(settings, role)
+    if uses_env_neon_gateway(settings, role):
+        assert settings.neon_ai_gateway_base_url is not None
+        assert settings.neon_ai_gateway_token is not None
+        host = settings.neon_ai_gateway_base_url
+        token = settings.neon_ai_gateway_token.get_secret_value().strip()
+        if role == "decision_model" and allow_floating_expansion and is_floating_jev_model(name):
+            discovered = cached_gateway_decision_model(host)
+            if not discovered and allow_sync_discovery:
+                discovered = discover_gateway_decision_model_sync(host, token)
+            name = discovered or name
+        model, api_mode, base_url = compile_gateway_route(host, name)
+        return RoleModelConfig(
+            model=model,
+            api_mode=api_mode,
+            api_key=token,
+            base_url=base_url,
+            provider_name="Neon AI Gateway",
+            reasoning_effort=reasoning_effort,
+        )
+    if role == "decision_model":
+        # No key: DSPy reads TYPESAFE_API_KEY itself.
+        return RoleModelConfig(model=name, reasoning_effort=reasoning_effort)
+    api_mode: ProviderApiMode = "auto"
+    api_key, base_url = settings.llm_api_key_value, settings.llm_base_url
+    if base_url:
+        api_key = api_key or KEYLESS_API_KEY
+        if name.lower().startswith(("openai/", "openai:")):
+            # OpenAI-compatible gateways reject Responses history, so multi-step RLM turns use
+            # Chat. DSPy applies the model type to the slash form only.
+            name, api_mode = f"openai/{name[7:]}", "chat"
+    if name.startswith("vllm/"):
+        name = f"vllm:{name[5:]}"  # DSPy has no slash form for vLLM.
     return RoleModelConfig(
-        model=route_model,
-        dialect=None,
-        api_mode=resolved_mode,
-        api_key=token,
-        base_url=compiled_base,
-        provider_name="Neon AI Gateway",
+        model=name,
+        api_mode=api_mode,
+        api_key=api_key,
+        base_url=base_url,
         reasoning_effort=reasoning_effort,
     )
+
+
+def settings_lm(
+    settings: Settings, name: str, *, reasoning_effort: ReasoningEffort | None = None
+) -> dspy.LM:
+    """A chat model named by the server's settings or by a thread."""
+    config = resolve_env_role_config(settings, "llm_model", name, reasoning_effort=reasoning_effort)
+    return role_lm(config, settings=settings)
+
+
+def resolve_decision_lm(
+    settings: Settings,
+    decision_lm: dspy.BaseLM | None = None,
+    *,
+    allow_sync_discovery: bool = True,
+) -> dspy.BaseLM:
+    if decision_lm is not None:
+        return decision_lm
+    current = getattr(dspy.settings, "lm", None)
+    if current is not None and getattr(current, "model", None) == settings.decision_model:
+        return current
+    config = resolve_env_role_config(
+        settings, "decision_model", allow_sync_discovery=allow_sync_discovery
+    )
+    return role_lm(config, settings=settings, gate=True, allow_prompt_cache=False)
 
 
 def is_valid_decision_model_name(model: str, *, allow_neon_gateway: bool = False) -> bool:

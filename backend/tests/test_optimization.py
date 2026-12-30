@@ -253,6 +253,10 @@ EXACT_MODEL = "typesafe:jev-1.14.0"
 
 
 def _job(settings, program, rows, *, kind="optimize", **extra) -> Job:
+    roles = optimize_runs._ROLES[program]
+    extra.setdefault(
+        "providers", {role: llm.resolve_env_role_config(settings, role) for role in roles}
+    )
     return Job(
         program=program,
         kind=kind,
@@ -335,7 +339,7 @@ def _agent_rows() -> list[dict[str, Any]]:
 
 def test_gepa_improves_the_agent_through_the_chat_code(settings, local_sandbox, monkeypatch):
     lm, gepa = PolicyLM(), dspy.GEPA
-    monkeypatch.setattr(llm, "settings_lm", lambda *_: lm)
+    monkeypatch.setattr(llm, "role_lm", lambda *_, **__: lm)
     monkeypatch.setattr(
         dspy, "GEPA", lambda **options: gepa(**options | {"auto": None, "max_metric_calls": 12})
     )
@@ -517,7 +521,7 @@ def _swallow(fn):
 
 def test_a_case_that_stops_with_an_error_scores_zero(settings, local_sandbox, monkeypatch):
     lm = PolicyLM()
-    monkeypatch.setattr(llm, "settings_lm", lambda *_: lm)
+    monkeypatch.setattr(llm, "role_lm", lambda *_, **__: lm)
     solve = programs.AgentCases.forward
 
     def forward(self, task, case_id):
@@ -621,7 +625,7 @@ def test_the_worker_gets_no_storage_or_database_access(settings, monkeypatch):
         assert not {"FLEET_DATABASE_URL", "AWS_SECRET_ACCESS_KEY"} & set(
             optimize_runs._worker_env(job)
         )
-    gate.providers["decision_model"] = llm.RoleModelConfig(model="jev-1.14.0")
+    gate.providers["decision_model"] = llm.RoleModelConfig(model="jev-1.14.0", api_key="own")
     assert "TYPESAFE_API_KEY" not in optimize_runs._worker_env(gate)
 
 

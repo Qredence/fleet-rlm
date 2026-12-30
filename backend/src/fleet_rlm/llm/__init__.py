@@ -14,13 +14,11 @@ from .credentials import (
     encryption_configured,
     mask_secret_hint,
 )
-from .dialects import PROVIDER_DIALECTS
+from .dialects import KEYLESS_API_KEY, PROVIDER_DIALECTS
 from .endpoints import EndpointValidationError, validate_endpoint_url
 from .factory import (
-    KEYLESS_API_KEY,
     OwnedLMs,
     RoleModelConfig,
-    build_dspy_lm,
     close_lm,
     drain_pending_lm_closes,
     is_ambient_lm,
@@ -29,15 +27,13 @@ from .factory import (
     iter_error_chain,
     optimizer_secrets,
     parse_provider_model,
-    resolve_decision_lm,
-    resolve_env_gateway_route,
     resolve_lm15_route,
     role_lm,
-    settings_lm,
 )
 from .gateway import (
     NEON_GATEWAY_PROVIDERS,
     GatewayBillingError,
+    WorkspaceModelRole,
     cached_gateway_decision_model,
     compile_gateway_route,
     ensure_neon_gateway_providers,
@@ -49,12 +45,15 @@ from .gateway import (
 )
 from .resolution import (
     EDITABLE_SETTINGS_FIELDS,
-    ProviderSpec,
+    ProviderRow,
+    cached_models,
     is_valid_decision_model_name,
     merge_settings,
     resolve_branch_gateway_credentials,
+    resolve_decision_lm,
     resolve_env_role_config,
     resolve_provider_credentials,
     resolve_provider_role_config,
     sanitize_overrides,
+    settings_lm,
 )

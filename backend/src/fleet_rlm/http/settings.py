@@ -17,7 +17,6 @@ from .models import (
     ChatModel,
     WorkspaceSettingsFields,
     WorkspaceSettingsPatch,
-    cached_models,
     chat_model_label,
     effective_settings,
     primary_chat_model,
@@ -133,7 +132,7 @@ async def list_models(runtime: RuntimeDep, response: Response, account: AccountD
     for provider in await store.list_llm_providers(runtime.sessionmaker, owner=account.owner):
         roles: dict[str, llm.ModelRoleKind] = {
             model.id: ("decision" if provider.dialect == "typesafe" else model.role)
-            for model in cached_models(provider)
+            for model in llm.cached_models(provider)
         }
         if provider.default_model and provider.default_model not in roles:
             roles[provider.default_model] = (
