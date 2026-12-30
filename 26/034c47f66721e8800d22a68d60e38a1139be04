@@ -1,0 +1,18 @@
+backend/src/fleet_rlm/datasets/rows.py
+  h_f276322eb5eb9f 165-171
+backend/src/fleet_rlm/evals/judge.py
+  h_f276322eb5eb9f 3,5,9,30-51,74
+backend/tests/test_optimization.py
+  h_f276322eb5eb9f 106-110,435,449-451
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "26034c47f66721e8800d22a68d60e38a1139be04",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
