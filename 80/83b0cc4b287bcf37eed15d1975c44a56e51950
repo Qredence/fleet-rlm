@@ -1,0 +1,30 @@
+backend/src/fleet_rlm/activity.py
+  h_f276322eb5eb9f 16,249-254,318-323,358-366,371,382-387,408
+backend/src/fleet_rlm/config.py
+  h_f276322eb5eb9f 209-229,324-331
+backend/src/fleet_rlm/http/memories.py
+  h_f276322eb5eb9f 23,437,480-481
+backend/src/fleet_rlm/http/models.py
+  h_f276322eb5eb9f 8,151-152,155-156,160,226,231,249-253,256-257,261,397-402
+backend/src/fleet_rlm/http/turn/memories.py
+  h_f276322eb5eb9f 15,70,104-113,122-158,160-165,167
+backend/src/fleet_rlm/http/turn/state.py
+  h_f276322eb5eb9f 4,11-21,28,118-131,134-147,149-163,165-188,190-191,193-231,243-250
+backend/src/fleet_rlm/llm/__init__.py
+  h_f276322eb5eb9f 21,25,27-28
+backend/src/fleet_rlm/llm/factory.py
+  h_f276322eb5eb9f 5-6,8-9,128-161,173-219,266-345,368,370,372,415,427-428,430-434,440,449-450,455-459,474-488,495-497
+backend/tests/test_providers.py
+  h_f276322eb5eb9f 31,562,1395-1744
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8083b0cc4b287bcf37eed15d1975c44a56e51950",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
