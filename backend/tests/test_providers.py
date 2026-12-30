@@ -1223,16 +1223,41 @@ async def test_gateway_credentials_and_billing(offline, providers, monkeypatch):
         assert dlm.kwargs["api_key"] == GATEWAY_TOKEN
 
 
-async def test_invalid_stored_workspace_settings_can_be_reset(offline):
-    offline.store.workspace_overrides = {"rlm_max_iters": "private invalid value"}
+@pytest.mark.parametrize(
+    "invalid", [{"rlm_max_iters": "private invalid value"}, ["private invalid value"]]
+)
+async def test_invalid_stored_workspace_settings_can_be_reset(offline, invalid):
+    offline.store.workspace_overrides = invalid
     response = await offline.client.get("/api/settings")
     assert response.status_code == 409
     assert "Reset Settings" in response.json()["detail"]
     assert "private invalid value" not in response.text
 
+    rejected = await offline.client.patch("/api/settings", json={"history_max_turns": 6})
+    assert rejected.status_code == 409
+    assert offline.store.workspace_overrides == invalid
+
     reset = await offline.client.delete("/api/settings")
     assert reset.status_code == 200
     assert reset.json()["overrides"] == {}
+
+
+async def test_workspace_settings_upsert_validates_before_committing():
+    transaction = AsyncMock()
+    execute = AsyncMock(
+        return_value=SimpleNamespace(
+            scalar_one=lambda: {"rlm_max_iters": "invalid", "history_max_turns": 6}
+        )
+    )
+    transaction.__aenter__.return_value = SimpleNamespace(execute=execute)
+
+    with pytest.raises(llm.InvalidWorkspaceSettings, match="Reset Settings"):
+        await db.update_workspace_settings_overrides(
+            SimpleNamespace(begin=lambda: transaction), {"history_max_turns": 6}
+        )
+
+    execute.assert_awaited_once()
+    assert transaction.__aexit__.await_args.args[0] is llm.InvalidWorkspaceSettings
 
 
 async def test_sanitize_overrides_and_cli_reject_invalid_values_without_leaking_secrets(
@@ -1931,11 +1956,30 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     assert (await offline.client.get(f"{offline.base}/chat-model")).status_code == 409
 
     llm.invalidate_gateway_cache(gateway_host)
-    session.model_override = "claude-sonnet-5-5"
+    session.model_override = "vendor/reasoning-1"
+    discover = AsyncMock(side_effect=ProviderProbeError("Temporarily unavailable"))
+    monkeypatch.setattr(llm, "list_models", discover)
+    assert (await offline.client.get(f"{offline.base}/chat-model")).status_code == 503
+    discover.assert_awaited_once_with("neon_ai_gateway", gateway_host, "gw-env-token")
+
+    async def discover_responses_model(*_args):
+        llm.record_gateway_models(gateway_host, [("vendor/reasoning-1", ("/openai/v1/responses",))])
+        return []
+
+    discover.side_effect = discover_responses_model
     cold_ok = await offline.client.get(f"{offline.base}/chat-model")
     assert cold_ok.status_code == 200
-    assert cold_ok.json()["id"] == "claude-sonnet-5-5"
+    assert cold_ok.json()["id"] == "vendor/reasoning-1"
+    # Use the actual model factory for this assertion instead of the offline fixture's LM.
+    with monkeypatch.context() as routing:
+        routing.setattr(llm, "settings_lm", settings_lm)
+        async with http_models.open_chat_model(
+            runtime, SERVER_ACCOUNT, gateway_settings, session.model_override
+        ) as (model, _):
+            assert model.kwargs["api_base"] == f"{gateway_host}/openai/v1"
+    assert discover.await_count == 2
 
+    llm.invalidate_gateway_cache(gateway_host)
     session.model_override = "typesafeai-jev-1-14-0"
     cold_bad = await offline.client.get(f"{offline.base}/chat-model")
     assert cold_bad.status_code == 409
@@ -1977,6 +2021,11 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     monkeypatch.setattr(runtime, "settings", mixed_direct)
     mixed_catalog = (await offline.client.get("/api/settings/models")).json()
     assert [item["id"] for item in mixed_catalog["models"]] == ["openai/gpt-5-mini"]
+    sub_catalog = (
+        await offline.client.get("/api/settings/models", params={"role": "sub_llm_model"})
+    ).json()
+    assert sub_catalog["workspace_default"] == "anthropic/claude-haiku-4-5"
+    assert [item["id"] for item in sub_catalog["models"]] == ["anthropic/claude-haiku-4-5"]
     monkeypatch.setattr(runtime, "settings", direct_settings)
 
     # Generic prefixes map dialect to None; custom llm_base_url maps to openai_compatible.
@@ -2034,7 +2083,7 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
         resp = await offline.client.patch(offline.base, json={"model_override": bad_override})
         assert resp.status_code == 422, bad_override
 
-    session.model_override = "openai/gpt-retired"
+    session.model_override = "anthropic/claude-sonnet-4-6"
     chat_model_409 = await offline.client.get(f"{offline.base}/chat-model")
     assert chat_model_409.status_code == 409
     assert "Reset it to Default model" in chat_model_409.json()["detail"]
@@ -2045,8 +2094,29 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     )
     assert chat_409.status_code == 409
     assert "Reset it to Default model" in chat_409.json()["detail"]
-    assert session.model_override == "openai/gpt-retired"  # Preserved for UI reset.
+    assert session.model_override == "anthropic/claude-sonnet-4-6"  # Preserved for UI reset.
     offline.finish.assert_not_awaited()
+
+    # A model selected while it was an effective sub-model remains a valid thread pin.
+    prior_model = "openai/gpt-4.1-mini"
+    assert (
+        await offline.client.patch("/api/settings", json={"sub_llm_model": prior_model})
+    ).status_code == 200
+    assert (
+        await offline.client.get("/api/settings/chat-model", params={"model": prior_model})
+    ).status_code == 200
+    session.model_override = prior_model
+    assert (
+        await offline.client.patch("/api/settings", json={"sub_llm_model": None})
+    ).status_code == 200
+    metadata = await offline.client.get(f"{offline.base}/chat-model")
+    assert metadata.json()["id"] == prior_model
+    assert (
+        await offline.client.post(
+            f"{offline.base}/chat",
+            json={"messages": [{"role": "user", "parts": [{"type": "text", "text": "Hi"}]}]},
+        )
+    ).status_code == 200
 
     # 5. CLI optimization rejects incompatible model/role combinations before touching DB slots.
     engine = SimpleNamespace(dispose=AsyncMock())

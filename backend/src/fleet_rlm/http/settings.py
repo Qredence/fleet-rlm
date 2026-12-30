@@ -14,6 +14,7 @@ from fleet_rlm.http.dependencies import RuntimeDep, display_endpoint_url, skill_
 from fleet_rlm.http.models import (
     CatalogModel,
     ChatModel,
+    ChatModelRole,
     WorkspaceSettingsFields,
     chat_model_label,
     effective_settings,
@@ -129,7 +130,9 @@ async def _workspace_settings_view(
 
 
 @router.get("/models")
-async def list_models(runtime: RuntimeDep, response: Response, account: AccountDep) -> ModelCatalog:
+async def list_models(
+    runtime: RuntimeDep, response: Response, account: AccountDep, role: ChatModelRole = "llm_model"
+) -> ModelCatalog:
     """List configured environment models and available registered provider models."""
     effective = await effective_settings(runtime, account)
     response.headers["Cache-Control"] = "private, no-store"
@@ -142,7 +145,9 @@ async def list_models(runtime: RuntimeDep, response: Response, account: AccountD
                 provider=provider_label,
                 dialect=dialect,
             )
-            for name, provider_label, dialect in env_chat_models(runtime, effective)
+            for name, provider_label, dialect in await env_chat_models(
+                runtime.settings, effective, role
+            )
         )
     for provider in await store.list_llm_providers(runtime.sessionmaker, owner=account.owner):
         roles: dict[str, llm.ModelRoleKind] = {
@@ -169,7 +174,7 @@ async def list_models(runtime: RuntimeDep, response: Response, account: AccountD
             )
             for name, role in roles.items()
         )
-    return ModelCatalog(workspace_default=effective.llm_model, models=models)
+    return ModelCatalog(workspace_default=getattr(effective, role), models=models)
 
 
 @router.get("/chat-model")

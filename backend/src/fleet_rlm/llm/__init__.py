@@ -58,5 +58,6 @@ from fleet_rlm.llm.resolution import (
     resolve_provider_role_config,
     sanitize_overrides,
     settings_lm,
+    settings_object,
     validate_env_model,
 )

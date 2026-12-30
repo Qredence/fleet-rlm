@@ -50,18 +50,30 @@ class ProviderRow(Protocol):
 class InvalidWorkspaceSettings(ValueError):
     """Saved workspace overrides cannot be applied."""
 
+    def __init__(
+        self, detail: str = "Saved workspace settings are invalid. Reset Settings."
+    ) -> None:
+        super().__init__(detail)
 
-def sanitize_overrides(raw: Mapping[str, Any]) -> dict[str, Any]:
-    values = {key: raw[key] for key in WorkspaceSettingsPatch.model_fields if key in raw}
+
+def settings_object(raw: object) -> Mapping[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise InvalidWorkspaceSettings()
+    return raw
+
+
+def sanitize_overrides(raw: object) -> dict[str, Any]:
+    overrides = settings_object(raw)
+    values = {
+        key: overrides[key] for key in WorkspaceSettingsPatch.model_fields if key in overrides
+    }
     try:
         return WorkspaceSettingsPatch.model_validate(values).model_dump(exclude_none=True)
     except ValidationError:
-        raise InvalidWorkspaceSettings(
-            "Saved workspace settings are invalid. Reset Settings."
-        ) from None
+        raise InvalidWorkspaceSettings() from None
 
 
-def merge_settings(base: Settings, overrides: Mapping[str, Any]) -> Settings:
+def merge_settings(base: Settings, overrides: object) -> Settings:
     clean = sanitize_overrides(overrides)
     return base.model_copy(update=clean) if clean else base
 

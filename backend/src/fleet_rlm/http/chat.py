@@ -21,7 +21,7 @@ from fleet_rlm.config import Settings
 from fleet_rlm.db import projects as project_store
 from fleet_rlm.http.access import AccountDep, PrincipalDep
 from fleet_rlm.http.dependencies import RuntimeDep, skill_registry
-from fleet_rlm.http.models import effective_settings, ensure_usable_override
+from fleet_rlm.http.models import ensure_usable_env_override
 from fleet_rlm.http.turn import Turn, TurnExecution, TurnPermit, finish_turn
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.sandbox_image import require_user_sandbox
@@ -121,9 +121,7 @@ async def _prepare_turn(
         and account.owner is None
         and not member.model_override.startswith("provider/")
     ):
-        await ensure_usable_override(
-            runtime, account, await effective_settings(runtime, account), member.model_override
-        )
+        await ensure_usable_env_override(runtime.settings, member.model_override)
     await require_user_sandbox(runtime, account)
     settings = account.scope(runtime.settings)
     permit = await _acquire_turn_permit(request, runtime.turn_semaphore)

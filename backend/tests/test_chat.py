@@ -678,18 +678,20 @@ async def test_active_root_is_http_409(offline):
 
 
 @pytest.mark.parametrize("source", ["workspace_overrides", "settings_snapshot"])
+@pytest.mark.parametrize("invalid_object", [False, True])
 async def test_chat_rejects_invalid_workspace_settings_without_lm_call_or_stranded_run(
-    offline, monkeypatch, source
+    offline, monkeypatch, source, invalid_object
 ):
     secret = "sk-secret-invalid-setting-42"
+    invalid = [secret] if invalid_object else {"rlm_max_iters": secret}
     if source == "workspace_overrides":
-        offline.store.workspace_overrides = {"rlm_max_iters": secret}
+        offline.store.workspace_overrides = invalid
     else:
         original_start = offline.store.start_run
 
         async def start_with_bad_snapshot(*args, **kwargs):
             run = await original_start(*args, **kwargs)
-            run.settings_snapshot = {"rlm_max_iters": secret}
+            run.settings_snapshot = invalid
             return run
 
         monkeypatch.setattr(db, "start_run", start_with_bad_snapshot)

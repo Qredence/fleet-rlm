@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 from pydantic import SecretStr
 
-from fleet_rlm import api, db
+from fleet_rlm import api, db, llm
 from fleet_rlm.auth import AuthError, Principal
 from fleet_rlm.config import WORKSPACE_USER_ID
 from fleet_rlm.db import StagedFile, StoredObject
@@ -491,20 +491,19 @@ class OfflineStore:
 
     async def get_workspace_overrides(self, _sessionmaker):
         async with self():
-            return dict(self.workspace_overrides)
+            return dict(llm.settings_object(self.workspace_overrides))
 
     async def update_workspace_overrides(self, _sessionmaker, changes):
         async with self():
-            for key, value in changes.items():
-                if value is None:
-                    self.workspace_overrides.pop(key, None)
-                else:
-                    self.workspace_overrides[key] = value
-            return dict(self.workspace_overrides)
+            merged = dict(llm.settings_object(self.workspace_overrides)) | changes
+            updated = {key: value for key, value in merged.items() if value is not None}
+            validated = llm.sanitize_overrides(updated)
+            self.workspace_overrides = updated
+            return validated
 
     async def reset_workspace_overrides(self, _sessionmaker):
         async with self():
-            self.workspace_overrides.clear()
+            self.workspace_overrides = {}
             return {}
 
 
