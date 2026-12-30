@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any, Protocol
 
 import dspy
+from pydantic import ValidationError
 
 from ..config import (
     ProviderApiMode,
@@ -13,6 +14,7 @@ from ..config import (
     ProviderDialect,
     ReasoningEffort,
     Settings,
+    WorkspaceSettingsPatch,
 )
 from .catalog import ProviderModel, discover_gateway_decision_model_sync
 from .credentials import decrypt_secret
@@ -28,21 +30,6 @@ from .gateway import (
     uses_env_neon_gateway,
 )
 
-EDITABLE_SETTINGS_FIELDS = frozenset(
-    {
-        "llm_model",
-        "sub_llm_model",
-        "decision_model",
-        "rlm_max_iters",
-        "rlm_max_llm_calls",
-        "rlm_max_depth",
-        "rlm_max_output_chars",
-        "history_max_turns",
-        "history_max_chars",
-        "daytona_exec_timeout_seconds",
-    }
-)
-
 
 class ProviderRow(Protocol):
     """What resolution reads from a saved provider."""
@@ -56,12 +43,18 @@ class ProviderRow(Protocol):
     cached_models_json: list[Any] | None
 
 
+class InvalidWorkspaceSettings(ValueError):
+    """Saved workspace overrides cannot be applied."""
+
+
 def sanitize_overrides(raw: Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        key: value
-        for key, value in raw.items()
-        if key in EDITABLE_SETTINGS_FIELDS and value is not None
-    }
+    values = {key: raw[key] for key in WorkspaceSettingsPatch.model_fields if key in raw}
+    try:
+        return WorkspaceSettingsPatch.model_validate(values).model_dump(exclude_none=True)
+    except ValidationError:
+        raise InvalidWorkspaceSettings(
+            "Saved workspace settings are invalid. Reset Settings."
+        ) from None
 
 
 def merge_settings(base: Settings, overrides: Mapping[str, Any]) -> Settings:

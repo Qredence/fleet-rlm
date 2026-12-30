@@ -1223,6 +1223,18 @@ async def test_gateway_credentials_and_billing(offline, providers, monkeypatch):
         assert dlm.kwargs["api_key"] == GATEWAY_TOKEN
 
 
+async def test_invalid_stored_workspace_settings_can_be_reset(offline):
+    offline.store.workspace_overrides = {"rlm_max_iters": "private invalid value"}
+    response = await offline.client.get("/api/settings")
+    assert response.status_code == 409
+    assert "Reset Settings" in response.json()["detail"]
+    assert "private invalid value" not in response.text
+
+    reset = await offline.client.delete("/api/settings")
+    assert reset.status_code == 200
+    assert reset.json()["overrides"] == {}
+
+
 async def test_workspace_settings_crud_validation_and_secret_safety(offline, monkeypatch):
     for method in ("GET", "PATCH", "DELETE"):
         kwargs = {"json": {"rlm_max_iters": 12}} if method == "PATCH" else {}

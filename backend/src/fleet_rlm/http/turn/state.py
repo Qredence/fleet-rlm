@@ -227,6 +227,8 @@ def _provider_failure_message(error: BaseException) -> str | None:
 
 
 def _workspace_failure_message(error: BaseException, *, own_keys: bool) -> str | None:
+    if invalid := _match_error(error, llm.InvalidWorkspaceSettings):
+        return str(invalid)
     if _match_error(error, SandboxStartupError) is not None:
         if own_keys:
             return (
