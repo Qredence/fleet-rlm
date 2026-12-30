@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column, relationship
 
 from ..config import ProviderApiMode, ProviderCredentialSource, ProviderDialect
+from ..optimize.specs import OptimizationKind, ProgramName
 
 RUNNING_INDEX = "uq_runs_one_running"
 INLINE_DOCUMENT_PREFIX = "files/inline-message-"
@@ -48,8 +49,6 @@ type FileKind = Literal["input", "artifact"]
 type ProjectFileSource = Literal["input", "artifact", "answer", "edit"]
 type MemoryScope = Literal["session", "project", "global"]
 type MemoryKind = Literal["fact", "procedure"]
-type ProgramName = Literal["agent", "skills", "memory"]
-type OptimizationKind = Literal["evaluate", "optimize"]
 type ProjectMemberRole = Literal["owner"]
 type ImageStatus = Literal["building", "ready", "failed"]
 

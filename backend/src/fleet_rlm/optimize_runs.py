@@ -14,10 +14,9 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import cache
 from tempfile import TemporaryDirectory
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import undefer
@@ -25,14 +24,13 @@ from sqlalchemy.orm import undefer
 from . import datasets, llm
 from . import db as store
 from .config import ARTIFACT_LIMITS, LM_LIMITS, RLM_LIMITS, Settings, scrub_secrets
+from .optimize.specs import BUILTIN as BUILTIN
+from .optimize.specs import Budget as Budget
+from .optimize.specs import Job, ModelRole, Request
 from .resources import BACKEND_ROOT, bundled
 
 _LOG = logging.getLogger(__name__)
 
-type Budget = Literal["quick", "light", "medium", "heavy"]
-type ModelRole = Literal["llm_model", "sub_llm_model", "decision_model"]
-
-BUILTIN = "Built-in cases"
 _ROLES: dict[store.ProgramName, tuple[ModelRole, ...]] = {
     "agent": ("llm_model", "sub_llm_model"),
     "skills": ("decision_model",),
@@ -93,28 +91,6 @@ _WORKER_ENVIRONMENT = (
 _LINE_BYTES = 32 * 1024 * 1024
 _HEARTBEAT_SECONDS = 2.0
 _STOP_SECONDS = 60.0
-
-
-class Request(BaseModel):
-    """What to score or improve, and with which cases."""
-
-    program: store.ProgramName
-    kind: store.OptimizationKind
-    budget: Budget = "light"
-    model: str | None = None  # Instead of the one chats use.
-    dataset: str = BUILTIN
-    rows: list[dict[str, Any]] = Field(repr=False)
-
-
-class Job(Request):
-    """All a worker knows. It travels over stdin, so no key reaches a file or a command line."""
-
-    model_config = ConfigDict(hide_input_in_errors=True)
-
-    state: dict[str, Any] | None = Field(default=None, repr=False)
-    settings: dict[str, Any] = Field(repr=False)
-    providers: dict[ModelRole, llm.RoleModelConfig] = {}
-    installed_skills: list[bytes] = Field(default=[], repr=False)
 
 
 @cache

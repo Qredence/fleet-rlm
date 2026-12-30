@@ -15,9 +15,9 @@ from dspy.teleprompt.gepa import InstructionProposer
 from .. import datasets, llm, memory, skills
 from ..config import Settings
 from ..evals import decision_value, memory_metric, rlm_metric, skill_metric, skill_sets
-from ..optimize_runs import Job, ModelRole
 from ..resources import bundled
 from .cases import AgentCase, AgentCases, Run, case_loop
+from .specs import Job, ModelRole
 
 THREADS = 8
 type Rows = Iterable[dict[str, Any]]

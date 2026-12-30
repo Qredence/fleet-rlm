@@ -25,9 +25,9 @@ from mlflow.environment_variables import (
 
 from .. import llm, rlm
 from ..config import Settings
-from ..optimize_runs import Job
 from ..tracing import capture, drop_stock_callback, record, telemetry_operation, without_tracing
 from .programs import THREADS, Work, prepare
+from .specs import Job
 
 _NO_DATABASE = "postgresql://worker@localhost/none"
 
