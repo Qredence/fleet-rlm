@@ -1,0 +1,52 @@
+backend/src/fleet_rlm/cli.py
+  h_f276322eb5eb9f 435
+backend/src/fleet_rlm/http/chat.py
+  h_f276322eb5eb9f 31,122-129
+backend/src/fleet_rlm/http/models.py
+  h_f276322eb5eb9f 85-131,135-149,159-164,258,352,390,393-432
+backend/src/fleet_rlm/http/optimize.py
+  h_f276322eb5eb9f 200-202
+backend/src/fleet_rlm/http/sessions.py
+  h_f276322eb5eb9f 34,182,184-188,194-195
+backend/src/fleet_rlm/http/settings.py
+  h_f276322eb5eb9f 21-22,25,27,66,138-146,181-187,205-212,214-215
+backend/src/fleet_rlm/llm/__init__.py
+  h_f276322eb5eb9f 37,51,61
+backend/src/fleet_rlm/llm/gateway.py
+  h_f276322eb5eb9f 293-303,305,307-313
+backend/src/fleet_rlm/llm/resolution.py
+  h_f276322eb5eb9f 5,24,26-28,245-356
+backend/src/fleet_rlm/optimize_runs.py
+  h_f276322eb5eb9f 114-139,141,143-145,175-176
+backend/tests/golden/api.json
+  h_f276322eb5eb9f 3013-3031
+backend/tests/test_model_builds.py
+  h_f276322eb5eb9f 232-319
+backend/tests/test_providers.py
+  h_f276322eb5eb9f 1864-2030
+frontend/src/components/agent/ModelPicker.test.tsx
+  h_f276322eb5eb9f 4,103,110-222
+frontend/src/components/agent/ModelPicker.tsx
+  h_f276322eb5eb9f 70-72,115-135
+frontend/src/components/agent/SettingsDialogBody.test.tsx
+  h_f276322eb5eb9f 808-866
+frontend/src/components/agent/SettingsDialogBody.tsx
+  h_f276322eb5eb9f 155,165-174,392,720,725,728
+frontend/src/pages/OptimizationPage.test.tsx
+  h_f276322eb5eb9f 160-192
+frontend/src/pages/OptimizationPage.tsx
+  h_f276322eb5eb9f 204
+frontend/src/pages/ProjectPage.test.tsx
+  h_f276322eb5eb9f 262,269
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ea6d99a2cf5fcdaa2d19f79874252583ca532f40",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
