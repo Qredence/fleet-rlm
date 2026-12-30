@@ -24,7 +24,7 @@ from sqlalchemy.orm import undefer
 
 from . import datasets, llm
 from . import db as store
-from .config import ARTIFACT_LIMITS, RLM_LIMITS, Settings, scrub_secrets
+from .config import ARTIFACT_LIMITS, LM_LIMITS, RLM_LIMITS, Settings, scrub_secrets
 from .resources import BACKEND_ROOT, bundled
 
 _LOG = logging.getLogger(__name__)
@@ -41,6 +41,7 @@ _ROLES: dict[store.ProgramName, tuple[ModelRole, ...]] = {
 _WORKER_SETTINGS = {
     *RLM_LIMITS,
     *ARTIFACT_LIMITS,
+    *LM_LIMITS,
     "llm_model",
     "sub_llm_model",
     "llm_base_url",

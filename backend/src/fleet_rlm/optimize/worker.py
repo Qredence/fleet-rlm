@@ -23,6 +23,7 @@ from mlflow.environment_variables import (
     MLFLOW_HTTP_REQUEST_TIMEOUT,
 )
 
+from .. import llm, rlm
 from ..config import Settings
 from ..optimize_runs import Job
 from ..tracing import capture, record, telemetry_operation, without_tracing
@@ -78,11 +79,7 @@ def run_job(job: Job, reporter: Reporter) -> dict[str, Any]:
         prepare(job, settings, reporter.case) as work,
         dspy.context(
             lm=work.lm,
-            **(
-                {"adapter": dspy.XMLAdapter(use_native_function_calling=True)}
-                if job.program == "agent"
-                else {}
-            ),
+            **({"adapter": rlm.default_agent_adapter()} if job.program == "agent" else {}),
         ),
     ):
         reporter.stage("Scoring the version in use", len(work.held_out))
@@ -159,21 +156,29 @@ def _percent(score: Any) -> float:
 def _tracked(settings: Settings, job: Job) -> Generator[str | None]:
     """Keep the run in MLflow with secrets removed, or go on without MLflow when it is away."""
     active = None
+    autologged = False
     if settings.mlflow_tracking_uri:
         with telemetry_operation("start run"):
             MLFLOW_HTTP_REQUEST_TIMEOUT.set(10)
             MLFLOW_HTTP_REQUEST_MAX_RETRIES.set(1)
             mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
             mlflow.set_experiment(settings.mlflow_experiment)
-            mlflow.dspy.autolog(log_compiles=True, log_evals=True, log_traces_from_compile=True)
             active = mlflow.start_run(run_name=f"{job.kind}-{job.program}")
-    if active is None:
-        with without_tracing():
+            mlflow.dspy.autolog(log_compiles=True, log_evals=True, log_traces_from_compile=True)
+            autologged = True
+    if active is None or not autologged:
+        if active is not None:
+            record(mlflow.end_run, "FAILED")
+        with without_tracing(process_wide=True):
             yield None
         return
     status = "FAILED"
     try:
-        with capture(settings):
+        with capture(
+            settings,
+            secrets=llm.optimizer_secrets(settings, job.providers),
+            worker=True,
+        ):
             yield active.info.run_id
         status = "FINISHED"
     except KeyboardInterrupt:
@@ -182,6 +187,7 @@ def _tracked(settings: Settings, job: Job) -> Generator[str | None]:
     finally:
         record(mlflow.flush_trace_async_logging)
         record(mlflow.end_run, status)
+        record(mlflow.dspy.autolog, disable=True)
 
 
 def _cancel(_signal: int, _frame: object) -> NoReturn:
