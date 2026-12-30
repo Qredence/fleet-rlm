@@ -1,0 +1,21 @@
+backend/tests/golden/model_builds.json
+  s_6a87eb58bddbc1::t_46730b1994c513 155-160
+backend/tests/test_model_builds.py
+  s_6a87eb58bddbc1::t_cb8b724376e43c 3,186-189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "09b557b4b377e641fc31e36d692663fe15612957",
+  "prompts": {},
+  "sessions": {
+    "s_6a87eb58bddbc1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f4ef5897-1be4-4053-a7ae-3873d67b1375",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
