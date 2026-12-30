@@ -27,8 +27,8 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column, relationship
 
-from ..config import ProviderApiMode, ProviderCredentialSource, ProviderDialect
-from ..optimize.specs import OptimizationKind, ProgramName
+from fleet_rlm.config import ProviderApiMode, ProviderCredentialSource, ProviderDialect
+from fleet_rlm.optimize.specs import OptimizationKind, ProgramName
 
 RUNNING_INDEX = "uq_runs_one_running"
 INLINE_DOCUMENT_PREFIX = "files/inline-message-"

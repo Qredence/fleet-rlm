@@ -15,10 +15,15 @@ import dspy
 from dspy.experimental import Noul
 from pydantic import BaseModel, Field
 
-from ..config import Settings
-from ..llm import is_floating_decision_model, resolve_decision_lm
-from .definition import SkillDefinition, host_tools_path, json_text, load_host_module
-from .registry import SkillRegistry, pinned_skills_for_request
+from fleet_rlm.config import Settings
+from fleet_rlm.llm import is_floating_decision_model, resolve_decision_lm
+from fleet_rlm.skills.definition import (
+    SkillDefinition,
+    host_tools_path,
+    json_text,
+    load_host_module,
+)
+from fleet_rlm.skills.registry import SkillRegistry, pinned_skills_for_request
 
 DEFAULT_SELECTION_THRESHOLD = 0.50
 # Leave room for DSPy's wire schema and Jev's request and per-question token limits.

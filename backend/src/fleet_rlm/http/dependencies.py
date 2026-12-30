@@ -16,12 +16,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
-from .. import db as store
-from .. import llm
-from ..config import Settings
-from ..interpreter import safe_workspace_component
-from ..runtime import Runtime
-from ..skills import SkillRegistry
+from fleet_rlm import db as store
+from fleet_rlm import llm
+from fleet_rlm.config import Settings
+from fleet_rlm.interpreter import safe_workspace_component
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.skills import SkillRegistry
 
 
 def get_runtime(request: Request) -> Runtime:

@@ -5,7 +5,7 @@ from typing import Self
 
 import dspy
 
-from .definition import SkillDefinition, skill_support_files
+from fleet_rlm.skills.definition import SkillDefinition, skill_support_files
 
 _SKILL_PREVIEW_CHARS = 4000
 _SKILL_DIR_NOTE = "run scripts directly, do not dump source/refs unless stuck"

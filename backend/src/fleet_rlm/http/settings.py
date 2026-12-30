@@ -5,14 +5,13 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
-from .. import db as store
-from .. import llm
-from ..accounts import SERVER_ACCOUNT, Account
-from ..config import ProviderDialect, Settings, WorkspaceSettingsPatch
-from ..runtime import Runtime
-from .access import AccountDep, AdminDep, PrincipalDep
-from .dependencies import RuntimeDep, display_endpoint_url, skill_registry
-from .models import (
+from fleet_rlm import db as store
+from fleet_rlm import llm
+from fleet_rlm.accounts import SERVER_ACCOUNT, Account
+from fleet_rlm.config import ProviderDialect, Settings, WorkspaceSettingsPatch
+from fleet_rlm.http.access import AccountDep, AdminDep, PrincipalDep
+from fleet_rlm.http.dependencies import RuntimeDep, display_endpoint_url, skill_registry
+from fleet_rlm.http.models import (
     CatalogModel,
     ChatModel,
     WorkspaceSettingsFields,
@@ -26,6 +25,7 @@ from .models import (
     validate_decision_model,
     validate_workspace_model,
 )
+from fleet_rlm.runtime import Runtime
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 

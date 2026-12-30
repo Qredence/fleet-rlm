@@ -95,9 +95,7 @@ def has_readable_ocr_text(
         confident_alnum = [tok for tok in confident_alnum if tok]
         if any(len(tok) >= 3 for tok in confident_alnum):
             return True
-        if len([tok for tok in confident_alnum if len(tok) >= 2]) >= 2:
-            return True
-        return False
+        return len([tok for tok in confident_alnum if len(tok) >= 2]) >= 2
 
     tokens = re.findall(r"[A-Za-z0-9]+", ocr_text)
     if any(len(tok) >= 3 for tok in tokens):

@@ -31,13 +31,13 @@ def cases():
             )
             if case.get("artifact"):
                 question += " Also save the exact answer to /workspace/artifacts/value.txt."
-            yield dict(
-                family=case["name"],
-                group=case["group"],
-                variant=variant,
-                question=question,
-                expected=case["answers"][index],
-                files=files,
-                required=required,
-                artifact=case.get("artifact", False),
-            )
+            yield {
+                "family": case["name"],
+                "group": case["group"],
+                "variant": variant,
+                "question": question,
+                "expected": case["answers"][index],
+                "files": files,
+                "required": required,
+                "artifact": case.get("artifact", False),
+            }

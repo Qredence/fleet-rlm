@@ -1,22 +1,22 @@
 """LLM providers: their dialects, stored keys, endpoint checks, model lists and DSPy LMs."""
 
-from .catalog import (
+from fleet_rlm.llm.catalog import (
     ModelRoleKind,
     ProviderModel,
     ProviderProbeError,
     discover_gateway_decision_model_sync,
     list_models,
 )
-from .credentials import (
+from fleet_rlm.llm.credentials import (
     CredentialEncryptionError,
     decrypt_secret,
     encrypt_secret,
     encryption_configured,
     mask_secret_hint,
 )
-from .dialects import KEYLESS_API_KEY, PROVIDER_DIALECTS
-from .endpoints import EndpointValidationError, validate_endpoint_url
-from .factory import (
+from fleet_rlm.llm.dialects import KEYLESS_API_KEY, PROVIDER_DIALECTS
+from fleet_rlm.llm.endpoints import EndpointValidationError, validate_endpoint_url
+from fleet_rlm.llm.factory import (
     OwnedLMs,
     RoleModelConfig,
     close_lm,
@@ -30,7 +30,7 @@ from .factory import (
     resolve_lm15_route,
     role_lm,
 )
-from .gateway import (
+from fleet_rlm.llm.gateway import (
     NEON_GATEWAY_PROVIDERS,
     GatewayBillingError,
     WorkspaceModelRole,
@@ -44,7 +44,7 @@ from .gateway import (
     record_gateway_models,
     uses_env_neon_gateway,
 )
-from .resolution import (
+from fleet_rlm.llm.resolution import (
     InvalidWorkspaceSettings,
     ProviderRow,
     cached_models,

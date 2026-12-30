@@ -7,8 +7,8 @@ from uuid import UUID
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .core import on_conflict
-from .models import (
+from fleet_rlm.db.core import on_conflict
+from fleet_rlm.db.models import (
     OPTIMIZATION_LOCK_INDEX,
     JsonObject,
     OptimizationBusyError,
@@ -16,7 +16,7 @@ from .models import (
     ProgramName,
     TerminalStatus,
 )
-from .sessions import transcript_value
+from fleet_rlm.db.sessions import transcript_value
 
 _SILENCE = timedelta(minutes=1)
 

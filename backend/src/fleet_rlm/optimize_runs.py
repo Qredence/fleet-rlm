@@ -21,13 +21,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import undefer
 
-from . import datasets, llm
-from . import db as store
-from .config import ARTIFACT_LIMITS, LM_LIMITS, RLM_LIMITS, Settings, scrub_secrets
-from .optimize.specs import BUILTIN as BUILTIN
-from .optimize.specs import Budget as Budget
-from .optimize.specs import Job, ModelRole, ProgramName, Request
-from .resources import BACKEND_ROOT, bundled
+from fleet_rlm import datasets, llm
+from fleet_rlm import db as store
+from fleet_rlm.config import ARTIFACT_LIMITS, LM_LIMITS, RLM_LIMITS, Settings, scrub_secrets
+from fleet_rlm.optimize.specs import BUILTIN as BUILTIN
+from fleet_rlm.optimize.specs import Budget as Budget
+from fleet_rlm.optimize.specs import Job, ModelRole, ProgramName, Request
+from fleet_rlm.resources import BACKEND_ROOT, bundled
 
 _LOG = logging.getLogger(__name__)
 
@@ -171,7 +171,8 @@ async def start(
             if (provider := registered[role]) is None:
                 raise ValueError("The selected provider no longer exists")
             chosen = llm.parse_provider_model(getattr(settings, role))
-            assert chosen is not None  # `registered` holds only provider choices.
+            if chosen is None:  # `registered` holds only provider choices.
+                raise RuntimeError(f"Expected provider model reference for role {role}")
             if request.model and role == primary_role:
                 _validate_provider_role(provider, role, chosen[1])
             job.providers[role] = await asyncio.to_thread(
@@ -297,7 +298,8 @@ async def _work(db: store.SessionFactory, run_id: UUID, job: Job, report: _Repor
             env=_worker_env(job),
             start_new_session=True,  # Ctrl+C reaches this process, which then stops the worker.
         )
-        assert worker.stdin and worker.stdout and worker.stderr
+        if worker.stdin is None or worker.stdout is None or worker.stderr is None:
+            raise RuntimeError("Optimization worker subprocess pipes were not created")
         heartbeat = asyncio.create_task(_heartbeat(db, run_id, worker, report))
         try:
             await asyncio.gather(

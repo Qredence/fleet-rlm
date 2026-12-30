@@ -6,14 +6,15 @@ import math
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
 import dspy
 
-from .. import skills
-from ..datasets import (
+from fleet_rlm import skills
+from fleet_rlm.datasets import (
     ArtifactCheck,
     ArtifactVerifier,
     ExactVerifier,
@@ -24,7 +25,7 @@ from ..datasets import (
     SvgBars,
     Verifier,
 )
-from .judge import verify_rubric
+from fleet_rlm.evals.judge import verify_rubric
 
 
 def _normalize_text(text: str) -> str:
@@ -125,7 +126,9 @@ def _png_problems(payload: bytes, min_size: int) -> list[str]:
 
 def _svg_label_problems(payload: bytes, required_labels: Sequence[str]) -> list[str]:
     try:
-        root = ElementTree.fromstring(payload)
+        root = ElementTree.fromstring(  # noqa: S314  # Offline SVG verification; defusedxml not in deps
+            payload
+        )
     except ElementTree.ParseError as error:
         return [f"invalid SVG XML ({error})"]
     labels = {"".join(node.itertext()).strip() for node in root.findall(".//{*}text")}
@@ -169,7 +172,9 @@ def _svg_bar_bounds(bar: ElementTree.Element) -> tuple[float, float, float, floa
 
 def _svg_bar_problems(payload: bytes, chart: SvgBars) -> list[str]:
     """Verify a simple, fixed-axis SVG against independent category/value labels."""
-    root = ElementTree.fromstring(payload)
+    root = ElementTree.fromstring(  # noqa: S314  # Offline SVG verification; defusedxml not in deps
+        payload
+    )
     if root.tag.split("}")[-1] != "svg" or any(
         attr in node.attrib
         for node in root.iter()
@@ -198,7 +203,7 @@ def _svg_bar_problems(payload: bytes, chart: SvgBars) -> list[str]:
     by_x = sorted(map(_svg_bar_bounds, bars))
     if any(not (left <= x < x2 <= right and top <= y <= y2 <= bottom) for x, y, x2, y2 in by_x):
         return ["plotted bars must fit inside the viewport"]
-    if any(a[2] > b[0] for a, b in zip(by_x, by_x[1:], strict=False)):
+    if any(a[2] > b[0] for a, b in pairwise(by_x)):
         return ["plotted bars must not overlap"]
     failures = []
     for (x, y, x2, y2), (category, bar) in zip(

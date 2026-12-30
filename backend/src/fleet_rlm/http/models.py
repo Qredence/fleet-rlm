@@ -13,10 +13,10 @@ import dspy
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from .. import db as store
-from .. import llm
-from ..accounts import Account
-from ..config import (
+from fleet_rlm import db as store
+from fleet_rlm import llm
+from fleet_rlm.accounts import Account
+from fleet_rlm.config import (
     ExecTimeoutSeconds,
     HistoryMaxChars,
     HistoryMaxTurns,
@@ -28,8 +28,8 @@ from ..config import (
     RlmMaxOutputChars,
     Settings,
 )
-from ..llm import merge_settings
-from ..runtime import Runtime
+from fleet_rlm.llm import merge_settings
+from fleet_rlm.runtime import Runtime
 
 
 class WorkspaceSettingsFields(BaseModel):

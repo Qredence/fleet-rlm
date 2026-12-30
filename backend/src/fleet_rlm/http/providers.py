@@ -7,18 +7,17 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
-from .. import db as store
-from .. import llm
-from ..config import (
+from fleet_rlm import db as store
+from fleet_rlm import llm
+from fleet_rlm.config import (
     ProviderApiMode,
     ProviderCredentialSource,
     ProviderDialect,
     normalize_neon_ai_gateway_base_url,
     scrub_secrets,
 )
-from ..runtime import Runtime
-from .access import PrincipalDep, require_key_manager
-from .dependencies import (
+from fleet_rlm.http.access import PrincipalDep, require_key_manager
+from fleet_rlm.http.dependencies import (
     DisplayName,
     OptionalText,
     RuntimeDep,
@@ -26,6 +25,7 @@ from .dependencies import (
     protect_key,
     refuse_null,
 )
+from fleet_rlm.runtime import Runtime
 
 router = APIRouter(
     prefix="/providers", tags=["providers"], dependencies=[Depends(require_key_manager)]

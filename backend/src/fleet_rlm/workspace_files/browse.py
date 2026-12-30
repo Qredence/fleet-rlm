@@ -3,8 +3,8 @@
 import base64
 import json
 
-from .. import interpreter
-from ..interpreter import AsyncSandbox, run_script
+from fleet_rlm import interpreter
+from fleet_rlm.interpreter import AsyncSandbox, run_script
 
 
 class WorkspaceBrowseLimit(RuntimeError):

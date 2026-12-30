@@ -10,18 +10,18 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..auth import ADMIN_TOKEN_USER_ID
-from ..db import projects as catalog
-from ..db.models import Project, ProjectMember, Skill
-from .access import AccountDep, PrincipalDep
-from .dependencies import DbDep, DisplayName, RuntimeDep, skill_registry, stream_temp_download
-from .publication import (
-    Version,
-    checked_path,
-    save_edit,
-    save_to_project,
-    version_of,
+from fleet_rlm.auth import ADMIN_TOKEN_USER_ID
+from fleet_rlm.db import projects as catalog
+from fleet_rlm.db.models import Project, ProjectMember, Skill
+from fleet_rlm.http.access import AccountDep, PrincipalDep
+from fleet_rlm.http.dependencies import (
+    DbDep,
+    DisplayName,
+    RuntimeDep,
+    skill_registry,
+    stream_temp_download,
 )
+from fleet_rlm.http.publication import Version, checked_path, save_edit, save_to_project, version_of
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 Limit = Annotated[int, Query(ge=1, le=100)]

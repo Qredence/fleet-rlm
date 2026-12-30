@@ -146,7 +146,9 @@ def run(request):
             contextlib.redirect_stdout(BoundedWriter(stdout, limit)),
             contextlib.redirect_stderr(BoundedWriter(stderr, limit)),
         ):
-            exec(compile(request["code"], "<workspace>", "exec"), namespace)
+            exec(  # noqa: S102  # Isolated Daytona guest cell executor
+                compile(request["code"], "<workspace>", "exec"), namespace
+            )
     except Submitted as submission:
         terminal["submission"] = submission.args[0]
     except BaseException as error:

@@ -9,7 +9,7 @@ from functools import lru_cache
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from ..config import Settings
+from fleet_rlm.config import Settings
 
 
 class CredentialEncryptionError(RuntimeError):

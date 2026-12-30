@@ -35,15 +35,15 @@ def profile_table(df: pd.DataFrame, *, sample_size: int = 3) -> dict[str, Any]:
         samples = [str(v) for v in non_null.head(sample_size).tolist()]
         columns[str(col)] = {
             "dtype": str(series.dtype),
-            "non_null_count": int(len(non_null)),
+            "non_null_count": len(non_null),
             "null_count": null_count,
             "blank_string_count": blank_count,
             "unique_count": int(non_null.nunique(dropna=True)),
             "sample_values": samples,
         }
     return {
-        "row_count": int(len(df)),
-        "column_count": int(len(df.columns)),
+        "row_count": len(df),
+        "column_count": len(df.columns),
         "duplicate_row_count": int(df.duplicated().sum()),
         "columns": columns,
     }
@@ -207,7 +207,7 @@ def reconcile_partition(
 
     return {
         "reconciled": True,
-        "source_rows": int(len(source_df)),
+        "source_rows": len(source_df),
         "included_rows": int(included.sum()),
         "excluded_rows": excluded_rows,
         "excluded_rows_total": int(sum(excluded_rows.values())),

@@ -6,13 +6,13 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import db as store
-from ..db.projects import assert_project_member, lock_member
-from ..skills import MAX_SKILL_BYTES
-from ..storage import StorageIntegrityError
-from .access import AccountDep, AdminDep, PrincipalDep
-from .dependencies import RuntimeDep, skill_registry
-from .stored_files import read_workspace_file, workspace_file
+from fleet_rlm import db as store
+from fleet_rlm.db.projects import assert_project_member, lock_member
+from fleet_rlm.http.access import AccountDep, AdminDep, PrincipalDep
+from fleet_rlm.http.dependencies import RuntimeDep, skill_registry
+from fleet_rlm.http.stored_files import read_workspace_file, workspace_file
+from fleet_rlm.skills import MAX_SKILL_BYTES
+from fleet_rlm.storage import StorageIntegrityError
 
 router = APIRouter(prefix="/skills", tags=["skills"])
 

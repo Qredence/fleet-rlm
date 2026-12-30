@@ -9,7 +9,7 @@ from typing import Any, Protocol
 import dspy
 from pydantic import ValidationError
 
-from ..config import (
+from fleet_rlm.config import (
     ProviderApiMode,
     ProviderCredentialSource,
     ProviderDialect,
@@ -17,12 +17,12 @@ from ..config import (
     Settings,
     WorkspaceSettingsPatch,
 )
-from .catalog import ProviderModel, discover_gateway_decision_model_sync
-from .credentials import decrypt_secret
-from .dialects import KEYLESS_API_KEY, PROVIDER_DIALECTS
-from .endpoints import validate_endpoint_url
-from .factory import RoleModelConfig, resolve_lm15_route, role_lm
-from .gateway import (
+from fleet_rlm.llm.catalog import ProviderModel, discover_gateway_decision_model_sync
+from fleet_rlm.llm.credentials import decrypt_secret
+from fleet_rlm.llm.dialects import KEYLESS_API_KEY, PROVIDER_DIALECTS
+from fleet_rlm.llm.endpoints import validate_endpoint_url
+from fleet_rlm.llm.factory import RoleModelConfig, resolve_lm15_route, role_lm
+from fleet_rlm.llm.gateway import (
     NEON_ANTHROPIC_PROVIDER,
     NEON_CHAT_PROVIDER,
     NEON_RESPONSES_PROVIDER,
@@ -73,8 +73,8 @@ def resolve_branch_gateway_credentials(settings: Settings) -> tuple[str, str]:
             "NEON_AI_GATEWAY_BASE_URL and NEON_AI_GATEWAY_TOKEN must be configured "
             "to use a branch-environment Neon AI Gateway provider"
         )
-    assert settings.neon_ai_gateway_base_url is not None
-    assert settings.neon_ai_gateway_token is not None
+    if settings.neon_ai_gateway_base_url is None or settings.neon_ai_gateway_token is None:
+        raise RuntimeError("Neon AI Gateway environment credentials must be configured")
     return (
         settings.neon_ai_gateway_base_url,
         settings.neon_ai_gateway_token.get_secret_value().strip(),
@@ -164,8 +164,8 @@ def resolve_env_role_config(
     """Resolve a model named by the server's settings or by a thread."""
     name = model_name or getattr(settings, role)
     if uses_env_neon_gateway(settings, role):
-        assert settings.neon_ai_gateway_base_url is not None
-        assert settings.neon_ai_gateway_token is not None
+        if settings.neon_ai_gateway_base_url is None or settings.neon_ai_gateway_token is None:
+            raise RuntimeError("Neon AI Gateway environment credentials must be configured")
         host = settings.neon_ai_gateway_base_url
         token = settings.neon_ai_gateway_token.get_secret_value().strip()
         if role == "decision_model" and allow_floating_expansion and is_floating_jev_model(name):
@@ -305,7 +305,8 @@ def _validate_gateway_chat_model(base: Settings, cleaned: str) -> None:
         prefix = cleaned.partition(":")[0].lower()
         if prefix not in _GATEWAY_ALLOWED_COLON_PREFIXES:
             raise ValueError("Select a compatible Neon AI Gateway chat model")
-    assert base.neon_ai_gateway_base_url is not None
+    if base.neon_ai_gateway_base_url is None:
+        raise RuntimeError("Neon AI Gateway base URL must be configured")
     route_model, _, _ = compile_gateway_route(base.neon_ai_gateway_base_url, cleaned)
     if resolve_lm15_route(route_model) is None:
         raise ValueError("Select a compatible Neon AI Gateway chat model")

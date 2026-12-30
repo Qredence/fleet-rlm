@@ -548,7 +548,7 @@ async def test_route_turn_skills_raises_timeout_when_deadline_expired(
 
     class LateFailingLM(dspy.BaseLM):
         async def acall(self, *_args, **_kwargs):
-            time.sleep(0.05)
+            time.sleep(0.05)  # noqa: ASYNC251  # Intentionally blocks past turn.deadline before raising RuntimeError
             raise RuntimeError("late provider failure")
 
     late_runtime = SimpleNamespace(
@@ -1346,20 +1346,20 @@ def test_project_live_resume_keeps_interrupted_attempts(monkeypatch, tmp_path):
     pilot = run_path(str(scripts / "project_reuse_cases.py"))
 
     def args(output, **kwargs):
-        values = dict(
-            input_price=None,
-            output_price=None,
-            method=None,
-            study=False,
-            smoke=False,
-            family=["ledger"],
-            repeats=2,
-            seed=0,
-            review=None,
-            resume=None,
-            live=False,
-            output=output,
-        )
+        values = {
+            "input_price": None,
+            "output_price": None,
+            "method": None,
+            "study": False,
+            "smoke": False,
+            "family": ["ledger"],
+            "repeats": 2,
+            "seed": 0,
+            "review": None,
+            "resume": None,
+            "live": False,
+            "output": output,
+        }
         return SimpleNamespace(**{**values, **kwargs})
 
     report = pilot["run"](args(tmp_path / "schedule.json"))
@@ -1396,7 +1396,7 @@ async def test_project_failed_stream(monkeypatch, error_type, done, halt):
     scripts = Path(__file__).resolve().parents[2] / "scripts"
     monkeypatch.syspath_prepend(str(scripts))
     pilot = run_path(str(scripts / "project_reuse_cases.py"))
-    row = dict(arm="A", attempt="test", variant="test", files=[], question="question")
+    row = {"arm": "A", "attempt": "test", "variant": "test", "files": [], "question": "question"}
     turn = SimpleNamespace(name="fleet.turn", parent_id=None, attributes={"error.type": error_type})
     root = SimpleNamespace(
         name="fleet.rlm.run",
@@ -1481,7 +1481,7 @@ async def test_project_usage_waits_for_trace_ownership(monkeypatch, settles):
     # Async export can expose the spans before the session metadata.
     reads = iter([trace(None), trace("session" if settles else "other")] + [trace("other")] * 8)
     runner = pilot["Pilot"](None, SimpleNamespace(get_trace=lambda _: next(reads)))
-    row = dict(trace_id="tr-1", run_id="run", session_id="session")
+    row = {"trace_id": "tr-1", "run_id": "run", "session_id": "session"}
     if settles:
         usage = await runner.usage(row)
         assert usage["input_tokens"] == 3

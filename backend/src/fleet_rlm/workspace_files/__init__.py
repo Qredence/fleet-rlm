@@ -1,6 +1,6 @@
 """Move files into and out of a session's sandbox."""
 
-from .artifacts import (
+from fleet_rlm.workspace_files.artifacts import (
     ArtifactPublicationLimit,
     ArtifactScanLimit,
     ArtifactSizeMismatch,
@@ -9,8 +9,12 @@ from .artifacts import (
     list_new_artifacts,
     publication_candidates,
 )
-from .browse import WorkspaceBrowseLimit, list_workspace_files, read_browsable_workspace_file
-from .staging import (
+from fleet_rlm.workspace_files.browse import (
+    WorkspaceBrowseLimit,
+    list_workspace_files,
+    read_browsable_workspace_file,
+)
+from fleet_rlm.workspace_files.staging import (
     project_staging_directory,
     reconcile_managed_workspace,
     reset_managed_workspace,

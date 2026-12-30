@@ -21,14 +21,14 @@ from dotenv import load_dotenv
 from pydantic import ValidationError
 from rich_toolkit import RichToolkit
 
-from . import onboarding
-from .config import Settings, image_name, normalize_member_user_id, normalize_neon_user_id
-from .onboarding import ENV_FILE, toolkit, write_env
-from .resources import bundled
+from fleet_rlm import onboarding
+from fleet_rlm.config import Settings, image_name, normalize_member_user_id, normalize_neon_user_id
+from fleet_rlm.onboarding import ENV_FILE, toolkit, write_env
+from fleet_rlm.resources import bundled
 
 if TYPE_CHECKING:
-    from .db import OptimizationRun
-    from .optimize_runs import Request
+    from fleet_rlm.db import OptimizationRun
+    from fleet_rlm.optimize_runs import Request
 
 PYPI_URL = "https://pypi.org/pypi/fleet-rlm/json"
 
@@ -113,8 +113,8 @@ def init() -> None:
 
 
 async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None]) -> None:
-    from .interpreter import ephemeral_sandbox, make_daytona_client
-    from .sandbox_image import ensure_image, image_failure
+    from fleet_rlm.interpreter import ephemeral_sandbox, make_daytona_client
+    from fleet_rlm.sandbox_image import ensure_image, image_failure
 
     async with make_daytona_client(settings) as daytona:
         images = daytona.v2.images
@@ -162,7 +162,7 @@ def _migrate(tk: RichToolkit) -> None:
     from alembic import command
     from alembic.config import Config
 
-    from .db import alembic_config_path
+    from fleet_rlm.db import alembic_config_path
 
     with tk.progress("Applying database migrations…", tag="migrate") as progress:
         try:
@@ -187,7 +187,7 @@ def _release(text: str) -> tuple[int, ...]:
 
 def update_command(uv: str) -> list[str]:
     """Upgrade through `uv tool` when this is a uv tool install, so its receipt stays current."""
-    tools = subprocess.run(
+    tools = subprocess.run(  # noqa: S603  # Fixed uv CLI invocation without shell
         [uv, "tool", "dir"], capture_output=True, text=True, check=False
     ).stdout.strip()
     if tools and Path(sys.prefix).resolve().is_relative_to(Path(tools).resolve()):
@@ -225,7 +225,9 @@ def offer_update(tk: RichToolkit) -> bool:
         return False
     command = update_command(uv)
     with tk.progress(f"Installing fleet-rlm {latest}…", tag="update") as progress:
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        result = subprocess.run(  # noqa: S603  # Fixed uv CLI upgrade command without shell
+            command, capture_output=True, text=True, check=False
+        )
         if result.returncode != 0:
             progress.set_error(f"Update failed; starting {current}. {result.stderr.strip()[-200:]}")
             return False
@@ -305,7 +307,7 @@ def transfer_projects(
     ] = None,
 ) -> None:
     """Reassign owned projects (including archived) from one principal to another."""
-    from .db.projects import ProjectError
+    from fleet_rlm.db.projects import ProjectError
 
     tk = toolkit()
     load_dotenv(ENV_FILE, override=False)
@@ -327,7 +329,7 @@ async def _transfer_projects(
     to_user_id: str,
     project_id: UUID | None,
 ) -> int:
-    from . import db as store
+    from fleet_rlm import db as store
 
     engine, db = store.create_db(settings)
     try:
@@ -347,8 +349,8 @@ def delete_keys(
     user: Annotated[str, typer.Option("--user", help="User ID (neon:<sub> or <sub>)")],
 ) -> None:
     """Erase the model, Daytona and Tavily keys that a user saved, and their model choices."""
-    from .db import AccountConflictError
-    from .maintenance import erase_keys_command
+    from fleet_rlm.db import AccountConflictError
+    from fleet_rlm.maintenance import erase_keys_command
 
     tk = toolkit()
     load_dotenv(ENV_FILE, override=False)
@@ -365,7 +367,7 @@ def resume_session_deletes(
     limit: Annotated[int, typer.Option(min=1, max=500, help="Most sessions in this pass")] = 20,
 ) -> None:
     """Finish sessions whose deletion was interrupted."""
-    from .maintenance import delete_command
+    from fleet_rlm.maintenance import delete_command
 
     _report(*asyncio.run(delete_command(_settings(toolkit()), limit)))
 
@@ -390,9 +392,9 @@ def optimize(
     model: Annotated[str | None, typer.Option(help="Use this model instead of yours")] = None,
 ) -> None:
     """Score or improve a program with DSPy."""
-    from .datasets import read_dataset
-    from .db import OptimizationBusyError
-    from .optimize_runs import BUILTIN, Request, builtin_rows
+    from fleet_rlm.datasets import read_dataset
+    from fleet_rlm.db import OptimizationBusyError
+    from fleet_rlm.optimize_runs import BUILTIN, Request, builtin_rows
 
     tk = toolkit()
     load_dotenv(ENV_FILE, override=False)  # DSPy reads TYPESAFE_API_KEY from the environment.
@@ -421,8 +423,8 @@ async def _optimize(
 ) -> OptimizationRun:
     from sqlalchemy.orm import undefer
 
-    from . import db as store
-    from . import llm, optimize_runs
+    from fleet_rlm import db as store
+    from fleet_rlm import llm, optimize_runs
 
     def show(progress: dict[str, Any]) -> None:
         total = f" of {progress['total']}" if progress["total"] else ""

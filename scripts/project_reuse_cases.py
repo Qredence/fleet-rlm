@@ -22,11 +22,12 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
-from fleet_rlm.config import Settings
 from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
 from workflow_evidence import workspace_trace_root, workspace_trace_usage
 from workflow_http import chat_frames, chat_payload, message_text
+
+from fleet_rlm.config import Settings
 
 
 @dataclass(frozen=True)
@@ -78,17 +79,19 @@ def schedule(families, repeats, seed):
                 order = "AB" if (seed + len(rows) // 2) % 2 == 0 else "BA"
                 for arm in order:
                     rows.append(
-                        dict(
-                            attempt=f"{family.name}-{number}-{repeat}-{arm}",
-                            family=family.name,
-                            repeat=repeat,
-                            arm=arm,
-                            question=question,
-                            files=[(family.filename, family.content)],
-                            expected=expected,
-                            sha256=hashlib.sha256(family.content.encode()).hexdigest(),
-                            verdict="scheduled",
-                        )
+                        {
+                            "attempt": f"{family.name}-{number}-{repeat}-{arm}",
+                            "family": family.name,
+                            "repeat": repeat,
+                            "arm": arm,
+                            "question": question,
+                            "files": [(family.filename, family.content)],
+                            "expected": expected,
+                            "sha256": hashlib.sha256(
+                                family.content.encode()
+                            ).hexdigest(),
+                            "verdict": "scheduled",
+                        }
                     )
     return rows
 
@@ -99,14 +102,14 @@ DATASET = Path(__file__).resolve().parents[1] / "backend/eval_datasets/project-r
 def study(repeats, seed, smoke=False):
     if smoke:
         cases = [
-            dict(
-                family="smoke",
-                variant="sum",
-                question="Sum the values in check.csv. Reply with the number only.",
-                expected="43",
-                files=[("check.csv", "value\n12\n31\n")],
-                required=["check.csv"],
-            )
+            {
+                "family": "smoke",
+                "variant": "sum",
+                "question": "Sum the values in check.csv. Reply with the number only.",
+                "expected": "43",
+                "files": [("check.csv", "value\n12\n31\n")],
+                "required": ["check.csv"],
+            }
         ]
     else:
         cases = list(runpy.run_path(str(DATASET / "fixtures.py"))["cases"]())
@@ -370,15 +373,15 @@ def metrics(activity):
             if digest:
                 item["sha256"] = digest
             opened.append(item)
-    return dict(
-        opened=opened,
-        recovery_calls=sum(n - 1 for n in calls.values()),
-        discovery=[
+    return {
+        "opened": opened,
+        "recovery_calls": sum(n - 1 for n in calls.values()),
+        "discovery": [
             {k: r.get(k) for k in ("kind", "status", "reused", "elapsed_ms")}
             for r in events
             if r["kind"].startswith("project_")
         ],
-        models=[
+        "models": [
             {
                 k: r.get(k)
                 for k in (
@@ -393,10 +396,10 @@ def metrics(activity):
             for r in events
             if r["kind"] == "model"
         ],
-        parses=[
+        "parses": [
             (r["status"], r.get("error")) for r in events if r["kind"] == "output_parse"
         ],
-    )
+    }
 
 
 class Pilot:
@@ -455,13 +458,13 @@ class Pilot:
             or saved["path"] != save["path"]
         ):
             raise ValueError("Fixture publication mismatch")
-        return dict(
-            project_id=project_id,
-            file_id=saved["id"],
-            revision=revision,
-            path=save["path"],
-            sha256=record["sha256"],
-        )
+        return {
+            "project_id": project_id,
+            "file_id": saved["id"],
+            "revision": revision,
+            "path": save["path"],
+            "sha256": record["sha256"],
+        }
 
     async def heads(self, project_id):
         page = (
@@ -687,29 +690,29 @@ def summarize(rows, prices):
             all(u.get(k) is not None for k in ("input_tokens", "output_tokens"))
             for u in usages
         )
-        summary[arm] = dict(
-            scheduled=len(chosen),
-            complete=complete,
-            metered=metered,
-            verified=sum(r["verdict"] == "verified" for r in chosen),
-            awaiting_review=sum(r["verdict"] == "awaiting_review" for r in chosen),
-            missing_evidence=sum(r["verdict"] == "missing_evidence" for r in chosen),
-            failed=sum(r["verdict"] == "execution_failure" for r in chosen),
-            model_failures=sum(r.get("failure") == "model" for r in chosen),
-            verdicts=dict(Counter(r["verdict"] for r in chosen)),
-            halts=dict(Counter(r["halt"] for r in chosen if r.get("halt"))),
-            manual_actions=sum(r.get("manual_actions", 0) for r in chosen)
+        summary[arm] = {
+            "scheduled": len(chosen),
+            "complete": complete,
+            "metered": metered,
+            "verified": sum(r["verdict"] == "verified" for r in chosen),
+            "awaiting_review": sum(r["verdict"] == "awaiting_review" for r in chosen),
+            "missing_evidence": sum(r["verdict"] == "missing_evidence" for r in chosen),
+            "failed": sum(r["verdict"] == "execution_failure" for r in chosen),
+            "model_failures": sum(r.get("failure") == "model" for r in chosen),
+            "verdicts": dict(Counter(r["verdict"] for r in chosen)),
+            "halts": dict(Counter(r["halt"] for r in chosen if r.get("halt"))),
+            "manual_actions": sum(r.get("manual_actions", 0) for r in chosen)
             if complete
             else None,
-            reuploads=sum(r.get("reuploads", 0) for r in chosen),
-            model_cost_usd=sum(
+            "reuploads": sum(r.get("reuploads", 0) for r in chosen),
+            "model_cost_usd": sum(
                 u["input_tokens"] * prices[0] + u["output_tokens"] * prices[1]
                 for u in usages
             )
             / 1e6
             if prices and metered
             else None,
-        )
+        }
     return summary
 
 
@@ -738,11 +741,11 @@ def comparison(rows, families, seed):
     rng = random.Random(seed)
     values = list(differences.values())
     samples = sorted(sum(rng.choices(values, k=12)) / 12 for _ in range(10000))
-    return dict(
-        by_family=differences,
-        paired_difference=sum(values) / 12,
-        interval_95=[samples[249], samples[9749]],
-    )
+    return {
+        "by_family": differences,
+        "paired_difference": sum(values) / 12,
+        "interval_95": [samples[249], samples[9749]],
+    }
 
 
 def run(args):
@@ -759,16 +762,16 @@ def run(args):
         selected = [f for f in FAMILIES if not args.family or f.name in args.family]
         suite, rows = "pilot", schedule(selected, args.repeats, args.seed)
     root = Path(__file__).resolve().parents[1]
-    report = dict(
-        rows=rows,
-        live=args.live,
-        suite=suite,
-        prices=prices,
-        seed=args.seed,
-        commit=subprocess.check_output(
+    report = {
+        "rows": rows,
+        "live": args.live,
+        "suite": suite,
+        "prices": prices,
+        "seed": args.seed,
+        "commit": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=root, text=True
         ).strip(),
-        digests={
+        "digests": {
             str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in [
                 Path(__file__).resolve(),
@@ -786,7 +789,7 @@ def run(args):
                 *sorted((root / "backend/skills").glob("*/SKILL.md")),
             ]
         },
-    )
+    }
 
     report["program_sha256"] = hashlib.sha256(
         json.dumps(report["digests"], sort_keys=True).encode()

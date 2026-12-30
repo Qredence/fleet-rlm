@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..llm.factory import RoleModelConfig
+from fleet_rlm.llm.factory import RoleModelConfig
 
 type ProgramName = Literal["agent", "skills", "memory"]
 type OptimizationKind = Literal["evaluate", "optimize"]

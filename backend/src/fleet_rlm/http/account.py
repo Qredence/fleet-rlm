@@ -5,21 +5,21 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field, SecretStr
 
-from .. import db as store
-from .. import llm
-from ..accounts import Account, load_account, read_account
-from ..interpreter import (
+from fleet_rlm import db as store
+from fleet_rlm import llm
+from fleet_rlm.accounts import Account, load_account, read_account
+from fleet_rlm.http.access import AccountDep, PrincipalDep
+from fleet_rlm.http.dependencies import OptionalText, RuntimeDep, protect_key
+from fleet_rlm.http.models import validate_chat_model, validate_decision_model
+from fleet_rlm.interpreter import (
     AuthenticationError,
     BadRequestError,
     DaytonaError,
     make_daytona_client,
 )
-from ..runtime import Runtime
-from ..sandbox_image import image_state, refresh_user_image, start_user_image
-from ..session_cleanup import drop_sandboxes
-from .access import AccountDep, PrincipalDep
-from .dependencies import OptionalText, RuntimeDep, protect_key
-from .models import validate_chat_model, validate_decision_model
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.sandbox_image import image_state, refresh_user_image, start_user_image
+from fleet_rlm.session_cleanup import drop_sandboxes
 
 router = APIRouter(prefix="/account", tags=["account"])
 
@@ -174,7 +174,8 @@ async def _daytona_project(runtime: Runtime, key: str) -> str:
 async def _change_daytona_key(
     runtime: Runtime, account: Account, key: store.DaytonaKey | None, background: BackgroundTasks
 ) -> None:
-    assert account.owner is not None
+    if account.owner is None:
+        raise RuntimeError("Account owner is required to update Daytona credentials")
     # A turn whose worker is gone must not block the change.
     await store.reap_stale_runs(
         runtime.sessionmaker, runtime.settings.stale_run_timeout_seconds, user_id=account.owner

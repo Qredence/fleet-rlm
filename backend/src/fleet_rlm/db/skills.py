@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import Skill, SkillConflictError
+from fleet_rlm.db.models import Skill, SkillConflictError
 
 
 async def lock_skill_name(db: AsyncSession, name: str) -> None:

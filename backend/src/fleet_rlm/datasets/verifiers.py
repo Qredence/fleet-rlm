@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from ..skills import MAX_SKILL_BYTES
+from fleet_rlm.skills import MAX_SKILL_BYTES
 
 
 def nonblank(value: object) -> str:

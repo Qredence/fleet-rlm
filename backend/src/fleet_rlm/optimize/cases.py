@@ -12,10 +12,10 @@ from uuid import uuid4
 import dspy
 from dspy import AdapterParseError
 
-from .. import agent, interpreter, rlm, skills, workspace_files
-from ..config import Settings
-from ..skills import SkillDefinition
-from .recorded_web import CaseTelemetry, RecordedWeb
+from fleet_rlm import agent, interpreter, rlm, skills, workspace_files
+from fleet_rlm.config import Settings
+from fleet_rlm.optimize.recorded_web import CaseTelemetry, RecordedWeb
+from fleet_rlm.skills import SkillDefinition
 
 type CaseRunner = Callable[[interpreter.AsyncDaytona], Coroutine[Any, Any, dspy.Prediction]]
 type Run = Callable[[CaseRunner], dspy.Prediction]
@@ -95,7 +95,8 @@ class _CaseLoop:
             raise RuntimeError("The run is stopping")
 
     async def get_daytona(self) -> interpreter.AsyncDaytona:
-        assert self.daytona_lock is not None and self.client_stack is not None
+        if self.daytona_lock is None or self.client_stack is None:
+            raise RuntimeError("AgentCases context must be entered before acquiring Daytona")
         async with self.daytona_lock:
             self._ensure_active()
             if self.shared_daytona is None:

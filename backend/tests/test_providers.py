@@ -2059,5 +2059,5 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
         ("skills", "openai/gpt-5-mini"),
     ):
         req = optimize_runs.Request(program=program, kind="evaluate", rows=[], model=bad_model)
-        with pytest.raises(ValueError, match="Select|does not match"):
+        with pytest.raises(ValueError, match=r"Select|does not match"):
             await cli._optimize(direct_settings, req, lambda _line: None)

@@ -12,19 +12,19 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import db as store
-from .. import memory as memories_api
-from ..accounts import Account, require_account_keys
-from ..auth import Principal
-from ..config import Settings
-from ..db.core import lock_session
-from ..db.projects import assert_project_member, lock_active_project
-from ..llm import is_timeout_error
-from ..runtime import Runtime
-from ..tracing import active_span, record, record_trace_failure, root_trace
-from .access import AccountDep, PrincipalDep
-from .dependencies import DbDep, RuntimeDep
-from .models import effective_settings, open_decision_lm, open_sub_lm
+from fleet_rlm import db as store
+from fleet_rlm import memory as memories_api
+from fleet_rlm.accounts import Account, require_account_keys
+from fleet_rlm.auth import Principal
+from fleet_rlm.config import Settings
+from fleet_rlm.db.core import lock_session
+from fleet_rlm.db.projects import assert_project_member, lock_active_project
+from fleet_rlm.http.access import AccountDep, PrincipalDep
+from fleet_rlm.http.dependencies import DbDep, RuntimeDep
+from fleet_rlm.http.models import effective_settings, open_decision_lm, open_sub_lm
+from fleet_rlm.llm import is_timeout_error
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.tracing import active_span, record, record_trace_failure, root_trace
 
 router = APIRouter(prefix="/memories", tags=["memories"])
 _LOG = logging.getLogger(__name__)
@@ -280,7 +280,8 @@ async def _lock_project_memory_for_edit(
     if unlocked is None:
         raise HTTPException(404, "Memory not found")
     target_project_id = await _authorize_memory(db, unlocked, principal, target_scope="project")
-    assert target_project_id is not None
+    if target_project_id is None:
+        raise RuntimeError("Authorized project memory is missing a project_id")
     # Always lock Project before Memory to match save_or_update_memory and edit_project.
     await lock_active_project(db, target_project_id, user_id=principal.user_id)
     memory = await db.get(store.Memory, memory_id, with_for_update=True, populate_existing=True)

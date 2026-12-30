@@ -9,10 +9,10 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from .. import db as store
-from ..runtime import Runtime
-from ..storage import StorageIntegrityError, StorageObjectMissing
-from .dependencies import require_session, valid_file_path
+from fleet_rlm import db as store
+from fleet_rlm.http.dependencies import require_session, valid_file_path
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.storage import StorageIntegrityError, StorageObjectMissing
 
 _SEARCHABLE_SUFFIXES = {
     ".txt",

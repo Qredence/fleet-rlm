@@ -6,8 +6,8 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
-from . import tools
-from .activity import Row, RunActivity
+from fleet_rlm import tools
+from fleet_rlm.activity import Row, RunActivity
 
 
 class UiPartAccumulator:

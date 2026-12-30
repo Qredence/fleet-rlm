@@ -15,10 +15,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .accounts import HeldSandbox, unlink_sandbox
-from .core import completed_turns, lock_session, on_conflict, require_running
-from .files import publish_files
-from .models import (
+from fleet_rlm.db.accounts import HeldSandbox, unlink_sandbox
+from fleet_rlm.db.core import completed_turns, lock_session, on_conflict, require_running
+from fleet_rlm.db.files import publish_files
+from fleet_rlm.db.models import (
     RUNNING_INDEX,
     AccountConflictError,
     JsonObject,
@@ -35,8 +35,8 @@ from .models import (
     UserAccount,
     WorkspaceSettings,
 )
-from .projects import lock_active_project, lock_member, policy_snapshot, share_results
-from .providers import lock_model_providers
+from fleet_rlm.db.projects import lock_active_project, lock_member, policy_snapshot, share_results
+from fleet_rlm.db.providers import lock_model_providers
 
 
 async def insert_session(

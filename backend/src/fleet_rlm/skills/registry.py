@@ -8,9 +8,9 @@ from pathlib import Path
 import dspy
 from dspy import CodeExecutionError
 
-from ..config import Settings
-from .definition import SkillDefinition, bundled_skills_dir
-from .parse import load_skill, parse_installed_skill
+from fleet_rlm.config import Settings
+from fleet_rlm.skills.definition import SkillDefinition, bundled_skills_dir
+from fleet_rlm.skills.parse import load_skill, parse_installed_skill
 
 _LOG = logging.getLogger(__name__)
 

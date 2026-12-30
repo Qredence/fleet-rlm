@@ -23,11 +23,17 @@ from mlflow.environment_variables import (
     MLFLOW_HTTP_REQUEST_TIMEOUT,
 )
 
-from .. import llm, rlm
-from ..config import Settings
-from ..tracing import capture, drop_stock_callback, record, telemetry_operation, without_tracing
-from .programs import THREADS, Work, prepare
-from .specs import Job
+from fleet_rlm import llm, rlm
+from fleet_rlm.config import Settings
+from fleet_rlm.optimize.programs import THREADS, Work, prepare
+from fleet_rlm.optimize.specs import Job
+from fleet_rlm.tracing import (
+    capture,
+    drop_stock_callback,
+    record,
+    telemetry_operation,
+    without_tracing,
+)
 
 _NO_DATABASE = "postgresql://worker@localhost/none"
 

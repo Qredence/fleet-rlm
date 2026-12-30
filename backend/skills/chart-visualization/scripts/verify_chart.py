@@ -8,6 +8,7 @@ import math
 import re
 import sys
 from collections.abc import Mapping, Sequence
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
@@ -150,7 +151,7 @@ def _extract_xtick_positions(root: ElementTree.Element) -> list[tuple[str, float
 
 def _slot_tolerance(positions: Sequence[float]) -> float | None:
     ordered = sorted(positions)
-    gaps = [b - a for a, b in zip(ordered, ordered[1:], strict=False) if b - a > 1e-6]
+    gaps = [b - a for a, b in pairwise(ordered) if b - a > 1e-6]
     return 0.45 * min(gaps) if gaps else None
 
 

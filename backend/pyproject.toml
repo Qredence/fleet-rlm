@@ -85,33 +85,83 @@ entrypoint = "fleet_rlm.api:app"
 [tool.ruff]
 target-version = "py314"
 line-length = 100
+src = ["src"]
 
 # Keep the probe Python 3.13-parseable so stale 3.13 VMs exit 42 instead of raising SyntaxError.
 [tool.ruff.per-file-target-version]
 "src/fleet_rlm/guest/prepare_workspace.py" = "py313"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP"]
-extend-select = [
-    "C901", "ASYNC240", "C400", "C416", "RUF019", "FURB167", "FURB110", "SIM117",
-    "ASYNC210", "ASYNC220", "ASYNC221", "ASYNC222", "ASYNC230", "RUF006",
-    "PGH003", "PGH004", "RUF100",
-    "PLE1205", "PLE1206", "RUF012",
-    "PT011", "PT012",
+select = [
+    # Core correctness, style, imports, upgrades, and simplifications
+    "E",
+    "W",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "C4",
+    "PIE",
+    "SIM",
+    "RUF",
+    # Complexity, logging, modernize, suppression hygiene, and pytest rules
+    "C901",
+    "FURB110",
+    "FURB167",
+    "PGH003",
+    "PGH004",
+    "PLE1205",
+    "PLE1206",
+    "PT011",
+    "PT012",
+    # Absolute imports only
+    "TID252",
+    # FastAPI & async hygiene
     "FAST",
+    "ASYNC",
+    # Security & timezone-aware Postgres datetimes
+    "S",
+    "DTZ",
 ]
+ignore = [
+    # Managed by `ruff format` (line-length = 100).
+    "E501",
+    # Daytona RPCs and shutdown drain helpers legitimately forward explicit `timeout` budgets.
+    "ASYNC109",
+]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
 
+[tool.ruff.lint.isort]
+known-first-party = ["fleet_rlm"]
+known-third-party = ["alembic"]
+
 [tool.ruff.lint.per-file-ignores]
 "!src/**.py" = ["C901"]
-"tests/*" = ["ASYNC240"]
 # Package initializers only re-export the public API of their submodules.
-"src/fleet_rlm/*/__init__.py" = ["F401"]
-
-[tool.ruff.lint.isort]
-known-third-party = ["alembic"]
+"src/fleet_rlm/**/__init__.py" = ["F401"]
+# Historical migrations assemble constant SQL statements; do not rewrite applied DDL/backfills.
+"alembic/versions/*.py" = ["S608"]
+# Bundled sandbox skill scripts invoke container CLIs (LibreOffice/Poppler) and parse OOXML/SVG via stdlib XML.
+"skills/**/scripts/*.py" = ["S314", "S603", "S607"]
+# Repository operator, benchmark, and hygiene scripts invoke local CLIs and non-crypto benchmark helpers.
+"scripts/**" = ["S311", "S314", "S603", "S607"]
+# Tests use pytest asserts, dummy tokens/hosts, async polling loops, sync Path ops, and subprocess/XML fixtures.
+"tests/**" = [
+    "ASYNC110",
+    "ASYNC240",
+    "S101",
+    "S104",
+    "S105",
+    "S106",
+    "S108",
+    "S314",
+    "S603",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -120,9 +170,11 @@ asyncio_default_fixture_loop_scope = "function"
 
 [tool.ty.environment]
 python-version = "3.14"
+root = ["./src"]
 
 [tool.ty.src]
 include = ["src", "alembic"]
+exclude = ["alembic/versions/**"]
 
 [tool.ty.terminal]
 error-on-warning = true
@@ -130,6 +182,7 @@ error-on-warning = true
 [tool.ty.rules]
 blanket-ignore-comment = "error"
 possibly-unresolved-reference = "error"
+unused-ignore-comment = "error"
 
 # `pnpm build` writes the web app to web/, which Git ignores.
 [tool.hatch.build]

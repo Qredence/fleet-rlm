@@ -34,7 +34,15 @@ from fleet_rlm.rlm import build_program, scoped_program
 LABELS = frozenset({"title", "description"})
 
 LIMITS = frozenset(
-    "minLength maxLength pattern minimum maximum exclusiveMinimum exclusiveMaximum".split()
+    [
+        "minLength",
+        "maxLength",
+        "pattern",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+    ]
 )
 
 

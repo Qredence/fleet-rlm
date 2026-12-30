@@ -14,7 +14,7 @@ from typing import Any, Literal
 import httpx
 import jwt
 
-from .config import (
+from fleet_rlm.config import (
     ADMIN_TOKEN_USER_ID,
     WORKSPACE_USER_ID,
     AuthMode,
@@ -48,7 +48,7 @@ UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS = 10.0
 DEFAULT_JWKS_TTL_SECONDS = 600.0
 DEFAULT_JWT_LEEWAY_SECONDS = 30.0
 KID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
-_INVALID_TOKEN_DETAIL = "Invalid bearer token"
+_INVALID_TOKEN_DETAIL = "Invalid bearer token"  # noqa: S105  # HTTP error detail, not a secret
 
 
 @dataclass(frozen=True, slots=True)

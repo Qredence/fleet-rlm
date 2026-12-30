@@ -11,12 +11,16 @@ from uuid import UUID, uuid4
 
 import dspy
 
-from ...activity import Fields, Kind, RunActivity
-from ...db import projects as project_store
-from ...interpreter import AsyncSandbox
-from ...runtime import Runtime
-from ...workspace_files import project_staging_directory, stage_verified_file, verify_staged_files
-from .state import ToolGuidanceError, Turn, guided, parse_tool_uuid
+from fleet_rlm.activity import Fields, Kind, RunActivity
+from fleet_rlm.db import projects as project_store
+from fleet_rlm.http.turn.state import ToolGuidanceError, Turn, guided, parse_tool_uuid
+from fleet_rlm.interpreter import AsyncSandbox
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.workspace_files import (
+    project_staging_directory,
+    stage_verified_file,
+    verify_staged_files,
+)
 
 PROJECT_PAGE_SIZE = 20
 PROJECT_OPENS_PER_TURN = 16
@@ -243,14 +247,14 @@ class ProjectFiles:
         return {
             "revision": self.pin,
             "items": [
-                dict(
-                    file_id=str(row.id),
-                    path=row.path,
-                    revision=row.revision,
-                    size_bytes=row.size_bytes,
-                    source=row.source_kind,
-                    freshness=verdicts[row.id],
-                )
+                {
+                    "file_id": str(row.id),
+                    "path": row.path,
+                    "revision": row.revision,
+                    "size_bytes": row.size_bytes,
+                    "source": row.source_kind,
+                    "freshness": verdicts[row.id],
+                }
                 for row in rows
             ],
             "next_cursor": rows[-1].path if len(rows) == PROJECT_PAGE_SIZE else "",
@@ -264,9 +268,11 @@ class ProjectFiles:
             items = await project_store.search_context(
                 db, self.project_id, self.pin, self.turn.session_id, query, offset
             )
-        return dict(
-            items=items, revision=self.pin, next_cursor=str(offset + 20) if len(items) == 20 else ""
-        )
+        return {
+            "items": items,
+            "revision": self.pin,
+            "next_cursor": str(offset + 20) if len(items) == 20 else "",
+        }
 
     async def _discover(self, kind: Kind, query: str, cursor: str) -> dict:
         with self._step(kind) as (row, info):

@@ -1,6 +1,6 @@
 """Optimization dataset rows, checks and splits."""
 
-from .rows import (
+from fleet_rlm.datasets.rows import (
     MAX_DATASET_BYTES,
     DatasetValidationError,
     MemoryRow,
@@ -9,8 +9,8 @@ from .rows import (
     checked,
     read_dataset,
 )
-from .splits import split_cases
-from .verifiers import (
+from fleet_rlm.datasets.splits import split_cases
+from fleet_rlm.datasets.verifiers import (
     ArtifactCheck,
     ArtifactVerifier,
     ExactVerifier,

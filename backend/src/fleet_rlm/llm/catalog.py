@@ -10,9 +10,9 @@ import httpx
 from dspy.lm15 import AsyncLMRouter, LM15Error, RouterConfig
 from pydantic import AliasChoices, AliasPath, BaseModel, BeforeValidator, Field
 
-from ..config import ProviderDialect, ReasoningEffort, normalize_neon_ai_gateway_base_url
-from .dialects import KEYLESS_API_KEY, PROVIDER_DIALECTS, format_model_and_type
-from .gateway import (
+from fleet_rlm.config import ProviderDialect, ReasoningEffort, normalize_neon_ai_gateway_base_url
+from fleet_rlm.llm.dialects import KEYLESS_API_KEY, PROVIDER_DIALECTS, format_model_and_type
+from fleet_rlm.llm.gateway import (
     GatewayBillingError,
     ProviderProbeError,
     cached_gateway_decision_model,

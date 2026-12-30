@@ -57,7 +57,7 @@ def welch_ttest_guarded(
     c, c_nans, c_inf = _drop_nans_strict(control)
     t, t_nans, t_inf = _drop_nans_strict(treatment)
     dropped = c_nans + t_nans
-    n_c, n_t = int(len(c)), int(len(t))
+    n_c, n_t = len(c), len(t)
 
     if c_inf or t_inf:
         return _invalid_welch(n_c, n_t, dropped, alpha, "non_finite_input")
@@ -139,7 +139,7 @@ def ols_with_diagnostics(
     nan_rows = np.isnan(y_arr) | np.any(np.isnan(x_arr), axis=1)
     x_clean = x_arr[~nan_rows]
     y_clean = y_arr[~nan_rows]
-    n_used = int(len(y_clean))
+    n_used = len(y_clean)
     dropped_rows = int(nan_rows.sum())
 
     if np.any(~np.isfinite(x_clean)) or np.any(~np.isfinite(y_clean)):

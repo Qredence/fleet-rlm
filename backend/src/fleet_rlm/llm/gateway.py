@@ -25,7 +25,12 @@ from dspy.lm15 import (
     register_provider,
 )
 
-from ..config import ProviderApiMode, Settings, contains_secret, normalize_neon_ai_gateway_base_url
+from fleet_rlm.config import (
+    ProviderApiMode,
+    Settings,
+    contains_secret,
+    normalize_neon_ai_gateway_base_url,
+)
 
 type WorkspaceModelRole = Literal["llm_model", "sub_llm_model", "decision_model"]
 

@@ -13,13 +13,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import db as store
-from . import llm, optimize_runs
-from .accounts import AccountNotReadyError
-from .auth import NeonAuthVerifier
-from .config import Settings
-from .db.projects import ProjectError
-from .http import (
+from fleet_rlm import db as store
+from fleet_rlm import llm, optimize_runs
+from fleet_rlm.accounts import AccountNotReadyError
+from fleet_rlm.auth import NeonAuthVerifier
+from fleet_rlm.config import Settings
+from fleet_rlm.db.projects import ProjectError
+from fleet_rlm.http import (
     account,
     auth,
     chat,
@@ -32,20 +32,16 @@ from .http import (
     settings,
     skills,
 )
-from .http.access import WorkspaceAccess, require_auth
-from .http.auth import AuthConfigResponse
-from .http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, RuntimeDep
-from .interpreter import (
-    DaytonaError,
-    SandboxStartupError,
-    make_daytona_client,
-)
-from .resources import bundled
-from .runtime import Runtime
-from .session_cleanup import sweep_objects
-from .skills import SkillRegistry
-from .storage import ObjectStorage, StorageError, StorageObjectMissing
-from .tracing import tracking_client
+from fleet_rlm.http.access import WorkspaceAccess, require_auth
+from fleet_rlm.http.auth import AuthConfigResponse
+from fleet_rlm.http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, RuntimeDep
+from fleet_rlm.interpreter import DaytonaError, SandboxStartupError, make_daytona_client
+from fleet_rlm.resources import bundled
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.session_cleanup import sweep_objects
+from fleet_rlm.skills import SkillRegistry
+from fleet_rlm.storage import ObjectStorage, StorageError, StorageObjectMissing
+from fleet_rlm.tracing import tracking_client
 
 _LOG = logging.getLogger(__name__)
 

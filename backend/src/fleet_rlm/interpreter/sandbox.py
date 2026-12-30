@@ -25,9 +25,9 @@ from daytona.v2 import (
 from dspy import CodeInterpreterError
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
-from ..config import Settings
-from ..llm import iter_error_chain
-from ..resources import guest_script
+from fleet_rlm.config import Settings
+from fleet_rlm.llm import iter_error_chain
+from fleet_rlm.resources import guest_script
 
 _LOG = logging.getLogger(__name__)
 
@@ -71,7 +71,7 @@ async def _create_sandbox(
     daytona: AsyncDaytona, settings: Settings, name: str, *, spot: bool = False
 ) -> AsyncSandbox:
     """Create a sandbox, retrying capacity refusals and deleting one that fails to start."""
-    memory_mib = int(round(settings.daytona_memory_gib * 1024))
+    memory_mib = round(settings.daytona_memory_gib * 1024)
     disk_mib = settings.daytona_disk_gib * 1024
     try:
         return await daytona.v2.create(

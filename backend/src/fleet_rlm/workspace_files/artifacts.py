@@ -9,15 +9,15 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from .. import interpreter
-from ..config import Settings
-from ..interpreter import (
+from fleet_rlm import interpreter
+from fleet_rlm.config import Settings
+from fleet_rlm.interpreter import (
     AsyncSandbox,
     DaytonaError,
     TransferCancelledError,
     safe_workspace_component,
 )
-from .browse import workspace_query
+from fleet_rlm.workspace_files.browse import workspace_query
 
 
 def _is_valid_relative_path(path: str, *, root: str) -> bool:
@@ -78,7 +78,7 @@ async def list_new_artifacts(
     known = {
         str(PurePosixPath(interpreter.WORKSPACE) / path): info for path, info in known_paths.items()
     }
-    manifest = f"/tmp/fleet-manifest-{uuid4().hex}.json"
+    manifest = f"/tmp/fleet-manifest-{uuid4().hex}.json"  # noqa: S108  # Isolated Daytona guest VM path
     try:
         async with asyncio.timeout(60):
             await sandbox.fs.write_bytes(manifest, json.dumps(known).encode(), atomic=True)

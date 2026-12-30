@@ -386,11 +386,11 @@ async def test_live_two_turn_csv(tmp_path):
                 async def emit(run_id, event):
                     events.append((run_id, event))
 
-                common = dict(
-                    interpreter_factory=factory,
-                    emit=emit,
-                    selection=selection,
-                )
+                common = {
+                    "interpreter_factory": factory,
+                    "emit": emit,
+                    "selection": selection,
+                }
                 first_telemetry = TurnTelemetry()
                 first = await run_workspace_task(
                     Workspace(
@@ -1578,7 +1578,7 @@ async def test_payload_too_large_resets_worker_and_stream_events_report_reason(
             yield  # pragma: no cover
 
         monkeypatch.setattr(first_handle, "stream_logs", oversized_stream)
-        with pytest.raises(CodeExecutionError, match="transport limit.*reset"):
+        with pytest.raises(CodeExecutionError, match=r"transport limit.*reset"):
             await asyncio.to_thread(worker.execute, "print('big')")
         assert worker._closed is False
         assert worker._handle is None

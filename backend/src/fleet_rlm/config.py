@@ -40,7 +40,7 @@ type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhig
 type AuthMode = Literal["local", "bearer", "neon_auth"]
 
 WORKSPACE_USER_ID = "fleet:workspace"
-ADMIN_TOKEN_USER_ID = "fleet:admin-token"
+ADMIN_TOKEN_USER_ID = "fleet:admin-token"  # noqa: S105  # Synthetic principal ID, not a secret
 _NEON_SUB_RE = re.compile(r"^[A-Za-z0-9._:@-]{1,128}$")
 
 _NEON_GATEWAY_PATH_SUFFIXES = frozenset(

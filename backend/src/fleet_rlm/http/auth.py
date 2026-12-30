@@ -3,9 +3,9 @@
 from fastapi import APIRouter, Response
 from pydantic import BaseModel
 
-from ..auth import AuthKind, AuthMode
-from .access import PrincipalDep
-from .dependencies import RuntimeDep
+from fleet_rlm.auth import AuthKind, AuthMode
+from fleet_rlm.http.access import PrincipalDep
+from fleet_rlm.http.dependencies import RuntimeDep
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 

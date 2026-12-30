@@ -19,10 +19,10 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
-from .. import llm
-from ..config import ProviderApiMode, ProviderCredentialSource, ProviderDialect
-from .core import on_conflict
-from .models import (
+from fleet_rlm import llm
+from fleet_rlm.config import ProviderApiMode, ProviderCredentialSource, ProviderDialect
+from fleet_rlm.db.core import on_conflict
+from fleet_rlm.db.models import (
     LLM_PROVIDER_NAME_CONSTRAINT,
     JsonObject,
     LLMProvider,
