@@ -26,7 +26,7 @@ from mlflow.environment_variables import (
 from .. import llm, rlm
 from ..config import Settings
 from ..optimize_runs import Job
-from ..tracing import capture, record, telemetry_operation, without_tracing
+from ..tracing import capture, drop_stock_callback, record, telemetry_operation, without_tracing
 from .programs import THREADS, Work, prepare
 
 _NO_DATABASE = "postgresql://worker@localhost/none"
@@ -166,8 +166,10 @@ def _tracked(settings: Settings, job: Job) -> Generator[str | None]:
             active = mlflow.start_run(run_name=f"{job.kind}-{job.program}")
             mlflow.dspy.autolog(log_compiles=True, log_evals=True, log_traces_from_compile=True)
             autologged = True
+        drop_stock_callback()  # Also after a partial failure, which can leave it installed.
     if active is None or not autologged:
         if active is not None:
+            record(mlflow.dspy.autolog, disable=True)
             record(mlflow.end_run, "FAILED")
         with without_tracing(process_wide=True):
             yield None

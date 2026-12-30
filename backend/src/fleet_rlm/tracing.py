@@ -307,6 +307,16 @@ def _registered_callback() -> Generator[None]:
                     _REGISTERED_CALLBACK = None
 
 
+def _non_mlflow_callbacks() -> list[Any]:
+    return [c for c in dspy.settings.callbacks if not isinstance(c, MlflowCallback)]
+
+
+def drop_stock_callback() -> None:
+    """Remove the unredacted callback that `mlflow.dspy.autolog` adds to DSPy's global settings."""
+    with telemetry_operation("remove stock DSPy callback"):
+        dspy.configure(callbacks=_non_mlflow_callbacks())
+
+
 @contextmanager
 def _worker_capture(
     callbacks: list[Any], bounded: bool, capture_secrets: tuple[str, ...]
@@ -322,10 +332,17 @@ def _worker_capture(
     with _CALLBACK_LOCK:
         previous = _WORKER_CAPTURE
         _WORKER_CAPTURE = (bounded, capture_secrets)
+    configured = False
     try:
+        with telemetry_operation("configure DSPy callbacks"):
+            dspy.configure(callbacks=scoped)
+            configured = True
         with dspy.context(callbacks=scoped):
             yield
     finally:
+        if configured:
+            with telemetry_operation("restore DSPy callbacks"):
+                dspy.configure(callbacks=callbacks)
         with _CALLBACK_LOCK:
             _WORKER_CAPTURE = previous
 
@@ -344,7 +361,7 @@ def capture(
     bounded = not settings.mlflow_full_trace_capture
     capture_secrets = (*settings.secrets(), *secrets)
     token = _CONTEXT.set((bounded, capture_secrets))
-    callbacks = [c for c in dspy.settings.callbacks if not isinstance(c, MlflowCallback)]
+    callbacks = _non_mlflow_callbacks()
     scope = (
         _worker_capture(callbacks, bounded, capture_secrets)
         if worker
@@ -459,14 +476,23 @@ def without_tracing(*, process_wide: bool = False) -> Generator[None]:
     global _WORKER_TRACING_DISABLED
     token = _ENABLED.set(False)
     previous_disabled = _WORKER_TRACING_DISABLED
+    previous_callbacks = list(dspy.settings.callbacks)
+    callbacks = _non_mlflow_callbacks()
+    configured = False
     if process_wide:
         with _CALLBACK_LOCK:
             _WORKER_TRACING_DISABLED = True
+        if any(isinstance(c, MlflowCallback) for c in previous_callbacks):
+            with telemetry_operation("disable DSPy callbacks"):
+                dspy.configure(callbacks=callbacks)
+                configured = True
     try:
-        callbacks = [c for c in dspy.settings.callbacks if not isinstance(c, MlflowCallback)]
         with trace_context(enabled=False), dspy.context(callbacks=callbacks):
             yield
     finally:
+        if configured:
+            with telemetry_operation("restore DSPy callbacks"):
+                dspy.configure(callbacks=previous_callbacks)
         if process_wide:
             with _CALLBACK_LOCK:
                 _WORKER_TRACING_DISABLED = previous_disabled

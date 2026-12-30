@@ -1204,15 +1204,26 @@ def test_worker_tracked_records_redacted_traces_and_keeps_active_callback(
         assert run_id is not None
         active_cb = mlflow_dspy_autolog._active_callback()
         assert isinstance(active_cb, tracing.FleetMlflowCallback)
-        # Worker threads without ContextVar propagation still inherit bounded capture & secrets.
+        # Worker threads without ContextVar propagation still inherit bounded capture & secrets
+        # and MUST see FleetMlflowCallback (never an un-redacted stock MlflowCallback).
         with ThreadPoolExecutor(max_workers=1) as pool:
             thread_bounded = pool.submit(tracing.bounded_capture).result()
             thread_payload = pool.submit(
                 tracing.payload, {"secret": provider_canary, "env": env_canary}
             ).result()
+            thread_callbacks = pool.submit(lambda: list(dspy.settings.callbacks)).result()
+            plain_lm = EchoLM()
+            plain_pred = pool.submit(
+                lambda: dspy.Predict("question -> answer")(
+                    question=f"plain-thread {env_canary} {provider_canary}", lm=plain_lm
+                )
+            ).result()
+        assert plain_pred.answer.startswith("ok ")
         assert thread_bounded is True
         assert provider_canary not in json.dumps(thread_payload)
         assert env_canary not in json.dumps(thread_payload)
+        assert not any(type(cb) is MlflowCallback for cb in thread_callbacks)
+        assert any(isinstance(cb, tracing.FleetMlflowCallback) for cb in thread_callbacks)
         with dspy.context(lm=EchoLM()):
             result = dspy.Evaluate(
                 devset=devset,
@@ -1221,18 +1232,47 @@ def test_worker_tracked_records_redacted_traces_and_keeps_active_callback(
             )(program)
             assert result.score == 100.0
 
+        # Nested without_tracing(process_wide=True) suppresses plain-thread callbacks and restores
+        # FleetMlflowCallback cleanly on exit.
+        with tracing.without_tracing(process_wide=True):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                suppressed_callbacks = pool.submit(lambda: list(dspy.settings.callbacks)).result()
+            assert not any(isinstance(cb, MlflowCallback) for cb in suppressed_callbacks)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            restored_callbacks = pool.submit(lambda: list(dspy.settings.callbacks)).result()
+        assert any(isinstance(cb, tracing.FleetMlflowCallback) for cb in restored_callbacks)
+
     assert not any(isinstance(cb, MlflowCallback) for cb in dspy.settings.callbacks)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        post_thread_callbacks = pool.submit(lambda: list(dspy.settings.callbacks)).result()
+    assert not any(isinstance(cb, MlflowCallback) for cb in post_thread_callbacks)
     experiment = mlflow.MlflowClient(tracking_uri=trace_uri).get_experiment_by_name(experiment_name)
     assert experiment is not None
     traces = mlflow.search_traces(
         locations=[experiment.experiment_id],
         return_type="list",
     )
-    assert len(traces) >= 4
+    assert len(traces) >= 5
     serialized = "\n".join(trace.to_json() for trace in traces)
     assert env_canary not in serialized
     assert provider_canary not in serialized
     assert media_canary not in serialized
+
+    # Partial autolog failure after installing stock MlflowCallback must not leave it globally,
+    # even if mlflow.dspy.autolog(disable=True) also raises.
+    def partial_autolog(**kwargs):
+        if not kwargs.get("disable"):
+            dspy.configure(callbacks=[*dspy.settings.callbacks, MlflowCallback()])
+            raise RuntimeError("safe_patch failed")
+        raise RuntimeError("disable also failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mlflow.dspy, "autolog", partial_autolog)
+        with worker._tracked(tracked_settings, job) as partial_run_id:
+            assert partial_run_id is None
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                after_partial = pool.submit(lambda: list(dspy.settings.callbacks)).result()
+            assert not any(isinstance(cb, MlflowCallback) for cb in after_partial)
 
     # Failed start_run must not leave autolog armed and must suppress spans on worker threads.
     autolog_calls: list[dict[str, object]] = []
