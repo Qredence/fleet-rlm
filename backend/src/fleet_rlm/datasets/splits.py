@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 from random import Random
 from typing import Any
 
-from ..db import ProgramName
+from ..optimize.specs import ProgramName
 
 _GATE = {"train": 0.7, "holdout": 0.3}
 _SHARES: dict[ProgramName, dict[str, float]] = {

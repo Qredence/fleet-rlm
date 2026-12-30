@@ -18,7 +18,7 @@ from pydantic import (
 )
 
 from ..config import contains_secret
-from ..db import ProgramName
+from ..optimize.specs import ProgramName
 from ..skills import SkillLabelNames, leading_skill_pins
 from .splits import split_cases
 from .verifiers import AnyText, NonBlank, nonblank, parse_verifier
