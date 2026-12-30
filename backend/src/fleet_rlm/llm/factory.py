@@ -1,4 +1,4 @@
-"""Build the DSPy LMs for settings, optimization roles and decisions."""
+"""Build the DSPy LM for a model choice, and release it."""
 
 from __future__ import annotations
 
@@ -15,25 +15,19 @@ import httpx
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from ..config import ProviderApiMode, ReasoningEffort, Settings
-from .catalog import discover_gateway_decision_model_sync
-from .dialects import KEYLESS_API_KEY as KEYLESS_API_KEY
 from .dialects import format_model_and_type
 from .gateway import (
     NEON_GATEWAY_PROVIDERS,
-    WorkspaceModelRole,
-    cached_gateway_decision_model,
-    compile_gateway_route,
     ensure_neon_gateway_providers,
     is_floating_jev_model,
     is_neon_jev_model,
-    uses_env_neon_gateway,
 )
 
 _PROMPT_CACHE = dspy.lm15.CacheConfig(mode="auto", prefix="history")
 
 
 class RoleModelConfig(BaseModel):
-    """A registered provider's model and credentials."""
+    """A resolved model choice. An empty `api_key` is passed on; a missing one is DSPy's to find."""
 
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True, str_strip_whitespace=True)
 
@@ -58,7 +52,7 @@ class RoleModelConfig(BaseModel):
             return "auto" if info.field_name == "api_mode" else None
         return value
 
-    @field_validator("api_key", "base_url", "provider_name")
+    @field_validator("base_url", "provider_name")
     @classmethod
     def empty_as_none(cls, value):
         return value or None
@@ -242,10 +236,6 @@ def _lm_limit(settings: Settings | None, name: str) -> Any:
     return Settings.model_fields[name].default if settings is None else getattr(settings, name)
 
 
-def _default_retries(settings: Settings | None, *, is_gate: bool) -> int:
-    return _lm_limit(settings, "gate_num_retries" if is_gate else "lm_num_retries")
-
-
 def default_lm_timeout(
     settings: Settings | None = None, *, gate: bool = False
 ) -> dspy.lm15.Timeouts:
@@ -259,147 +249,9 @@ def default_lm_timeout(
     )
 
 
-def _clean_optional_str(value: str | None) -> str | None:
-    return value.strip() if isinstance(value, str) and value.strip() else None
-
-
-def build_dspy_lm(
-    dialect: str | None,
-    api_mode: ProviderApiMode,
-    model: str,
-    api_key: str | None = None,
-    base_url: str | None = None,
-    *,
-    settings: Settings | None = None,
-    **kwargs: Any,
-) -> dspy.LM:
-    """Construct a native lm15 `dspy.LM` from a Fleet provider record or role credential.
-
-    Fleet only normalizes stored model ids into DSPy's `provider:model` route; a missing
-    key is left to DSPy's provider credential chain, so registry callers pass a key.
-    """
-    if dialect == "neon_ai_gateway":
-        if not base_url:
-            raise ValueError("Neon AI Gateway requires a base_url")
-        full_model, resolved_model_type, base_url = compile_gateway_route(base_url, model, api_mode)
-    else:
-        if model.partition(":")[0] in NEON_GATEWAY_PROVIDERS:
-            ensure_neon_gateway_providers()
-        full_model, resolved_model_type = format_model_and_type(dialect, api_mode, model)
-    lm_kwargs = {key: value for key, value in kwargs.items() if value is not None}
-    if resolved_key := _clean_optional_str(api_key):
-        lm_kwargs["api_key"] = resolved_key
-    if resolved_base := _clean_optional_str(base_url):
-        lm_kwargs["api_base"] = resolved_base
-    is_gate = _is_gate_model(dialect, full_model)
-    lm_kwargs.setdefault("timeout", default_lm_timeout(settings, gate=is_gate))
-    lm_kwargs.setdefault("num_retries", _default_retries(settings, is_gate=is_gate))
-
-    lm = dspy.LM(full_model, model_type=resolved_model_type, **lm_kwargs)
-    return lm if "prompt_cache" in kwargs else _with_native_prompt_cache(lm)
-
-
-def resolve_env_gateway_route(
-    settings: Settings,
-    role: WorkspaceModelRole,
-    model_name: str | None = None,
-    *,
-    allow_floating_expansion: bool = True,
-    allow_sync_discovery: bool = True,
-) -> tuple[str, ProviderApiMode, str, str] | None:
-    """Compile (route_model, api_mode, compiled_base, token) for an env-bound Neon Gateway role."""
-    if not uses_env_neon_gateway(settings, role):
-        return None
-    assert settings.neon_ai_gateway_base_url is not None
-    assert settings.neon_ai_gateway_token is not None
-    host = settings.neon_ai_gateway_base_url
-    token = settings.neon_ai_gateway_token.get_secret_value().strip()
-    selected = model_name or getattr(settings, role)
-    if role == "decision_model" and allow_floating_expansion and is_floating_jev_model(selected):
-        resolved = cached_gateway_decision_model(host)
-        if not resolved and allow_sync_discovery:
-            resolved = discover_gateway_decision_model_sync(host, token)
-        if resolved:
-            selected = resolved
-    route_model, resolved_mode, compiled_base = compile_gateway_route(host, selected)
-    return route_model, resolved_mode, compiled_base, token
-
-
 def is_ambient_lm(lm: dspy.BaseLM) -> bool:
     """Whether DSPy's settings own this LM, so Fleet borrows it and must not close it."""
     return lm is getattr(dspy.settings, "lm", None)
-
-
-def resolve_decision_lm(
-    settings: Settings,
-    decision_lm: dspy.BaseLM | None = None,
-    *,
-    allow_sync_discovery: bool = True,
-) -> dspy.BaseLM:
-    if decision_lm is not None:
-        return decision_lm
-    current = getattr(dspy.settings, "lm", None)
-    if current is not None and getattr(current, "model", None) == settings.decision_model:
-        return current
-    timeout = default_lm_timeout(settings, gate=True)
-    if route := resolve_env_gateway_route(
-        settings, "decision_model", allow_sync_discovery=allow_sync_discovery
-    ):
-        route_model, resolved_mode, compiled_base, token = route
-        return build_dspy_lm(
-            None,
-            resolved_mode,
-            route_model,
-            api_key=token,
-            base_url=compiled_base,
-            settings=settings,
-            prompt_cache=None,
-            timeout=timeout,
-            num_retries=settings.gate_num_retries,
-        )
-    return dspy.LM(
-        settings.decision_model,
-        timeout=timeout,
-        num_retries=settings.gate_num_retries,
-    )
-
-
-def settings_lm(
-    settings: Settings, name: str, *, reasoning_effort: ReasoningEffort | None = None
-) -> dspy.LM:
-    timeout = default_lm_timeout(settings, gate=False)
-    if route := resolve_env_gateway_route(settings, "llm_model", name):
-        route_model, resolved_mode, compiled_base, token = route
-        return build_dspy_lm(
-            None,
-            resolved_mode,
-            route_model,
-            api_key=token,
-            base_url=compiled_base,
-            settings=settings,
-            timeout=timeout,
-            num_retries=settings.lm_num_retries,
-            **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
-        )
-    # An explicit key, even an empty one, stops DSPy from reading provider environment keys.
-    api_key = settings.llm_api_key_value
-    options: dict[str, Any] = {
-        "api_key": api_key,
-        "timeout": timeout,
-        "num_retries": settings.lm_num_retries,
-    }
-    if reasoning_effort is not None:
-        options["reasoning_effort"] = reasoning_effort
-    if settings.llm_base_url:
-        options["api_base"] = settings.llm_base_url
-        options["api_key"] = options["api_key"] or KEYLESS_API_KEY
-        if name.lower().startswith(("openai/", "openai:")):
-            # OpenAI-compatible gateways reject Responses history, so multi-step RLM turns use
-            # Chat. DSPy applies the model type to the slash form only.
-            name, options["model_type"] = f"openai/{name[7:]}", "chat"
-    if name.startswith("vllm/"):
-        name = f"vllm:{name[5:]}"  # DSPy has no slash form for vLLM.
-    return _with_native_prompt_cache(dspy.LM(name, **options))
 
 
 def role_lm(
@@ -409,22 +261,25 @@ def role_lm(
     gate: bool = False,
     allow_prompt_cache: bool = True,
 ) -> dspy.LM:
+    """Build the DSPy LM for a resolved choice. Nothing else in Fleet builds one.
+
+    Fleet only normalizes stored model ids into DSPy's `provider:model` route.
+    """
+    if spec.model.partition(":")[0] in NEON_GATEWAY_PROVIDERS:
+        ensure_neon_gateway_providers()
+    model, model_type = format_model_and_type(spec.dialect, spec.api_mode, spec.model)
     is_gate = gate or _is_gate_model(spec.dialect, spec.model)
-    default_timeout = default_lm_timeout(settings, gate=is_gate)
-    retries = _default_retries(settings, is_gate=is_gate)
-    extra: dict[str, Any] = {}
-    if spec.reasoning_effort:
-        extra["reasoning_effort"] = spec.reasoning_effort
-    if not allow_prompt_cache:
-        extra["prompt_cache"] = None
-    return build_dspy_lm(
-        spec.dialect,
-        spec.api_mode,
-        spec.model,
-        api_key=spec.api_key,
-        base_url=spec.base_url,
-        settings=settings,
-        timeout=default_timeout,
-        num_retries=retries,
-        **extra,
+    options: dict[str, Any] = {
+        # An empty key stops DSPy from reading provider environment keys.
+        "api_key": spec.api_key,
+        "api_base": spec.base_url,
+        "reasoning_effort": spec.reasoning_effort,
+    }
+    lm = dspy.LM(
+        model,
+        model_type=model_type,
+        timeout=default_lm_timeout(settings, gate=is_gate),
+        num_retries=_lm_limit(settings, "gate_num_retries" if is_gate else "lm_num_retries"),
+        **{name: value for name, value in options.items() if value is not None},
     )
+    return _with_native_prompt_cache(lm) if allow_prompt_cache else lm

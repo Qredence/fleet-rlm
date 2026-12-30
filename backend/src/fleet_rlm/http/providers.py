@@ -26,7 +26,6 @@ from .dependencies import (
     protect_key,
     refuse_null,
 )
-from .models import cached_models
 
 router = APIRouter(
     prefix="/providers", tags=["providers"], dependencies=[Depends(require_key_manager)]
@@ -133,7 +132,7 @@ def _provider_view(provider: store.LLMProvider) -> LLMProviderView:
         has_api_key=bool(provider.api_key_ciphertext) or provider.credential_source == "branch_env",
         api_key_hint=provider.api_key_hint,
         default_model=provider.default_model,
-        cached_models=cached_models(provider),
+        cached_models=llm.cached_models(provider),
         last_tested_at=provider.last_tested_at,
         created_at=provider.created_at,
         updated_at=provider.updated_at,

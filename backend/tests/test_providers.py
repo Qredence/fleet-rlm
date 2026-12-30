@@ -37,7 +37,6 @@ from fleet_rlm.llm import (
     EndpointValidationError,
     ProviderModel,
     ProviderProbeError,
-    build_dspy_lm,
     decrypt_secret,
     encrypt_secret,
     encryption_configured,
@@ -47,6 +46,22 @@ from fleet_rlm.llm import (
 )
 from fleet_rlm.llm import gateway as llm_gateway
 from fleet_rlm.optimize import programs as optimize_programs
+
+
+def build_lm(dialect, api_mode, model, api_key=None, base_url=None, *, settings=None, **choice):
+    """Build as a resolver would: a gateway model is compiled to its route first."""
+    if dialect == "neon_ai_gateway":
+        model, api_mode, base_url = llm.compile_gateway_route(base_url, model, api_mode)
+        dialect = None
+    config = llm.RoleModelConfig(
+        model=model,
+        dialect=dialect,
+        api_mode=api_mode,
+        api_key=api_key,
+        base_url=base_url,
+        **choice,
+    )
+    return llm.role_lm(config, settings=settings)
 
 
 class _Sent(BaseException):
@@ -87,7 +102,7 @@ def sent_by(monkeypatch):
 def test_chat_effort_uses_the_provider_wire_format(sent_by, dialect, model, effort, path):
     for selection in (None, effort):
         options = {"reasoning_effort": selection} if selection is not None else {}
-        lm = build_dspy_lm(dialect, "auto", model, "stub", cache=False, **options)
+        lm = build_lm(dialect, "auto", model, "stub", **options).copy(cache=False)
         value = json.loads(sent_by(lm).body)
         for key in path:
             value = value.get(key) if isinstance(value, dict) else None
@@ -400,7 +415,7 @@ def test_settings_lm_without_a_key_ignores_the_host_environment(
 def test_registered_models_are_sent_as_the_provider_lists_them(
     sent_by, dialect: str, model: str
 ) -> None:
-    lm = build_dspy_lm(dialect, "auto", model, "test-key", "https://gateway.invalid/v1")
+    lm = build_lm(dialect, "auto", model, "test-key", "https://gateway.invalid/v1")
     assert json.loads(sent_by(lm.copy(cache=False)).body)["model"] == model
 
 
@@ -488,8 +503,8 @@ def test_gateway_route_compilation_and_wire_requests(sent_by):
         ("claude-sonnet-5-5", "chat", f"{GATEWAY_HOST}/v1/chat/completions"),
     ]
     for model, api_mode, expected_url in cases:
-        lm = llm.build_dspy_lm(
-            "neon_ai_gateway", api_mode, model, GATEWAY_TOKEN, GATEWAY_HOST, cache=False
+        lm = build_lm("neon_ai_gateway", api_mode, model, GATEWAY_TOKEN, GATEWAY_HOST).copy(
+            cache=False
         )
         assert lm.supports_function_calling is True
         assert lm.supports_reasoning is True
@@ -544,9 +559,7 @@ def test_gateway_billing_through_dspy(monkeypatch, route, status):
     if route == "decision":
         lm = llm.resolve_decision_lm(_gateway_settings(decision_model="typesafeai-jev-1-16-0"))
     elif route == "chat":
-        lm = build_dspy_lm(
-            "neon_ai_gateway", "auto", "claude-sonnet-4-6", GATEWAY_TOKEN, GATEWAY_HOST
-        )
+        lm = build_lm("neon_ai_gateway", "auto", "claude-sonnet-4-6", GATEWAY_TOKEN, GATEWAY_HOST)
     else:
         lm = dspy.LM("openai/gpt-4.1", api_key="sk-test")
     lm = lm.copy(cache=False, num_retries=0)
@@ -1416,7 +1429,7 @@ def test_lm_builders_attach_finite_lm15_timeouts_retry_bounds_and_cache(
 ) -> None:
     if dialect == "neon_ai_gateway":
         llm.record_gateway_models(GATEWAY_HOST, [("claude-sonnet-4-6", ["/anthropic/v1/messages"])])
-    lm = build_dspy_lm(dialect, "auto", model, "stub-key", base_url)
+    lm = build_lm(dialect, "auto", model, "stub-key", base_url)
     timeout = lm.kwargs["timeout"]
     assert isinstance(timeout, dspy.lm15.Timeouts)
     assert (timeout.connect, timeout.read, timeout.write, timeout.pool) == (
@@ -1446,14 +1459,6 @@ def test_lm_builders_attach_finite_lm15_timeouts_retry_bounds_and_cache(
         connect=7.0, read=15.0, write=20.0, pool=8.0
     )
     assert gate_lm.num_retries == 1
-
-    # Explicit caller overrides still win.
-    bounds = dspy.lm15.Timeouts(connect=1.0, read=42.0, write=2.0, pool=3.0)
-    overridden = build_dspy_lm(
-        "openai", "auto", "gpt-4.1", "stub-key", timeout=bounds, num_retries=3
-    )
-    assert overridden.kwargs["timeout"] == bounds
-    assert overridden.num_retries == 3
 
     # role_lm applies chat and gate bounds.
     chat_role_lm = llm.role_lm(
@@ -1768,16 +1773,14 @@ def test_build_dspy_lm_accepts_settings_and_detects_neon_jev_gate_models() -> No
         gate_num_retries=1,
     )
 
-    chat_lm = build_dspy_lm("openai", "auto", "gpt-4.1", "stub-key", settings=custom_settings)
+    chat_lm = build_lm("openai", "auto", "gpt-4.1", "stub-key", settings=custom_settings)
     assert "settings" not in chat_lm.kwargs
     assert chat_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
         connect=6.0, read=90.0, write=18.0, pool=7.0
     )
     assert chat_lm.num_retries == 2
 
-    gate_lm = build_dspy_lm(
-        None, "auto", "typesafeai-jev-1-14-0", "stub-key", settings=custom_settings
-    )
+    gate_lm = build_lm(None, "auto", "typesafeai-jev-1-14-0", "stub-key", settings=custom_settings)
     assert "settings" not in gate_lm.kwargs
     assert gate_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
         connect=6.0, read=13.0, write=18.0, pool=7.0
