@@ -243,7 +243,7 @@ def discover_gateway_decision_model_sync(host: str, token: str) -> str | None:
         if not isinstance(raw_items, list) or not raw_items:
             return None
         _parse_neon_gateway_items(normalized, raw_items, token)
-    except (httpx.HTTPError, TimeoutError, ValueError, ProviderProbeError):
+    except httpx.HTTPError, TimeoutError, ValueError, ProviderProbeError:
         return None
     return cached_gateway_decision_model(normalized)
 

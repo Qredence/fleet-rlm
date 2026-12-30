@@ -91,7 +91,7 @@ async def list_new_artifacts(
                 str(max_bytes),
                 timeout=60,
             )
-    except (Exception, asyncio.CancelledError):
+    except Exception, asyncio.CancelledError:
         with suppress(DaytonaError):
             await sandbox.fs.remove(manifest)
         raise

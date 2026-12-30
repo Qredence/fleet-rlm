@@ -297,7 +297,7 @@ class _Cell:
 def _accepts_positional(function: Callable[..., Any]) -> bool:
     try:
         params = inspect.signature(function, follow_wrapped=False).parameters.values()
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return True
     return any(
         param.kind

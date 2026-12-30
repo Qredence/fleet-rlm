@@ -377,7 +377,7 @@ def _artifact_problems(payload: bytes, check: ArtifactCheck) -> list[str]:
     if check.svg_bars:
         try:
             problems += _svg_bar_problems(payload, check.svg_bars)
-        except (ElementTree.ParseError, KeyError, ValueError):
+        except ElementTree.ParseError, KeyError, ValueError:
             problems.append("invalid SVG bar geometry")
     if check.json_equals is not None:
         problems += _json_problems(payload, check.json_equals, check.abs_tol)

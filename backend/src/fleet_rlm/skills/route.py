@@ -273,7 +273,7 @@ def _no_retry_lm(lm: dspy.BaseLM | None) -> dspy.BaseLM | None:
         return lm
     try:
         return copy(num_retries=0)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return lm
 
 

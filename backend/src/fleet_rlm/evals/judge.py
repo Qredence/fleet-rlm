@@ -29,7 +29,7 @@ def _clamp_score(raw_score: Any) -> float:
         return 0.0
     try:
         judge_score = float(raw_score)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0.0
     if not math.isfinite(judge_score):
         return 0.0

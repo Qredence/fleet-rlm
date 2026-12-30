@@ -54,16 +54,6 @@ jobs:
           name: Check documentation links and scripts
           command: make check-hygiene
 
-  backend-py313:
-    docker:
-      - image: cimg/python:3.13
-    environment:
-      UV_LINK_MODE: copy
-      UV_PYTHON: "3.13"
-    steps:
-      - setup-backend
-      - backend-tests
-
   neon-smoke:
     docker:
       - image: cimg/python:3.14
@@ -151,15 +141,13 @@ jobs:
       - attach_workspace:
           at: .
       - run:
-          name: Install the package with its web app on Python 3.13 and 3.14
+          name: Install the package with its web app on Python 3.14
           command: |
             curl -LsSf https://astral.sh/uv/install.sh | sh
             export PATH="$HOME/.local/bin:$PATH"
             uv build --out-dir "$PWD/dist" backend
             uvx --python 3.14 --from 'twine>=7,<8' twine check --strict dist/fleet_rlm-*
-            for python in 3.13 3.14; do
-              FLEET_SMOKE_PYTHON=$python bash .circleci/smoke-wheel.sh dist/fleet_rlm-*.whl
-            done
+            FLEET_SMOKE_PYTHON=3.14 bash .circleci/smoke-wheel.sh dist/fleet_rlm-*.whl
 
   skip-notice:
     docker:
@@ -186,7 +174,6 @@ workflows:
     when: pipeline.event.name == "pull_request" or pipeline.git.branch == "main"
     jobs:
       - backend-check
-      - backend-py313
       - frontend-check:
           share-web: true
       - wheel-check:
@@ -199,7 +186,6 @@ workflows:
       (pipeline.parameters.run-backend or pipeline.parameters.run-all)
     jobs:
       - backend-check
-      - backend-py313
 
   frontend:
     when: >-

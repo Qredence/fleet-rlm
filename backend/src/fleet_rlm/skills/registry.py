@@ -31,7 +31,7 @@ class SkillRegistry:
     skills: tuple[SkillDefinition, ...]
 
     @classmethod
-    def load(cls, skills_dir: Path, *, fallback_to_bundled: bool = False) -> "SkillRegistry":
+    def load(cls, skills_dir: Path, *, fallback_to_bundled: bool = False) -> SkillRegistry:
         shipped = bundled_skills_dir().resolve()
         paths = sorted(skills_dir.glob("*/SKILL.md"))
         if not paths and (fallback_to_bundled or skills_dir == Path("skills")):
@@ -52,7 +52,7 @@ class SkillRegistry:
             for name, skill in self.pin_names().items()
         }
 
-    def only(self, names: Iterable[str] | None) -> "SkillRegistry":
+    def only(self, names: Iterable[str] | None) -> SkillRegistry:
         """The skills a project allows. None keeps every skill, including later installs."""
         if names is None:
             return self
@@ -62,7 +62,7 @@ class SkillRegistry:
     def available_skills(self, settings: Settings) -> tuple[SkillDefinition, ...]:
         return tuple(skill for skill in self.skills if skill.unavailable_reason(settings) is None)
 
-    def with_installed(self, installed: Iterable[bytes]) -> "SkillRegistry":
+    def with_installed(self, installed: Iterable[bytes]) -> SkillRegistry:
         """Overlay installed SKILL.md documents. Invalid or colliding records are skipped."""
         reserved = self.pin_names()
         skills = {skill.name: skill for skill in self.skills}

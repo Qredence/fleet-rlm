@@ -41,7 +41,7 @@ def _build_fernet(settings: Settings, salt: bytes) -> Fernet:
         )
     try:
         return Fernet(raw.encode("ascii"))
-    except (ValueError, UnicodeEncodeError):
+    except ValueError, UnicodeEncodeError:
         if not salt or len(raw) < 16:
             raise CredentialEncryptionError(
                 "FLEET_CREDENTIALS_ENCRYPTION_KEY must be a valid Fernet key "
