@@ -1,0 +1,21 @@
+backend/src/fleet_rlm/llm/factory.py
+  s_6a87eb58bddbc1::t_751555d02e5f6a 9,226-227,294-296,427
+backend/tests/test_providers.py
+  s_6a87eb58bddbc1::t_1c2f7c30c072c5 1450-1451,1453,1455,1458,1460,1463
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4ca084633ff002928009cf800d713b56322d2683",
+  "prompts": {},
+  "sessions": {
+    "s_6a87eb58bddbc1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f4ef5897-1be4-4053-a7ae-3873d67b1375",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
