@@ -1,0 +1,33 @@
+AGENTS.md
+  s_c465ec1171825f::t_1a97de98533341 19,57
+docs/runbooks/operating-fleet-rlm.md
+  s_5f2be8892a92e2::t_749df18259db44 337
+docs/runbooks/project-release.md
+  s_c465ec1171825f::t_e7bc767678f36d 50-51,91-93
+scripts/neon/rehearse_roles.py
+  s_c465ec1171825f::t_32c5ecfb297a23 454
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "515d969cab85d463c3d5b8d73dea85438fe52e8e",
+  "prompts": {},
+  "sessions": {
+    "s_5f2be8892a92e2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c32c-dde5-79c3-99ad-508ea667f087",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_c465ec1171825f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c2d1-3977-7400-9c8a-739d48a178a9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
