@@ -1,0 +1,18 @@
+AGENTS.md
+  h_f276322eb5eb9f 26
+Makefile
+  h_f276322eb5eb9f 6
+docs/designs/neon-auth-multi-user.md
+  h_f276322eb5eb9f 122,431,435,468
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "36f8e85aa6c9a7726d504cf8d65a83fd870fc484",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
