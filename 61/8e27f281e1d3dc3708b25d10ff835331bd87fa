@@ -1,0 +1,23 @@
+Makefile
+  s_6a87eb58bddbc1::t_40886f40887a7c 1-4,13,33,35-40,47-49
+docs/runbooks/operating-fleet-rlm.md
+  s_6a87eb58bddbc1::t_750f989b8871be 277-295
+scripts/neon/dev_branch.py
+  s_6a87eb58bddbc1::t_522ba333c05b09 1-123
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "618e27f281e1d3dc3708b25d10ff835331bd87fa",
+  "prompts": {},
+  "sessions": {
+    "s_6a87eb58bddbc1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f4ef5897-1be4-4053-a7ae-3873d67b1375",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
