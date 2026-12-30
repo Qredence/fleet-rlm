@@ -249,6 +249,20 @@ def test_rubric_judge_retries_once_on_parse_error_and_falls_back(monkeypatch) ->
     assert "Judge output could not be parsed" in notes
 
 
+@pytest.mark.parametrize("bad_score", [True, -0.5, 40])
+def test_rubric_rejects_invalid_scores_through_dspy_adapter(bad_score):
+    lm = DummyLM([{"critique": "Bad", "score": bad_score}, {"critique": "Good", "score": 0.8}])
+    verifier = datasets.RubricVerifier(type="rubric", required_facts=["evidence"])
+    gold = dspy.Example(task="Task")
+    score, passed, notes = judge.verify_rubric(gold, verifier, "Ref", "evidence", lm)
+    assert (score, passed) == (0.8, True)
+    assert "Good" in notes
+
+    score, passed, notes = judge.verify_rubric(gold, verifier, "Ref", "unrelated", None)
+    assert (score, passed) == (0.0, False)
+    assert "Missing required facts" in notes
+
+
 EXACT_MODEL = "typesafe:jev-1.14.0"
 
 

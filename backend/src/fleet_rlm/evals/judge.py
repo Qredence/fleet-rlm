@@ -1,13 +1,15 @@
 """Score an answer against a rubric with a model."""
 
-import math
 from functools import partial
-from typing import Any
+from typing import Annotated
 
 import dspy
 from dspy import AdapterParseError
+from pydantic import Field
 
 from ..datasets import RubricVerifier
+
+type RubricScore = Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False)]
 
 
 class _RubricJudge(dspy.Signature):
@@ -21,19 +23,7 @@ class _RubricJudge(dspy.Signature):
     criteria: list[str] = dspy.InputField()
     candidate_answer: str = dspy.InputField()
     critique: str = dspy.OutputField(desc="Concise diagnostic critique naming strengths and gaps.")
-    score: float = dspy.OutputField(desc="Numeric quality score between 0.0 and 1.0.")
-
-
-def _clamp_score(raw_score: Any) -> float:
-    if isinstance(raw_score, bool):
-        return 0.0
-    try:
-        judge_score = float(raw_score)
-    except TypeError, ValueError:
-        return 0.0
-    if not math.isfinite(judge_score):
-        return 0.0
-    return max(0.0, min(1.0, judge_score))
+    score: RubricScore = dspy.OutputField(desc="Numeric quality score between 0.0 and 1.0.")
 
 
 def _judge_rubric(
@@ -58,7 +48,7 @@ def _judge_rubric(
         lm=resolved_judge,
         config={"cache": False},
     )
-    with dspy.context(lm=resolved_judge, adapter=dspy.JSONAdapter()):
+    with dspy.context(lm=resolved_judge, adapter=dspy.JSONAdapter(), disable_history=True):
         try:
             judged = call()
         except AdapterParseError:
@@ -66,7 +56,7 @@ def _judge_rubric(
                 judged = call()
             except AdapterParseError:
                 return 0.0, "Judge output could not be parsed"
-    judge_score = _clamp_score(getattr(judged, "score", 0.0))
+    judge_score = judged.score
     critique = str(getattr(judged, "critique", "") or "").strip()
     return judge_score, critique
 
@@ -90,17 +80,17 @@ def verify_rubric(
     ]
     missing_urls = [url for url in verifier.required_urls if url not in actual_raw]
 
-    judge_score, critique = _judge_rubric(
-        str(getattr(gold, "task", "")), expected_raw, actual_raw, verifier.criteria, judge_lm
-    )
-
     total_guards = len(verifier.required_facts) + len(verifier.required_urls)
-    if total_guards > 0:
-        matched_guards = total_guards - len(missing_facts) - len(missing_urls)
-        guard_ratio = matched_guards / total_guards
-        combined = round(judge_score * guard_ratio, 6)
-    else:
-        combined = round(judge_score, 6)
+    missing = len(missing_facts) + len(missing_urls)
+    guard_ratio = (total_guards - missing) / total_guards if total_guards else 1.0
+    judge_score, critique = (
+        _judge_rubric(
+            str(getattr(gold, "task", "")), expected_raw, actual_raw, verifier.criteria, judge_lm
+        )
+        if guard_ratio
+        else (0.0, "Judge skipped because no required evidence matched.")
+    )
+    combined = round(judge_score * guard_ratio, 6)
 
     notes: list[str] = [f"Rubric score={combined:.2f} (judge={judge_score:.2f})."]
     if critique:
