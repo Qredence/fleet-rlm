@@ -131,7 +131,7 @@ def agent_cases(
     for index, raw in enumerate(rows, 1):
         place = f"Row:{index}"
         row = datasets.checked(datasets.RlmRow.model_validate, raw, location=place)
-        case_id = row.id or f"row-{index}"
+        case_id = row.case_id(index)
         if case_id in cases:
             raise ValueError(f"{place}: the ID {case_id!r} is used twice")
         if unknown := [name for name in row.skill_names if name not in known]:

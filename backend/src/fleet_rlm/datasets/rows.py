@@ -21,7 +21,7 @@ from ..config import contains_secret
 from ..db import ProgramName
 from ..skills import SkillLabelNames, leading_skill_pins
 from .splits import split_cases
-from .verifiers import AnyText, Flag, NonBlank, nonblank, parse_verifier
+from .verifiers import AnyText, NonBlank, nonblank, parse_verifier
 
 type SplitKind = Literal["train", "val", "holdout"]
 
@@ -118,7 +118,7 @@ class ExistingMemory(BaseModel):
     id: _LooseText = ""
     content: _LooseText = ""
     status: Annotated[Literal["approved", "pending"] | None, _stripped] = None
-    approved: Flag = True
+    approved: StrictBool = True
 
 
 class DatasetRow(BaseModel):
@@ -129,9 +129,17 @@ class DatasetRow(BaseModel):
 class MemoryRow(DatasetRow):
     task: _Text
     answer: _LooseText = ""
-    worth_saving: Flag
+    worth_saving: StrictBool
     action: Literal["insert", "update", "skip"] | None = None
     existing_memories: _List[ExistingMemory] = []
+
+    @model_validator(mode="after")
+    def _check_action(self) -> Self:
+        if self.action is not None and (self.action != "skip") != self.worth_saving:
+            raise ValueError("action conflicts with worth_saving")
+        if self.action == "update" and not self.existing_memories:
+            raise ValueError("update requires an existing memory")
+        return self
 
 
 class SkillLabels(NamedTuple):
@@ -149,7 +157,7 @@ class SkillRow(DatasetRow):
     expected_skill: Annotated[_SkillName | None, _empty_is_unset, _stripped] = Field(
         default=None, validation_alias=AliasChoices("expected_skill", "primary_skill")
     )
-    needs_skill: Annotated[bool | None, PlainValidator(bool)] = None
+    needs_skill: StrictBool | None = None
     secondary_skills: _List[_SkillName] = []
     pinned_skills: _List[_SkillName] = []
     forbidden_skills: _List[_SkillName] = []
@@ -202,10 +210,13 @@ class RlmRow(DatasetRow):
     input_files: InlineFiles = {}
     web_fixtures: dict | None = None
     max_expected_actions: Annotated[int, Field(strict=True, ge=1)] | None = None
-    memories: Any = None
+    memories: _List[_Text] = []
 
-    id: _OptionalText = None
+    id: _Text | None = None
     fixture_id: _OptionalText = None
+
+    def case_id(self, number: int) -> str:
+        return self.id or f"row-{number}"
 
     @field_validator("verifier")
     @classmethod
@@ -254,12 +265,18 @@ def read_dataset(raw: bytes, program: ProgramName) -> list[dict[str, Any]]:
     if len(lines) > MAX_DATASET_ROWS:
         raise DatasetValidationError(f"Dataset cannot exceed {MAX_DATASET_ROWS} rows")
     values, rows = [], []
+    agent_ids: set[str] = set()
     for number, line in lines:
         location = f"Line {number}"
         values.append(_json_object(line, location))
         row = checked(_ROWS[program].model_validate, values[-1], location=location)
         if isinstance(row, SkillRow):
             row.labels(None, location=location)
+        elif isinstance(row, RlmRow):
+            case_id = row.case_id(len(values))
+            if case_id in agent_ids:
+                raise DatasetValidationError(f"{location}: id {case_id!r} is used twice")
+            agent_ids.add(case_id)
         rows.append(row)
     try:
         split_cases(program, rows)

@@ -9,6 +9,7 @@ from pydantic import (
     Field,
     PlainValidator,
     SerializerFunctionWrapHandler,
+    StrictBool,
     TypeAdapter,
     model_serializer,
     model_validator,
@@ -25,7 +26,7 @@ def nonblank(value: object) -> str:
 
 type NonBlank = Annotated[str, PlainValidator(nonblank)]
 type AnyText = Annotated[str, PlainValidator(str)]
-type Flag = Annotated[bool, PlainValidator(bool)]
+
 type _Listed[T] = Annotated[list[T], BeforeValidator(lambda value: value or [])]
 type _Texts = _Listed[AnyText]
 
@@ -122,7 +123,7 @@ class ExactVerifier(_Verifier):
 class JsonVerifier(_Verifier):
     type: Literal["json"]
     expected: Any = None
-    strict_json: Flag = False
+    strict_json: StrictBool = False
     abs_tol: float = 0.0
 
 
