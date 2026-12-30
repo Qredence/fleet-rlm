@@ -1,11 +1,12 @@
 """Score an answer against a rubric with a model."""
 
+import json
 from functools import partial
-from typing import Annotated
+from typing import Annotated, cast
 
 import dspy
 from dspy import AdapterParseError
-from pydantic import Field
+from pydantic import Field, TypeAdapter
 
 from fleet_rlm.datasets import RubricVerifier
 
@@ -24,6 +25,28 @@ class _RubricJudge(dspy.Signature):
     candidate_answer: str = dspy.InputField()
     critique: str = dspy.OutputField(desc="Concise diagnostic critique naming strengths and gaps.")
     score: RubricScore = dspy.OutputField(desc="Numeric quality score between 0.0 and 1.0.")
+
+
+class _RubricAdapter(dspy.JSONAdapter):
+    def parse(self, signature: type[dspy.Signature], completion: str) -> dict[str, str | float]:
+        # DSPy's JSONAdapter coerces JSON strings before field validation.
+        try:
+            fields = json.loads(completion)
+            if not isinstance(fields, dict):
+                raise ValueError("Expected a JSON object")
+            score = _SCORE.validate_python(fields["score"])
+            return {"score": score, "critique": str(fields["critique"])}
+        except (ValueError, KeyError) as error:
+            raise AdapterParseError(
+                type(self).__name__,
+                # DSPy's adapter signatures are classes despite this constructor's annotation.
+                cast(dspy.Signature, signature),
+                completion,
+                message="Expected a numeric rubric score",
+            ) from error
+
+
+_SCORE = TypeAdapter(RubricScore)
 
 
 def _judge_rubric(
@@ -48,7 +71,7 @@ def _judge_rubric(
         lm=resolved_judge,
         config={"cache": False},
     )
-    with dspy.context(lm=resolved_judge, adapter=dspy.JSONAdapter(), disable_history=True):
+    with dspy.context(lm=resolved_judge, adapter=_RubricAdapter(), disable_history=True):
         try:
             judged = call()
         except AdapterParseError:

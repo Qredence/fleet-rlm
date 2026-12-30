@@ -103,6 +103,11 @@ def test_an_upload_says_what_is_wrong(raw, error):
             "Line 1: existing_memories.0.approved",
         ),
         ("skills", '{"task":"a","needs_skill":"false"}', "Line 1: needs_skill"),
+        (
+            "skills",
+            '{"task":"a","expected_skill":"xlsx","needs_skill":null}',
+            "Line 1: needs_skill",
+        ),
         ("skills", '{"task":"a","project":"false"}', "Line 1: project"),
         ("agent", '{"task":"a","answer":"a","memories":"text"}', "Line 1: memories"),
         ("agent", '{"task":"a","answer":"a","memories":[""]}', "Line 1: memories.0"),
@@ -427,7 +432,7 @@ def _raw_json_lm(payloads: list[str]) -> tuple[dspy.LM, list[int]]:
 
 @pytest.mark.parametrize(
     ("raw_score", "expected", "passed"),
-    [("0", 0.0, False), ("0.8", 0.8, True), ("1", 1.0, True), ('"0.8"', 0.8, True)],
+    [("0", 0.0, False), ("0.8", 0.8, True), ("1", 1.0, True)],
 )
 def test_rubric_accepts_valid_scores_in_one_call(raw_score: str, expected: float, passed: bool):
     lm, calls = _raw_json_lm([f'{{"critique": "Checked", "score": {raw_score}}}'])
@@ -441,7 +446,9 @@ def test_rubric_accepts_valid_scores_in_one_call(raw_score: str, expected: float
     assert "Checked" in notes
 
 
-@pytest.mark.parametrize("bad_score", ["true", "false", "-0.1", "40", '"40"', "NaN", "Infinity"])
+@pytest.mark.parametrize(
+    "bad_score", ["true", "false", "-0.1", "40", '"40"', '"0.8"', "NaN", "Infinity"]
+)
 def test_rubric_rejects_invalid_scores_through_dspy_adapter(bad_score: str):
     lm, calls = _raw_json_lm(
         [

@@ -162,6 +162,13 @@ class SkillRow(DatasetRow):
     pinned_skills: _List[_SkillName] = []
     forbidden_skills: _List[_SkillName] = []
 
+    @field_validator("needs_skill", mode="before")
+    @classmethod
+    def _require_boolean_label(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("needs_skill must be a boolean when supplied")
+        return value
+
     def labels(self, known: SkillLabelNames | None, *, location: str) -> SkillLabels:
         """Resolve the row's skill names against the current catalog."""
 
