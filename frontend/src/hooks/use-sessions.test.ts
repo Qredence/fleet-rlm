@@ -25,15 +25,15 @@ describe('useSessions stop reconciliation', () => {
     vi.useRealTimers()
   })
 
-  it('restores the last known running status if all stop polls fail', async () => {
-    const listSessions = vi.fn().mockResolvedValueOnce([session('s1', 'running')]).mockRejectedValue(new Error('offline'))
-    const api = { listSessions, getSession: async () => session('s1', 'running') } as unknown as FleetApi
+  it.each(['running', 'cancelled'] as const)('preserves the server status %s when stop polls fail', async (status) => {
+    const listSessions = vi.fn().mockResolvedValueOnce([session('s1', status)]).mockRejectedValue(new Error('offline'))
+    const api = { listSessions, getSession: async () => session('s1', status) } as unknown as FleetApi
     const { result } = renderHook(() => useSessions(api, 's1'))
-    await waitFor(() => expect(result.current.session?.last_run_status).toBe('running'))
+    await waitFor(() => expect(result.current.session?.last_run_status).toBe(status))
     vi.useFakeTimers()
     act(() => result.current.markStopped('s1'))
     await act(async () => { await vi.advanceTimersByTimeAsync(11_000) })
-    expect(result.current.session?.last_run_status).toBe('running')
+    expect(result.current.session?.last_run_status).toBe(status)
   })
 
   it('clears a stale running status immediately on markStopped and reconciles with the server', async () => {

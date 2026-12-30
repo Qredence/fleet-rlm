@@ -19,18 +19,8 @@ function pruneStopped(stoppedUntil: Map<string, number>, now: number) {
   }
 }
 
-function maskStoppedSession(item: Session, stoppedUntil: Map<string, number>, now: number): Session {
-  const deadline = stoppedUntil.get(item.id)
-  if (deadline === undefined) return item
-  if (item.last_run_status !== 'running' || now >= deadline) {
-    stoppedUntil.delete(item.id)
-    return item
-  }
-  return { ...item, last_run_status: 'cancelled' }
-}
-
-function clearRunningStatus(item: Session, id: string): Session {
-  return item.id === id && item.last_run_status === 'running'
+function maskStoppedSession(item: Session, stopped: { has(id: string): boolean }): Session {
+  return item.last_run_status === 'running' && stopped.has(item.id)
     ? { ...item, last_run_status: 'cancelled' }
     : item
 }
@@ -44,6 +34,15 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
   const [changing, setChanging] = useState(false)
   const listRequest = useRef<AbortController | null>(null)
   const stoppedUntil = useRef(new Map<string, number>())
+  const [stopped, setStopped] = useState<ReadonlySet<string>>(new Set())
+  const syncStopped = useCallback((items: Session[] = []) => {
+    const deadlines = stoppedUntil.current
+    for (const item of items) {
+      if (item.last_run_status !== 'running') deadlines.delete(item.id)
+    }
+    pruneStopped(deadlines, Date.now())
+    setStopped(new Set(deadlines.keys()))
+  }, [])
   const reconcileTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const reconcileStep = useRef<number | null>(null)
   const changingRef = useRef(false)
@@ -80,8 +79,8 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
       listRequest.current?.abort()
       const request = new AbortController()
       listRequest.current = request
-      const advanceReconcile = () => {
-        pruneStopped(stoppedUntil.current, Date.now())
+      const advanceReconcile = (items?: Session[]) => {
+        syncStopped(items)
         if (stoppedUntil.current.size === 0) {
           reconcileStep.current = null
           clearReconcileTimer()
@@ -91,28 +90,17 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
       }
       void api.listSessions(request.signal).then((items) => {
         if (request.signal.aborted) return
-        const now = Date.now()
-        pruneStopped(stoppedUntil.current, now)
-        setSessions(items.map((item) => maskStoppedSession(item, stoppedUntil.current, now)))
+        setSessions(items)
         setListError('')
-        advanceReconcile()
+        advanceReconcile(items)
       }).catch((failure) => {
         if (request.signal.aborted) return
         setListError(errorMessage(failure))
-        const now = Date.now()
-        for (const [id, deadline] of stoppedUntil.current) {
-          if (now < deadline) continue
-          const restore = (item: Session): Session => item.id === id && item.last_run_status === 'cancelled'
-            ? { ...item, last_run_status: 'running' }
-            : item
-          setSessions((items) => items?.map(restore) ?? null)
-          setLookup((current) => current?.session ? { ...current, session: restore(current.session) } : current)
-        }
         advanceReconcile()
       })
     }
     run()
-  }, [api, armReconcile, clearReconcileTimer])
+  }, [api, armReconcile, clearReconcileTimer, syncStopped])
 
   const refresh = useCallback(() => {
     fetchSessions()
@@ -120,21 +108,19 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
 
   const markStopped = useCallback((id: string) => {
     stoppedUntil.current.set(id, Date.now() + STOP_RETRY_WINDOW_MS)
-    setSessions((items) => items?.map((item) => clearRunningStatus(item, id)) ?? null)
-    setLookup((current) => current?.id === id && current.session
-      ? { ...current, session: clearRunningStatus(current.session, id) }
-      : current)
+    syncStopped()
     armReconcile(0, fetchSessions)
-  }, [armReconcile, fetchSessions])
+  }, [armReconcile, fetchSessions, syncStopped])
 
   const clearStoppedAndRefresh = useCallback((id: string) => {
     stoppedUntil.current.delete(id)
+    syncStopped()
     if (stoppedUntil.current.size === 0) {
       reconcileStep.current = null
       clearReconcileTimer()
     }
     refresh()
-  }, [clearReconcileTimer, refresh])
+  }, [clearReconcileTimer, refresh, syncStopped])
 
   useEffect(() => {
     refresh()
@@ -149,7 +135,8 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
     const request = new AbortController()
     void api.getSession(requestedId, request.signal).then((result) => {
       if (!request.signal.aborted) {
-        setLookup({ id: requestedId, session: maskStoppedSession(result, stoppedUntil.current, Date.now()) })
+        syncStopped([result])
+        setLookup({ id: requestedId, session: result })
       }
     }).catch((failure) => {
       if (request.signal.aborted) return
@@ -162,7 +149,7 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
       setLookup({ id: requestedId, missing, error: missing ? 'This thread could not be found.' : errorMessage(failure) })
     })
     return () => request.abort()
-  }, [api, lookupAttempt, needsLookup, requestedId, routeId])
+  }, [api, lookupAttempt, needsLookup, requestedId, routeId, syncStopped])
 
   const selectedId = session?.id
   if (selectedId && selectedId !== remembered) setRemembered(selectedId)
@@ -194,15 +181,12 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
   }
 
   async function update(id: string, changes: SessionUpdate) {
-    const updated = maskStoppedSession(
-      await mutate(() => api.updateSession(id, changes)),
-      stoppedUntil.current,
-      Date.now(),
-    )
+    const updated = await mutate(() => api.updateSession(id, changes))
+    syncStopped([updated])
     setSessions((items) => items?.map((item) => item.id === id ? updated : item) ?? null)
     setLookup((current) => current?.id === id ? { id, session: updated } : current)
     refresh()
-    return updated
+    return maskStoppedSession(updated, stoppedUntil.current)
   }
 
   async function remove(id: string) {
@@ -212,11 +196,8 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
           await api.deleteSession(id)
         } catch (failure) {
           try {
-            const updated = maskStoppedSession(
-              await api.getSession(id),
-              stoppedUntil.current,
-              Date.now(),
-            )
+            const updated = await api.getSession(id)
+            syncStopped([updated])
             listRequest.current?.abort()
             setSessions((items) => items?.map((item) => item.id === id ? updated : item) ?? null)
             setLookup((current) => current?.id === id ? { id, session: updated } : current)
@@ -227,6 +208,7 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
         }
       })
       stoppedUntil.current.delete(id)
+      syncStopped()
       if (stoppedUntil.current.size === 0) {
         reconcileStep.current = null
         clearReconcileTimer()
@@ -240,7 +222,9 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
   }
 
   return {
-    sessions: sessions ?? [], session, changing, listError,
+    sessions: stopped.size ? sessions?.map((item) => maskStoppedSession(item, stopped)) ?? [] : sessions ?? [],
+    session: session && maskStoppedSession(session, stopped),
+    changing, listError,
     loading: !session && (needsLookup ? !lookedUp : sessions === null && !listError),
     error: !session ? lookedUp?.error ?? listError : '',
     missing: lookedUp?.missing ?? false,
