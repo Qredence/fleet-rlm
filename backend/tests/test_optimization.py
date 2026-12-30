@@ -88,6 +88,26 @@ def test_an_upload_says_what_is_wrong(raw, error):
 
 
 @pytest.mark.parametrize(
+    ("program", "rows", "error"),
+    [
+        ("memory", '{"task":"a","worth_saving":"false"}', "Line 1: worth_saving"),
+        ("memory", '{"task":"a","worth_saving":0}', "Line 1: worth_saving"),
+        ("memory", '{"task":"a","worth_saving":false,"action":"insert"}', "action conflicts"),
+        ("memory", '{"task":"a","worth_saving":true,"action":"update"}', "existing memory"),
+        ("agent", '{"task":"a","answer":"a","memories":"text"}', "Line 1: memories"),
+        (
+            "agent",
+            '{"task":"a","answer":"a","id":"row-2"}\n\n{"task":"b","answer":"b"}',
+            "Line 3: id 'row-2' is used twice",
+        ),
+    ],
+)
+def test_dataset_rejects_malformed_labels_and_duplicate_ids(program, rows, error):
+    with pytest.raises(datasets.DatasetValidationError, match=error):
+        datasets.read_dataset(rows.encode(), program)
+
+
+@pytest.mark.parametrize(
     "secret",
     [
         "napi_1234567890abcdef",
