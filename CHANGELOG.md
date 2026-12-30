@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
-- The backend, CLI, and optimization workers now require Python 3.14. For a tool installation, run `uv tool install --python 3.14 fleet-rlm` when upgrading from Python 3.13.
+- The backend, CLI, and optimization workers now require Python 3.14. For a tool installation, run `uv tool install --python 3.14 fleet-rlm` when upgrading from Python 3.13. Include `--with "mlflow<3.20"` if you previously installed Fleet with full MLflow.
 
 ## [0.20.0](https://github.com/Qredence/fleet-rlm/compare/v0.19.0...v0.20.0)
 
