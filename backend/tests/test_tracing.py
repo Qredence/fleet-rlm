@@ -341,6 +341,37 @@ async def test_lifespan_disables_dspy_cache_and_closes_lms_without_configure(
     engine.dispose.assert_awaited_once()
 
 
+async def test_the_startup_sweep_runs_behind_the_server_and_stops_before_storage_closes(
+    monkeypatch, settings, tmp_path
+):
+    order: list[str] = []
+    sweeping = asyncio.Event()
+
+    async def blocked_sweep(_runtime):
+        sweeping.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            order.append("sweep stopped")
+
+    patch_lifespan(
+        monkeypatch,
+        settings.model_copy(update={"mlflow_tracking_uri": None, "skills_dir": tmp_path}),
+    )
+    monkeypatch.setattr(llm, "settings_lm", lambda *_args, **_kwargs: DummyLM([]))
+    monkeypatch.setattr(dspy, "LM", lambda *_args, **_kwargs: DummyLM([]))
+    monkeypatch.setattr(api, "sweep_objects", blocked_sweep)
+
+    async with asyncio.timeout(5):
+        async with api.lifespan(api.app):
+            monkeypatch.setattr(
+                api.app.state.runtime.storage, "close", lambda: order.append("storage closed")
+            )
+            await sweeping.wait()
+
+    assert order == ["sweep stopped", "storage closed"]
+
+
 async def test_sequential_lifespans_initialize_mlflow_without_configure_owner_error(
     monkeypatch, settings, tmp_path, trace_uri, caplog
 ):
