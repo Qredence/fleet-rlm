@@ -1,0 +1,20 @@
+backend/src/fleet_rlm/config.py
+  h_f276322eb5eb9f 612-627
+backend/tests/test_chat.py
+  h_f276322eb5eb9f 39,43,680-775
+backend/tests/test_concurrency_db.py
+  h_f276322eb5eb9f 1237-1264
+backend/tests/test_providers.py
+  h_f276322eb5eb9f 1238-1284,1353-1354
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4886af9057330bddae36a585f482bd9a2d240766",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
