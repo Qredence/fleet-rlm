@@ -63,6 +63,11 @@ async def _warm_neon_gateway_catalog(settings: Settings) -> None:
         _LOG.warning("Could not warm Neon AI Gateway model catalog (%s)", type(error).__name__)
 
 
+def _log_sweep_failure(sweep: asyncio.Task[None]) -> None:
+    if not sweep.cancelled() and (error := sweep.exception()):
+        _LOG.warning("Unused objects will be deleted later (%s)", type(error).__name__)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     settings = Settings()
@@ -120,7 +125,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             )
             clients.push_async_callback(optimize_runs.stop_all, runtime.optimizations)
             app.state.runtime = runtime
-            await sweep_objects(runtime)
+            # Storage can be slow, so the server doesn't wait for the sweep to start serving.
+            sweep = asyncio.create_task(sweep_objects(runtime))
+            sweep.add_done_callback(_log_sweep_failure)
+            clients.push_async_callback(optimize_runs.stop_all, {sweep})
             yield
     finally:
         app.state.runtime = None
