@@ -1,6 +1,6 @@
 """Create the managed folders, or exit with 42 for an incompatible runtime.
 
-Arguments: the expected DSPy and Pydantic versions and the two folders.
+Arguments: the expected DSPy and Pydantic versions, then any folders to create.
 """
 
 import os
@@ -17,5 +17,5 @@ except PackageNotFoundError:
     ok = False
 if not ok:
     sys.exit(42)
-os.makedirs(sys.argv[3], exist_ok=True)
-os.makedirs(sys.argv[4], exist_ok=True)
+for folder in sys.argv[3:]:
+    os.makedirs(folder, exist_ok=True)

@@ -148,17 +148,18 @@ class StaleImageError(SandboxStartupError):
     """The guest Python or locked package versions do not match the host runtime."""
 
 
-async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> None:
+async def prepare_sandbox(sandbox: AsyncSandbox, *, reuse: bool = False) -> None:
+    # Hydration repairs managed directories in a reused workspace.
+    folders = () if reuse else (f"{WORKSPACE}/files", ARTIFACTS)
     try:
         async with asyncio.timeout(120):
-            await _prepare_toolbox(sandbox, refresh=refresh)
+            await _prepare_toolbox(sandbox, refresh=not reuse)
             result = await run_script(
                 sandbox,
                 "prepare_workspace",
                 version("dspy"),
                 version("pydantic"),
-                f"{WORKSPACE}/files",
-                ARTIFACTS,
+                *folders,
                 timeout=10,
             )
             if result.exit_code == 42:
@@ -261,7 +262,7 @@ type _ReuseOutcome = Literal["ready", "discard", "gone"]
 
 async def _prepare_reusable_sandbox(sandbox: AsyncSandbox) -> _ReuseOutcome:
     try:
-        await prepare_sandbox(sandbox, refresh=False)
+        await prepare_sandbox(sandbox, reuse=True)
     except SandboxStartupError as error:
         cause = error.__cause__
         if (
