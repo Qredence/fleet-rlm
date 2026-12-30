@@ -27,7 +27,7 @@ To install into a virtual environment instead, run `uv venv --python 3.14 && uv 
 
 A failed check lets you edit the step, retry, or continue. Answers are saved to `.env` (owner-only) after each step, and other lines in the file are kept. Running `init` again shows a summary, so you can edit one step, recheck every service, or finish. To finish, pick any of: build the sandbox image, apply migrations, or start Fleet.
 
-`sandbox` builds the image `fleet-rlm-<version>-dspy-<dspy-version>` from the packaged `Dockerfile`, lock, and skills, then records it as `FLEET_DAYTONA_IMAGE`. Rerunning `sandbox` reuses a ready image. After an upgrade, `serve` asks you to rebuild if the configured image name is from another version.
+`sandbox` builds the image `fleet-rlm-<version>-dspy-<dspy-version>-py314` from the packaged `Dockerfile`, lock, and skills, then records it as `FLEET_DAYTONA_IMAGE`. Rerunning `sandbox` reuses a ready image. After an upgrade, `serve` asks you to rebuild if the configured image name is from another version.
 
 In an interactive terminal, `serve` offers to install a newer PyPI release with uv (`uv tool upgrade` for a `uv tool` install). It loads `./.env` into the environment, so keys outside the `FLEET_` prefix such as `TYPESAFE_API_KEY` reach the API; variables already set win. Set `FLEET_NO_UPDATE_CHECK=1` to skip the check. The API and the web app share one address, and Fleet accepts no requests from pages on another one. Other settings are listed in the [backend environment example](../../backend/.env.example).
 
@@ -144,15 +144,15 @@ printf '%s\n' '{"cpu_arch":"amd64"}' | daytona image build "fleet-rlm-$(git rev-
   --context "$context" --file - --yes
 ```
 
-When updating sandbox dependencies, edit `backend/snapshot/requirements.in` and refresh the Linux amd64 Python 3.13 lock. The image removes pip and sets `UV_SYSTEM_PYTHON=1`, so sandbox code installs packages only with `uv pip install`.
+When updating sandbox dependencies, edit `backend/snapshot/requirements.in` and refresh the Linux amd64 Python 3.14 lock. The image removes pip and sets `UV_SYSTEM_PYTHON=1`, so sandbox code installs packages only with `uv pip install`.
 
 ```bash
-uv pip compile backend/snapshot/requirements.in --python-version 3.13 \
+uv pip compile backend/snapshot/requirements.in --python-version 3.14 \
   --python-platform x86_64-unknown-linux-gnu --generate-hashes \
   --only-binary :all: -o backend/snapshot/requirements.lock
 ```
 
-Record the source revision, image ID, region, and architecture. Set the ready `img_…` ID as `FLEET_DAYTONA_IMAGE` in staging and verify a fresh session. Check `daytona org limits` and the current sandbox inventory against expected concurrent cold sessions across workers. Reduce `FLEET_MAX_CONCURRENT_TURNS_PER_WORKER` if capacity is tight. Existing workspaces whose guest DSPy version mismatches the host are automatically deleted and replaced on reuse (`StaleImageError`); other workspaces age out under the configured lifecycle. Follow the [Daytona v2 staging and rollout checks](../daytona-v2-migration.md) to promote the tested backend and image together.
+Record the source revision, image ID, region, and architecture. Set the ready `img_…` ID as `FLEET_DAYTONA_IMAGE` in staging and verify a fresh session. Check `daytona org limits` and the current sandbox inventory against expected concurrent cold sessions across workers. Reduce `FLEET_MAX_CONCURRENT_TURNS_PER_WORKER` if capacity is tight. Existing workspaces whose guest Python 3.14, DSPy, or Pydantic version mismatches the host are automatically deleted and replaced on reuse (`StaleImageError`); other workspaces age out under the configured lifecycle. Follow the [Daytona v2 staging and rollout checks](../daytona-v2-migration.md) to promote the tested backend and image together.
 
 ## Set the turn timeout
 
@@ -321,7 +321,7 @@ PyPI never accepts the same version twice. To fix a bad release, publish a new v
 - Binary-derived tool output: a NUL character once made PostgreSQL reject the `runs.ui_parts` update, leaving the run `running` and its VM needing manual cleanup. Verify finalization, terminal run state, automatic VM cleanup and page attribution with binary-derived output.
 - Reduce implementation size further: review duplication between optimizer result records, MLflow reporting and worker publication while keeping independent validation at the API, worker and storage boundaries.
 - Live Neon AI Gateway branch smoke test: live `/v1/models` discovery (77 models), all 4 native wire routes (Anthropic, OpenAI Responses, Chat, TypeSafe Jev), pure env auto-bind, Alembic `0032`, and E2E Daytona browser turns passed on disposable Neon branch `verify-0190-live` (28 Dec 2026); only live unpaid-organization prepaid-credit `403` `recovery_url` observation remains covered offline by `StdlibTransport` unit tests until exercised on an unfunded Neon org.
-- Daytona sandbox snapshot Python 3.14 upgrade: upgrade `backend/snapshot/Dockerfile` and `backend/snapshot/requirements.lock` from Python 3.13 to 3.14 in a dedicated sandbox image rollout with wheel and `fleet-rlm sandbox` verification.
+- Daytona sandbox snapshot Python 3.14 upgrade: qualify the Python 3.14 image on Daytona with wheel and `fleet-rlm sandbox` verification before rollout.
 
 ## Resume interrupted session deletion
 

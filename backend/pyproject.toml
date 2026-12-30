@@ -86,10 +86,9 @@ entrypoint = "fleet_rlm.api:app"
 target-version = "py314"
 line-length = 100
 
-# Remove these overrides when the Daytona image moves to Python 3.14.
+# Keep the probe Python 3.13-parseable so stale 3.13 VMs exit 42 instead of raising SyntaxError.
 [tool.ruff.per-file-target-version]
-"skills/**/*.py" = "py313"
-"src/fleet_rlm/guest/**/*.py" = "py313"
+"src/fleet_rlm/guest/prepare_workspace.py" = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

@@ -68,7 +68,7 @@ class WebResearch:
                 {"title": item["title"], "url": item["url"], "snippet": item["content"][:800]}
                 for item in data["results"][:5]
             ]
-        except (KeyError, TypeError):
+        except KeyError, TypeError:
             return {
                 "error": "Tavily search returned malformed results.",
                 "error_code": "provider_error",
@@ -154,7 +154,7 @@ def _tavily(key: SecretStr, endpoint: str, payload: dict) -> dict:
         return {"results": data["results"]}
     except httpx.HTTPStatusError as error:
         message = f"Tavily {endpoint} returned HTTP {error.response.status_code}."
-    except (httpx.RequestError, ValueError):
+    except httpx.RequestError, ValueError:
         message = f"Tavily {endpoint} did not return a readable response."
     return {"error": message, "error_code": "provider_error"}
 

@@ -1,4 +1,4 @@
-FROM docker.io/library/python:3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50
+FROM docker.io/library/python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.21@sha256:a7aed3216253ee804de3e2d8afa5073baa1a177335345d43845cd4165e43b711 /uv /uvx /usr/local/bin/
 RUN apt-get update \
@@ -12,12 +12,12 @@ RUN uv pip sync --system --no-cache --only-binary :all: --require-hashes /tmp/re
 # Sandboxes install packages with uv only.
 ENV UV_SYSTEM_PYTHON=1
 RUN uv pip uninstall --system pip \
-    && rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.13 \
+    && rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.14 \
     && printf '#!/bin/sh\necho "pip is disabled in Fleet sandboxes; use: uv pip install <package>" >&2\nexit 1\n' \
         > /usr/local/bin/pip \
     && chmod 755 /usr/local/bin/pip \
     && ln -s pip /usr/local/bin/pip3 \
-    && ln -s pip /usr/local/bin/pip3.13
+    && ln -s pip /usr/local/bin/pip3.14
 
 COPY backend/skills/ /opt/skills/
 RUN rm -f /opt/skills/*/scripts/host_tools.py \

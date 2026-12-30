@@ -190,7 +190,7 @@ def _extract_rect_bars(root: ElementTree.Element) -> list[tuple[float, float]]:
                     x = float(node.attrib["x"])
                     width = float(node.attrib["width"])
                     height = float(node.attrib["height"])
-                except (KeyError, ValueError):
+                except KeyError, ValueError:
                     pass
                 else:
                     is_bg = bool(

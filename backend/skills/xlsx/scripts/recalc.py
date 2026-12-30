@@ -649,7 +649,7 @@ def _same_value(old_kind: bytes, old: bytes | None, kind: bytes, text: bytes) ->
             return False
         try:
             return Decimal(old.decode()) == Decimal(text.decode())
-        except (InvalidOperation, UnicodeDecodeError):
+        except InvalidOperation, UnicodeDecodeError:
             return False
     return old_kind == kind and html.unescape(old.decode()) == html.unescape(text.decode())
 
