@@ -1,0 +1,19 @@
+backend/tests/test_accounts.py
+  s_c465ec1171825f::t_8f039c750b418b 215,231,238,294,303,328,340,346,351,357,362,365
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b442b67479f72fe0682581d29c04c0e52fdac9d8",
+  "prompts": {},
+  "sessions": {
+    "s_c465ec1171825f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c2d1-3977-7400-9c8a-739d48a178a9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
