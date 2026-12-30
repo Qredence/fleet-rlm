@@ -342,6 +342,7 @@ async def primary_chat_model(
             role.api_mode,
             role.model,
             base_url=role.base_url,
+            settings=effective,
         )
     else:
         name = re.split(r"[/:]", selected, maxsplit=1)[-1]
@@ -392,6 +393,11 @@ async def validate_decision_model(runtime: Runtime, account: Account, selection:
     raise ValueError("Select a compatible TypeSafe Jev decision model")
 
 
+def _resolve_effective_decision_lm(effective: Settings) -> tuple[dspy.BaseLM, bool]:
+    lm = llm.resolve_decision_lm(effective)
+    return lm, not llm.is_ambient_lm(lm)
+
+
 async def _resolve_decision_lm(
     runtime: Runtime, account: Account, effective: Settings
 ) -> tuple[dspy.BaseLM, bool]:
@@ -407,7 +413,7 @@ async def _resolve_decision_lm(
         )
         return lm, True
     if effective.decision_model != runtime.settings.decision_model:
-        return await asyncio.to_thread(llm.resolve_decision_lm, effective), True
+        return await asyncio.to_thread(_resolve_effective_decision_lm, effective)
     return runtime.decision_lm, False
 
 

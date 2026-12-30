@@ -10,6 +10,7 @@ import sys
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import dspy
@@ -1726,3 +1727,83 @@ def test_turn_failure_message_classifies_all_dspy_lm_errors_and_chains() -> None
         dspy.LMBillingError("402"), "sk-live-secret-1234567890abcdef", is_admin=True
     )
     assert "sk-live-secret" not in scrubbed and "[REDACTED]" in scrubbed
+
+
+async def test_open_decision_lm_never_closes_borrowed_ambient_lm(monkeypatch) -> None:
+    closed: list[dspy.BaseLM] = []
+
+    async def track_close(model: dspy.BaseLM) -> None:
+        closed.append(model)
+
+    monkeypatch.setattr(llm, "close_lm", track_close)
+
+    base_settings = _make_settings(decision_model="typesafe:jev-1.14.0")
+    effective = base_settings.model_copy(update={"decision_model": "typesafe:jev-1.15.0"})
+    runtime = SimpleNamespace(
+        settings=base_settings,
+        sessionmaker=AsyncMock(),
+        lm=dspy.LM("openai/gpt-4o-mini"),
+        sub_lm=dspy.LM("openai/gpt-4o-mini"),
+        decision_lm=dspy.LM("typesafe:jev-1.14.0"),
+    )
+
+    ambient = dspy.LM("typesafe:jev-1.15.0")
+    with dspy.context(lm=ambient):
+        async with http_models.open_decision_lm(
+            runtime,  # type: ignore[arg-type]
+            SERVER_ACCOUNT,
+            effective,
+        ) as lm:
+            assert lm is ambient
+    assert closed == []
+
+    # Without a matching ambient LM, open_decision_lm owns and closes the new LM.
+    async with http_models.open_decision_lm(
+        runtime,  # type: ignore[arg-type]
+        SERVER_ACCOUNT,
+        effective,
+    ) as owned_lm:
+        assert owned_lm is not ambient
+    assert closed == [owned_lm]
+
+
+def test_build_dspy_lm_accepts_settings_and_detects_neon_jev_gate_models() -> None:
+    custom_settings = _make_settings(
+        lm_connect_timeout_seconds=6.0,
+        lm_read_timeout_seconds=90.0,
+        lm_write_timeout_seconds=18.0,
+        lm_pool_timeout_seconds=7.0,
+        lm_num_retries=2,
+        gate_read_timeout_seconds=13.0,
+        gate_num_retries=1,
+    )
+
+    chat_lm = build_dspy_lm("openai", "auto", "gpt-4.1", "stub-key", settings=custom_settings)
+    assert "settings" not in chat_lm.kwargs
+    assert chat_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
+        connect=6.0, read=90.0, write=18.0, pool=7.0
+    )
+    assert chat_lm.num_retries == 2
+
+    gate_lm = build_dspy_lm(
+        None, "auto", "typesafeai-jev-1-14-0", "stub-key", settings=custom_settings
+    )
+    assert "settings" not in gate_lm.kwargs
+    assert gate_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
+        connect=6.0, read=13.0, write=18.0, pool=7.0
+    )
+    assert gate_lm.num_retries == 1
+
+    gateway_jev_role = llm.role_lm(
+        llm.RoleModelConfig(
+            model="typesafeai-jev-1-14-0",
+            dialect="neon_ai_gateway",
+            api_key="stub-key",
+            base_url="https://gateway.invalid",
+        ),
+        settings=custom_settings,
+    )
+    assert gateway_jev_role.kwargs["timeout"] == dspy.lm15.Timeouts(
+        connect=6.0, read=13.0, write=18.0, pool=7.0
+    )
+    assert gateway_jev_role.num_retries == 1

@@ -27,6 +27,7 @@ from .gateway import (
     compile_gateway_route,
     ensure_neon_gateway_providers,
     is_floating_jev_model,
+    is_neon_jev_model,
     uses_env_neon_gateway,
 )
 
@@ -261,7 +262,11 @@ def _with_native_prompt_cache(lm: dspy.LM) -> dspy.LM:
 
 
 def _is_gate_model(dialect: str | None, model: str) -> bool:
-    return dialect == "typesafe" or model.lower().startswith(("typesafe:", "typesafe/"))
+    return (
+        dialect == "typesafe"
+        or model.lower().startswith(("typesafe:", "typesafe/"))
+        or is_neon_jev_model(model)
+    )
 
 
 def _lm_limit(settings: Settings | None, name: str) -> Any:
@@ -320,11 +325,13 @@ def _normalize_timeout(timeout: Any, default: dspy.lm15.Timeouts) -> dspy.lm15.T
     )
 
 
-def _apply_lm_bounds(lm_kwargs: dict[str, Any], *, is_gate: bool) -> None:
+def _apply_lm_bounds(
+    lm_kwargs: dict[str, Any], *, settings: Settings | None = None, is_gate: bool
+) -> None:
     lm_kwargs["timeout"] = _normalize_timeout(
-        lm_kwargs.get("timeout"), default_lm_timeout(gate=is_gate)
+        lm_kwargs.get("timeout"), default_lm_timeout(settings, gate=is_gate)
     )
-    lm_kwargs.setdefault("num_retries", _default_retries(None, is_gate=is_gate))
+    lm_kwargs.setdefault("num_retries", _default_retries(settings, is_gate=is_gate))
 
 
 def _clean_optional_str(value: str | None) -> str | None:
@@ -337,6 +344,8 @@ def build_dspy_lm(
     model: str,
     api_key: str | None = None,
     base_url: str | None = None,
+    *,
+    settings: Settings | None = None,
     **kwargs: Any,
 ) -> dspy.LM:
     """Construct a native lm15 `dspy.LM` from a Fleet provider record or role credential.
@@ -357,7 +366,7 @@ def build_dspy_lm(
         lm_kwargs["api_key"] = resolved_key
     if resolved_base := _clean_optional_str(base_url):
         lm_kwargs["api_base"] = resolved_base
-    _apply_lm_bounds(lm_kwargs, is_gate=_is_gate_model(dialect, full_model))
+    _apply_lm_bounds(lm_kwargs, settings=settings, is_gate=_is_gate_model(dialect, full_model))
 
     lm = dspy.LM(full_model, model_type=resolved_model_type, **lm_kwargs)
     return lm if "prompt_cache" in kwargs else _with_native_prompt_cache(lm)
@@ -389,6 +398,11 @@ def resolve_env_gateway_route(
     return route_model, resolved_mode, compiled_base, token
 
 
+def is_ambient_lm(lm: dspy.BaseLM) -> bool:
+    """Whether DSPy's settings own this LM, so Fleet borrows it and must not close it."""
+    return lm is getattr(dspy.settings, "lm", None)
+
+
 def resolve_decision_lm(
     settings: Settings,
     decision_lm: dspy.BaseLM | None = None,
@@ -411,6 +425,7 @@ def resolve_decision_lm(
             route_model,
             api_key=token,
             base_url=compiled_base,
+            settings=settings,
             prompt_cache=None,
             timeout=timeout,
             num_retries=settings.gate_num_retries,
@@ -434,6 +449,7 @@ def settings_lm(
             route_model,
             api_key=token,
             base_url=compiled_base,
+            settings=settings,
             timeout=timeout,
             num_retries=settings.lm_num_retries,
             **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
@@ -480,6 +496,7 @@ def role_lm(
         spec.model,
         api_key=spec.api_key,
         base_url=spec.base_url,
+        settings=settings,
         timeout=_normalize_timeout(spec.timeout, default_timeout),
         num_retries=retries,
         **extra,

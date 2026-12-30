@@ -22,6 +22,7 @@ from .factory import (
     RoleModelConfig,
     build_dspy_lm,
     close_lm,
+    is_ambient_lm,
     is_floating_decision_model,
     is_timeout_error,
     iter_error_chain,
