@@ -10,6 +10,7 @@ from . import db as store
 from .auth import NeonAuthVerifier
 from .config import Settings
 from .interpreter import AsyncDaytona
+from .llm import drain_pending_lm_closes
 from .skills import SkillRegistry
 from .storage import ObjectStorage
 
@@ -55,10 +56,19 @@ class Runtime(Services):
         return len(self._orphan_workers)
 
     async def drain_orphaned_workers(self, timeout: float) -> None:
-        """Wait briefly on shutdown so orphaned workers exit before shared LMs close."""
+        """Wait briefly on shutdown so orphaned workers and deferred LM closes settle."""
+        if timeout <= 0:
+            return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
         pending = tuple(self._orphan_workers)
-        if pending and timeout > 0:
+        if pending:
             await asyncio.wait(pending, timeout=timeout)
+        else:
+            await asyncio.sleep(0)
+        remaining = deadline - loop.time()
+        if remaining > 0:
+            await drain_pending_lm_closes(remaining)
 
     @property
     def tracing_enabled(self) -> bool:

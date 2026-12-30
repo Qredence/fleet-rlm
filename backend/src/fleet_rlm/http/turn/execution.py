@@ -335,8 +335,9 @@ class TurnExecution:
             self.activity.protect(*model_option_secrets(lm, None))
 
         def hand_off_worker(worker: asyncio.Future[Any]) -> int:
-            # Hand off close ownership so request-scoped LMs are not closed mid-recv().
+            # Hand off close ownership and turn permit until the orphaned worker exits.
             owned_lms.defer_to(worker)
+            self.turn.permit.defer_to(worker)
             return self.runtime.track_orphaned_worker(worker)
 
         return await agent.run_workspace_task(

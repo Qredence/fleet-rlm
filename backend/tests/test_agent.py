@@ -8,9 +8,10 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import time
 from contextlib import aclosing
-from contextvars import Context
+from contextvars import Context, ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -1931,6 +1932,53 @@ async def test_verify_staged_files_rejects_tampered_symlink_fifo_and_size_mismat
     os.mkfifo(fifo)
     await rejected({str(fifo): (good[0], 0)})
     await verify_staged_files(sandbox, files, timeout=10)
+
+
+async def test_workspace_worker_runs_on_daemon_thread_and_preserves_context(settings, tmp_path):
+    sentinel: ContextVar[str] = ContextVar("worker_context_sentinel", default="unset")
+    observed: dict[str, object] = {}
+
+    class ObservingEngine:
+        def complete(self, request):
+            current = threading.current_thread()
+            observed["daemon"] = current.daemon
+            observed["name"] = current.name
+            observed["context"] = sentinel.get()
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(
+                    "<plan>\nDone\n</plan>\n<code>\nSUBMIT('ok', [])\n</code>"
+                ),
+                finish_reason="stop",
+                usage=Usage(),
+            )
+
+    root_lm = dspy.BaseLM(
+        model="openai/gpt-4o-mini", model_type="chat", cache=False, engine=ObservingEngine()
+    )
+    sandbox = LocalSandbox(tmp_path)
+    loop = asyncio.get_running_loop()
+    token = sentinel.set("propagated-value")
+    try:
+        result = await run_workspace_task(
+            Workspace(
+                settings,
+                inputs=WorkspaceInputs(task="Check thread", files_manifest=[], memories=[]),
+                run_id="daemon-check",
+                interpreter_factory=make_interpreter_factory(sandbox, settings, loop),
+                emit=AsyncMock(),
+                root_lm=root_lm,
+                sub_lm=root_lm,
+            )
+        )
+    finally:
+        sentinel.reset(token)
+
+    assert result.answer == "ok"
+    assert observed["daemon"] is True
+    assert str(observed["name"]).startswith("fleet-rlm-")
+    assert observed["context"] == "propagated-value"
 
 
 async def test_dspy_boundaries_disable_history_in_clean_context(settings, tmp_path):

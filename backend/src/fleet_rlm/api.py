@@ -110,14 +110,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                 tracking_pending=bool(settings.mlflow_tracking_uri),
                 auth_verifier=auth_verifier,
             )
-            # LIFO: let orphaned turn workers settle before closing shared runtime LMs.
-            clients.push_async_callback(
-                runtime.drain_orphaned_workers, settings.turn_cancel_grace_seconds
-            )
             if runtime.tracking_pending:
                 await clients.enter_async_context(
                     tracking_client(runtime, optimize_runs.experiment(settings))
                 )
+            # LIFO: drain orphaned turn workers before tearing down MLflow tracking and shared LMs.
+            clients.push_async_callback(
+                runtime.drain_orphaned_workers, settings.turn_cancel_grace_seconds
+            )
             clients.push_async_callback(optimize_runs.stop_all, runtime.optimizations)
             app.state.runtime = runtime
             await sweep_objects(runtime)

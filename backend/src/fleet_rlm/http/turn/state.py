@@ -4,7 +4,7 @@ import asyncio
 import math
 from collections.abc import Awaitable
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 from uuid import UUID
 
 import dspy
@@ -52,11 +52,20 @@ async def guided[T](operation: Awaitable[T]) -> T:
 class TurnPermit:
     def __init__(self, semaphore: asyncio.Semaphore) -> None:
         self.semaphore: asyncio.Semaphore | None = semaphore
+        self._worker: asyncio.Future[Any] | None = None
+
+    def defer_to(self, worker: asyncio.Future[Any]) -> None:
+        self._worker = worker
 
     def release(self) -> None:
-        if self.semaphore is not None:
-            self.semaphore.release()
-            self.semaphore = None
+        semaphore = self.semaphore
+        if semaphore is None:
+            return
+        self.semaphore = None
+        if self._worker is not None and not self._worker.done():
+            self._worker.add_done_callback(lambda _done: semaphore.release())
+        else:
+            semaphore.release()
 
 
 @dataclass

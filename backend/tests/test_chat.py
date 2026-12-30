@@ -42,6 +42,7 @@ from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import dependencies
 from fleet_rlm.http.turn import execution as turns
 from fleet_rlm.http.turn import workspace as turn_workspace
+from fleet_rlm.http.turn.state import TurnPermit
 from fleet_rlm.storage import (
     ObjectStorage,
     StorageError,
@@ -810,12 +811,29 @@ async def test_session_conflict_retries_once_and_releases_capacity(offline, monk
     assert response.status_code == 200 and "Recovered" in response.text
 
 
-async def test_cancelled_blocked_sync_lm_releases_turn_semaphore_within_grace(
+async def test_orphan_exiting_before_finalization_keeps_turn_permit():
+    slots = asyncio.BoundedSemaphore(1)
+    await slots.acquire()
+    permit = TurnPermit(slots)
+    worker = asyncio.get_running_loop().create_future()
+    permit.defer_to(worker)
+
+    worker.set_result(None)
+    await asyncio.sleep(0)  # Run worker completion callbacks before finalization.
+    assert slots.locked()
+
+    permit.release()
+    permit.release()
+    assert not slots.locked()
+
+
+async def test_cancelled_blocked_sync_lm_holds_turn_semaphore_until_orphan_exits(
     offline, monkeypatch, caplog, tmp_path
 ):
     from time import monotonic
 
     monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
+    monkeypatch.setattr(chat_routes, "_CHAT_ADMISSION_SECONDS", 0.1)
     offline.sandbox.process = LocalSandbox(tmp_path)
     slots = asyncio.Semaphore(1)
     grace = 0.2
@@ -827,6 +845,7 @@ async def test_cancelled_blocked_sync_lm_releases_turn_semaphore_within_grace(
     api.app.state.runtime = runtime
 
     blocked = BlockedModel()
+    open_chat_model = turns.open_chat_model
     monkeypatch.setattr(turns, "open_chat_model", blocked.open_chat_model)
 
     disconnected = asyncio.Event()
@@ -845,23 +864,44 @@ async def test_cancelled_blocked_sync_lm_releases_turn_semaphore_within_grace(
         )
         elapsed = monotonic() - started_cancel
         assert elapsed < grace + 1.0
-        assert slots._value == 1
+        # The orphaned thread keeps its concurrency slot until exit, while DB/Run finalize now.
+        assert slots._value == 0
         assert not blocked.closed.is_set()
         assert runtime.orphaned_turn_workers == 1
         assert "orphaned_turn_worker" in caplog.text
         assert offline.finish.await_count == 1
         assert offline.finish.await_args.kwargs["status"] == "cancelled"
+        assert offline.store.checkouts == 0
         frames_after_cancel = len(sent)
+
+        # While the orphan is still running, worker concurrency capacity remains accounted for.
+        busy = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+        assert busy.status_code == 503
     finally:
         blocked.release.set()
 
     async with asyncio.timeout(3):
         while runtime.orphaned_turn_workers > 0:
             await asyncio.sleep(0.01)
+    assert slots._value == 1
     assert blocked.closed.is_set()
     assert runtime.orphaned_turn_workers == 0
     assert offline.finish.await_count == 1
     assert len(sent) == frames_after_cancel
+
+    # Once the orphan exits, capacity is restored cleanly for subsequent turns.
+    monkeypatch.setattr(turns, "open_chat_model", open_chat_model)
+    monkeypatch.setattr(
+        agent,
+        "run_workspace_task",
+        AsyncMock(
+            return_value=dspy.Prediction(answer="Admitted", history=dspy.History(messages=[]))
+        ),
+    )
+    admitted = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+    assert admitted.status_code == 200 and "Admitted" in admitted.text
+    assert slots._value == 1
+    assert offline.finish.await_count == 2
 
 
 async def test_turn_deadline_blocked_sync_lm_times_out_and_defers_lm_close(
@@ -869,6 +909,7 @@ async def test_turn_deadline_blocked_sync_lm_times_out_and_defers_lm_close(
 ):
     from time import monotonic
 
+    monkeypatch.setattr(chat_routes, "_CHAT_ADMISSION_SECONDS", 0.1)
     slots = asyncio.Semaphore(1)
     grace = 0.2
     deadline_settings = offline.settings.model_copy(update={"turn_cancel_grace_seconds": grace})
@@ -896,19 +937,23 @@ async def test_turn_deadline_blocked_sync_lm_times_out_and_defers_lm_close(
         assert response.status_code == 200
         assert "Turn timed out" in response.text
         assert elapsed < grace + 1.5
-        assert slots._value == 1
+        assert slots._value == 0
         assert not blocked.closed.is_set()
         assert runtime.orphaned_turn_workers == 1
         assert "orphaned_turn_worker" in caplog.text
         assert offline.finish.await_count == 1
         assert offline.finish.await_args.kwargs["status"] == "failed"
         assert offline.finish.await_args.kwargs["retire_sandbox_id"] == "test-sandbox"
+        assert offline.store.checkouts == 0
+        busy = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+        assert busy.status_code == 503
     finally:
         blocked.release.set()
 
     async with asyncio.timeout(3):
         while runtime.orphaned_turn_workers > 0:
             await asyncio.sleep(0.01)
+    assert slots._value == 1
     assert blocked.closed.is_set()
     assert runtime.orphaned_turn_workers == 0
     assert offline.finish.await_count == 1

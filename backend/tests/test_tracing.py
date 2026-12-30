@@ -27,6 +27,7 @@ from fleet_rlm import agent, api, db, llm, tracing
 from fleet_rlm import memory as memories_api
 from fleet_rlm import tools as tool_api
 from fleet_rlm.activity import RunActivity, public_transcript
+from fleet_rlm.runtime import Runtime
 
 
 async def test_concurrent_chat_traces_correlate_memory_and_commit_previews(
@@ -381,6 +382,100 @@ async def test_sequential_lifespans_initialize_mlflow_without_configure_owner_er
     assert tracing._REGISTERED_CALLBACK is None
     assert "MLflow unavailable" not in caplog.text
     assert "RuntimeError" not in caplog.text
+
+
+async def test_drain_orphaned_workers_drains_pending_lm_closes(settings):
+    loop = asyncio.get_running_loop()
+    close_started = asyncio.Event()
+    allow_close = asyncio.Event()
+    close_finished = asyncio.Event()
+
+    class SlowAsyncLM(dspy.BaseLM):
+        async def aclose(self) -> None:
+            close_started.set()
+            await allow_close.wait()
+            close_finished.set()
+
+    runtime = Runtime(
+        settings=settings,
+        sessionmaker=SimpleNamespace(),  # type: ignore[arg-type]
+        daytona=SimpleNamespace(),  # type: ignore[arg-type]
+        storage=SimpleNamespace(),  # type: ignore[arg-type]
+        skills=SimpleNamespace(),  # type: ignore[arg-type]
+        lm=DummyLM([]),
+        sub_lm=DummyLM([]),
+        decision_lm=DummyLM([]),
+        turn_semaphore=asyncio.Semaphore(1),
+    )
+
+    lm = SlowAsyncLM(model="openai/gpt-4o-mini")
+    owned = llm.OwnedLMs()
+    owned.track(lm)
+    worker: asyncio.Future[object] = loop.create_future()
+    owned.defer_to(worker)
+    runtime.track_orphaned_worker(worker)
+
+    drain_task = asyncio.create_task(runtime.drain_orphaned_workers(timeout=2.0))
+    await asyncio.sleep(0)
+    worker.set_result("done")
+    await asyncio.wait_for(close_started.wait(), timeout=2.0)
+    assert not drain_task.done()
+    allow_close.set()
+    await asyncio.wait_for(drain_task, timeout=2.0)
+    assert close_finished.is_set()
+    assert not any(task.get_loop() is loop for task in llm.factory._PENDING_LM_CLOSES)
+
+
+async def test_lifespan_shutdown_drains_orphaned_workers_before_tracking_and_lms(
+    monkeypatch, settings, tmp_path, trace_uri
+):
+    events: list[str] = []
+    lifespan_settings = settings.model_copy(
+        update={
+            "mlflow_tracking_uri": trace_uri,
+            "mlflow_experiment": f"lifo-order-{uuid4().hex[:8]}",
+            "skills_dir": tmp_path,
+        }
+    )
+    patch_lifespan(monkeypatch, lifespan_settings)
+
+    def make_lm(name: str):
+        async def aclose() -> None:
+            events.append(f"close_lm:{name}")
+
+        return SimpleNamespace(model=name, aclose=aclose)
+
+    lms = iter([make_lm("root"), make_lm("sub")])
+    monkeypatch.setattr(llm, "settings_lm", lambda *_args, **_kwargs: next(lms))
+    monkeypatch.setattr(llm, "resolve_decision_lm", lambda *_args, **_kwargs: make_lm("decision"))
+
+    @asynccontextmanager
+    async def spy_tracking(runtime, _experiment):
+        runtime.tracking_pending = False
+        events.append("tracking:enter")
+        try:
+            yield
+        finally:
+            events.append("tracking:exit")
+
+    monkeypatch.setattr(api, "tracking_client", spy_tracking)
+
+    original_drain = Runtime.drain_orphaned_workers
+
+    async def spy_drain(self: Runtime, timeout: float) -> None:
+        events.append("drain_orphaned_workers")
+        await original_drain(self, timeout)
+
+    monkeypatch.setattr(Runtime, "drain_orphaned_workers", spy_drain)
+
+    async with api.lifespan(api.app):
+        assert api.app.state.runtime is not None
+
+    drain_idx = events.index("drain_orphaned_workers")
+    tracking_exit_idx = events.index("tracking:exit")
+    close_indices = [idx for idx, item in enumerate(events) if item.startswith("close_lm:")]
+    assert drain_idx < tracking_exit_idx
+    assert all(tracking_exit_idx < idx for idx in close_indices)
 
 
 async def test_media_types_and_lm15_parts_redact_without_base64_leakage():

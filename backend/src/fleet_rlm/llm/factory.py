@@ -189,6 +189,16 @@ def _schedule_lm_close(model: dspy.BaseLM) -> None:
             close()
 
 
+async def drain_pending_lm_closes(timeout: float) -> None:
+    """Wait briefly for deferred LM close tasks scheduled by orphaned workers."""
+    if timeout <= 0:
+        return
+    loop = asyncio.get_running_loop()
+    pending = tuple(task for task in _PENDING_LM_CLOSES if task.get_loop() is loop)
+    if pending:
+        await asyncio.wait(pending, timeout=timeout)
+
+
 class OwnedLMs:
     """Track request-owned LMs and atomically hand off closing to an orphaned worker."""
 

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from contextlib import contextmanager, nullcontext, suppress
 from contextvars import copy_context
 from dataclasses import KW_ONLY, dataclass, field
@@ -32,7 +32,7 @@ from .rlm import (
     scoped_program,
 )
 from .skills import SkillSelection, render_active_skills
-from .tracing import bounded_capture, record, redact_data_uris, trace_context
+from .tracing import bounded_capture, daemon_call, record, redact_data_uris, trace_context
 from .tracing import payload as trace_payload
 from .tracing import span as trace_span
 
@@ -556,12 +556,12 @@ class _Run:
     ) -> None:
         grace = self.workspace.settings.turn_cancel_grace_seconds
         try:
-            if not skip_wait:
-                done, _ = await asyncio.wait({worker}, timeout=grace)
-                if done:
-                    _drain_orphaned_worker(worker)
+            if not skip_wait and not worker.done():
+                await asyncio.wait({worker}, timeout=grace)
         finally:
-            if not worker.done():
+            if worker.done():
+                _drain_orphaned_worker(worker)
+            else:
                 self._detach_orphaned_worker(worker, grace)
 
     @staticmethod
@@ -605,7 +605,7 @@ class _Run:
                 await self._await_worker_or_orphan(worker, skip_wait=interrupted)
             finally:
                 if errors:
-                    raise ExceptionGroup("RLM worker cleanup failed", errors) from None
+                    raise ExceptionGroup("RLM worker cleanup failed", errors)
 
     async def _finish_submission(self, result: dspy.Prediction) -> None:
         pending_id = self._take_pending_submission()
@@ -633,8 +633,7 @@ class _Run:
         workspace = self.workspace
         workspace.telemetry.started_at = monotonic()
         await workspace.emit(self.id, tools.RunStartedEvent("workspace"))
-        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fleet-rlm")
-        worker = self._loop.run_in_executor(executor, copy_context().run, self.invoke)
+        worker = daemon_call(f"fleet-rlm-{self.id}", copy_context().run, self.invoke)
         try:
             await asyncio.wait({worker})
             result = worker.result()
@@ -648,7 +647,6 @@ class _Run:
                 )
             raise
         finally:
-            executor.shutdown(wait=False)
             if workspace.telemetry.started_at is not None:
                 workspace.telemetry.elapsed_ms = round(
                     (monotonic() - workspace.telemetry.started_at) * 1000

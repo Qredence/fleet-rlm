@@ -901,10 +901,10 @@ _SETUP_SECONDS = 6
 _FLUSH_SECONDS = 3
 
 
-def _background_call[T, **P](
-    operation: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+def daemon_call[T, **P](
+    thread_name: str, operation: Callable[P, T], *args: P.args, **kwargs: P.kwargs
 ) -> asyncio.Future[T]:
-    """A stuck optional SDK call must not delay asyncio's default executor shutdown."""
+    """Run a blocking call on a daemon thread, so a stuck one cannot delay process exit."""
     result = Future[T]()
 
     def run() -> None:
@@ -915,7 +915,7 @@ def _background_call[T, **P](
                 # The awaiting task must see cancellation and terminal worker failures.
                 result.set_exception(error)
 
-    Thread(target=run, name="fleet-mlflow", daemon=True).start()
+    Thread(target=run, name=thread_name, daemon=True).start()
     return asyncio.wrap_future(result)
 
 
@@ -943,7 +943,7 @@ async def _initialize_experiment(
     degraded = False
     while True:
         # The lookup is scoped to its client. Only this task can publish its result.
-        attempt = _background_call(_experiment_id, runtime.settings, name)
+        attempt = daemon_call("fleet-mlflow", _experiment_id, runtime.settings, name)
         try:
             async with asyncio.timeout(_SETUP_SECONDS):
                 experiment = await asyncio.shield(attempt)
@@ -989,7 +989,8 @@ async def tracking_client(runtime: TrackingRuntime, optimizer: str) -> AsyncGene
         if not runtime.tracking_pending:
             with telemetry_operation("flush"):
                 await asyncio.wait_for(
-                    _background_call(mlflow.flush_trace_async_logging), timeout=_FLUSH_SECONDS
+                    daemon_call("fleet-mlflow", mlflow.flush_trace_async_logging),
+                    timeout=_FLUSH_SECONDS,
                 )
 
 
