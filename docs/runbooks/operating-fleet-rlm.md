@@ -274,6 +274,25 @@ Fleet deletes unused stored files itself. A failed pass logs `Unused objects wil
 
 For rollback, restart all workers on a build compatible with the installed schema revision. Retain the tables and bucket. Never downgrade across saved project data. Before wider use, verify hosted copy, readback and cleanup, and set a retention budget.
 
+## Develop on a Neon branch
+
+`backend/.env` points at `main`. To try a change against a copy of its data, authenticate the Neon CLI to the Fleet project, then run from the repository root:
+
+```sh
+make neon-branch
+make dev-backend BRANCH=1
+```
+
+`make neon-branch` creates a child of `main` that expires after 7 days. It unlinks the copied threads from `main`'s sandboxes, so deleting a thread on the branch leaves them alone. Then it writes the branch's `app_runtime` pooled URL, `app_migrator` direct URL and Object Storage keys to `backend/.env.branch`, readable only by you. `backend/.env` doesn't change. For another lifetime, run `(cd backend && uv run --locked python ../scripts/neon/dev_branch.py --days 1)`.
+
+`BRANCH=1` loads `.env.branch` after `.env`, so plain `make dev-backend` still uses `main`. Everything else in `.env` still applies, including Neon Auth, so your usual sign-in works and changes to accounts reach `main`. Other commands take both files in that order. For example, to migrate the branch from `backend/`:
+
+```sh
+uv run --locked --env-file .env --env-file .env.branch fleet-rlm migrate
+```
+
+Variables already exported in your shell win over both files, so unset any `FLEET_DATABASE_*` or `FLEET_S3_*` variables first. For database tests, export only the two database URLs: the storage variables break the offline settings test.
+
 ## Rehearse Neon roles
 
 Use a disposable schema-only child of protected `main`. The migrator owns the Fleet schema and uses the direct endpoint. The runtime uses the pooled endpoint with table and sequence DML privileges, plus read-only access to migration metadata. With the Neon CLI authenticated to the Fleet project, run from the repository root:
