@@ -117,6 +117,11 @@ class _Outcome:
         )
 
 
+def _being_cancelled() -> bool:
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
+
+
 class TurnExecution:
     def __init__(
         self,
@@ -407,12 +412,17 @@ class TurnExecution:
         return artifacts
 
     async def respond(self) -> _Answer:
-        with dspy.context(disable_history=True):
-            async with asyncio.timeout_at(self.turn.deadline), AsyncExitStack() as staged:
+        deadline = asyncio.timeout_at(self.turn.deadline)
+        try:
+            async with deadline, AsyncExitStack() as staged:
                 prepared = await self.prepare()
                 routed = await self.route(prepared, staged)
                 result = await self.invoke(prepared, routed, staged)
                 artifacts = await self.publish(prepared)
+        except Exception as error:
+            if deadline.expired() and not _being_cancelled() and not llm.is_timeout_error(error):
+                raise TimeoutError("Turn timed out") from error
+            raise
         frames = self.activity_stream.close()
         draft = self.stream.snapshot(self.root_id)
         if artifacts:
@@ -441,8 +451,9 @@ class TurnExecution:
         }
 
     def failure(self, error: Exception) -> _Outcome:
-        timed_out = llm.is_timeout_error(error)
-        if timed_out or sandbox_cleanup_failed(error):
+        cancelled = _being_cancelled()
+        is_timeout = llm.is_timeout_error(error)
+        if is_timeout or sandbox_cleanup_failed(error):
             self.turn.sandbox_for_cleanup = self.sandbox_id
         # DSPy chains XML, validation, and provider errors under AdapterParseError / LMError.
         cause = (
@@ -450,8 +461,6 @@ class TurnExecution:
             if isinstance(error, (dspy.AdapterParseError, dspy.LMError))
             else error.__cause__ or error
         )
-        task = asyncio.current_task()
-        cancelled = task is not None and task.cancelling() > 0
         return _Outcome(
             "cancelled" if cancelled else "failed",
             self.stage,
@@ -464,7 +473,7 @@ class TurnExecution:
                 is_admin=self.turn.is_admin,
                 own_keys=self.turn.account.owner is not None,
             ),
-            timed_out=timed_out,
+            timed_out=is_timeout and not cancelled,
         )
 
     async def write(

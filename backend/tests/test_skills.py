@@ -42,6 +42,8 @@ from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
 from fleet_rlm.evals import rlm_metric
 from fleet_rlm.http.turn import execution as turns
+from fleet_rlm.http.turn import routing as turn_routing
+from fleet_rlm.http.turn.state import Turn, TurnPermit
 from fleet_rlm.interpreter import (
     SandboxStartupError,
     ephemeral_sandbox,
@@ -489,6 +491,108 @@ async def test_route_turn_skills_disables_history_and_cancels_cooperatively(
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=2)
     assert cancelled.is_set()
+
+
+async def test_route_turn_skills_raises_timeout_when_deadline_expired(
+    settings, tmp_path, monkeypatch
+):
+    write_skill(tmp_path, "data-analysis", "Inspect tabular CSV datasets")
+    registry = SkillRegistry.load(tmp_path)
+    decision_lm = DummyLM([])
+    runtime = SimpleNamespace(settings=settings, decision_lm=decision_lm)
+    loop = asyncio.get_running_loop()
+
+    def make_turn(deadline: float) -> Turn:
+        return Turn(
+            uuid4(),
+            uuid4(),
+            "Analyze CSV totals",
+            [],
+            registry,
+            deadline,
+            TurnPermit(asyncio.Semaphore(1)),
+            uuid4(),
+            0,
+            {"version": 0, "instructions": "", "skill_allowlist": None, "default_pins": []},
+        )
+
+    # 1. Already-expired deadline raises TimeoutError before entering routing or opening an LM.
+    open_spy = Mock(side_effect=AssertionError("must not open decision LM after deadline"))
+    monkeypatch.setattr(turn_routing, "open_decision_lm", open_spy)
+    with pytest.raises(TimeoutError, match="before skill routing"):
+        await turn_routing.route_turn_skills(
+            runtime, settings, make_turn(loop.time() - 0.1), [], []
+        )
+    open_spy.assert_not_called()
+
+    # 2. Timeout/error reaching except block once loop.time() >= turn.deadline raises TimeoutError.
+    monkeypatch.undo()
+
+    async def slow_cleanup_past_deadline(*_args, **_kwargs):
+        try:
+            await asyncio.sleep(10)
+        finally:
+            await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(turn_routing, "select_skills_async", slow_cleanup_past_deadline)
+    with pytest.raises(TimeoutError):
+        await turn_routing.route_turn_skills(
+            runtime, settings, make_turn(loop.time() + 0.03), [], []
+        )
+
+    # 3. Real select_skills_async degrading AFTER turn.deadline must still raise TimeoutError.
+    import time
+
+    monkeypatch.undo()
+    monkeypatch.setattr(turn_routing, "_SKILL_ROUTING_SECONDS", 5.0)
+
+    class LateFailingLM(dspy.BaseLM):
+        async def acall(self, *_args, **_kwargs):
+            time.sleep(0.05)
+            raise RuntimeError("late provider failure")
+
+    late_runtime = SimpleNamespace(
+        settings=settings, decision_lm=LateFailingLM(model="typesafe:jev-1.14.0")
+    )
+    with pytest.raises(TimeoutError, match="during skill routing"):
+        await turn_routing.route_turn_skills(
+            late_runtime, settings, make_turn(loop.time() + 0.04), [], []
+        )
+
+    # 4. External cancellation during cleanup before deadline propagates as CancelledError.
+    from contextlib import asynccontextmanager
+
+    entered = asyncio.Event()
+
+    @asynccontextmanager
+    async def failing_close_lm(*_args, **_kwargs):
+        try:
+            yield decision_lm
+        finally:
+            raise RuntimeError("close failed during cancel")
+
+    async def wait_forever(*_args, **_kwargs):
+        entered.set()
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(turn_routing, "open_decision_lm", failing_close_lm)
+    monkeypatch.setattr(turn_routing, "select_skills_async", wait_forever)
+    cancelled_task = asyncio.create_task(
+        turn_routing.route_turn_skills(runtime, settings, make_turn(loop.time() + 60), [], [])
+    )
+    await asyncio.wait_for(entered.wait(), timeout=2.0)
+    cancelled_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(cancelled_task, timeout=2.0)
+
+    # 5. Inner TimeoutError or RuntimeError before turn.deadline still degrades gracefully.
+    monkeypatch.undo()
+    for error in (RuntimeError("transient"), TimeoutError("routing budget")):
+        monkeypatch.setattr(turn_routing, "select_skills_async", AsyncMock(side_effect=error))
+        degraded = await turn_routing.route_turn_skills(
+            runtime, settings, make_turn(loop.time() + 60), [], []
+        )
+        assert degraded.automatic_available is False and degraded.active_skills == ()
 
 
 async def test_both_selectors_keep_only_the_pins_when_routing_fails(

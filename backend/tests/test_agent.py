@@ -56,6 +56,7 @@ from fleet_rlm.interpreter import (
     make_interpreter_factory,
     prepare_sandbox,
     retire_session_sandbox,
+    sandbox_cleanup_failed,
 )
 from fleet_rlm.memory import (
     ProcedureDraft,
@@ -1932,6 +1933,114 @@ async def test_verify_staged_files_rejects_tampered_symlink_fifo_and_size_mismat
     os.mkfifo(fifo)
     await rejected({str(fifo): (good[0], 0)})
     await verify_staged_files(sandbox, files, timeout=10)
+
+
+async def test_daytona_client_timeout_chains_timeout_error_across_transport_and_startup(
+    settings, tmp_path, monkeypatch
+):
+    sandbox = LocalSandbox(tmp_path)
+    loop = asyncio.get_running_loop()
+
+    # 1. Exhausted stream_logs retries on ClientTimeoutError chain TimeoutError.
+    interpreter = make_interpreter_factory(sandbox, settings, loop)()
+    await asyncio.to_thread(interpreter.start)
+    handle = interpreter._handle
+    assert handle is not None
+    attempts = 0
+
+    async def always_timeout(*, cursor, encoding):
+        nonlocal attempts
+        del cursor, encoding
+        attempts += 1
+        raise ClientTimeoutError("stream timed out")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(handle, "stream_logs", always_timeout)
+    try:
+        with pytest.raises(CodeInterpreterError, match="transport failed or timed out") as caught:
+            await asyncio.to_thread(interpreter.execute, "print(1)")
+        assert attempts == 3
+        assert llm.is_timeout_error(caught.value) is True
+        assert isinstance(caught.value.__cause__, TimeoutError)
+        assert isinstance(caught.value.__cause__.__cause__, ClientTimeoutError)
+    finally:
+        await interpreter.abort()
+
+    # 2. Direct ClientTimeoutError on write_stdin also chains TimeoutError.
+    interpreter2 = make_interpreter_factory(sandbox, settings, loop)()
+    await asyncio.to_thread(interpreter2.start)
+    handle2 = interpreter2._handle
+    assert handle2 is not None
+    monkeypatch.setattr(
+        handle2, "write_stdin", AsyncMock(side_effect=ClientTimeoutError("stdin timed out"))
+    )
+    try:
+        with pytest.raises(CodeInterpreterError, match="transport failed or timed out") as caught2:
+            await asyncio.to_thread(interpreter2.execute, "print(1)")
+        assert llm.is_timeout_error(caught2.value) is True
+        assert isinstance(caught2.value.__cause__, TimeoutError)
+        assert isinstance(caught2.value.__cause__.__cause__, ClientTimeoutError)
+    finally:
+        await interpreter2.abort()
+
+    # 3. Exhausted DaytonaConnectionError retries are NOT misclassified as TimeoutError.
+    interpreter3 = make_interpreter_factory(sandbox, settings, loop)()
+    await asyncio.to_thread(interpreter3.start)
+    handle3 = interpreter3._handle
+    assert handle3 is not None
+
+    async def always_disconnect(*, cursor, encoding):
+        del cursor, encoding
+        raise DaytonaConnectionError("connection dropped")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(handle3, "stream_logs", always_disconnect)
+    try:
+        with pytest.raises(CodeInterpreterError, match="transport failed or timed out") as caught3:
+            await asyncio.to_thread(interpreter3.execute, "print(1)")
+        assert llm.is_timeout_error(caught3.value) is False
+    finally:
+        await interpreter3.abort()
+
+    # 4. ClientTimeoutError during worker startup chains TimeoutError too.
+    failing_sandbox = SimpleNamespace(
+        id="timeout-start-sandbox",
+        process=SimpleNamespace(
+            start=AsyncMock(side_effect=ClientTimeoutError("start timed out")),
+            kill_all=AsyncMock(),
+        ),
+    )
+    interpreter4 = make_interpreter_factory(failing_sandbox, settings, loop)()
+    with pytest.raises(CodeInterpreterError, match="startup failed") as caught4:
+        await asyncio.to_thread(interpreter4.start)
+    assert llm.is_timeout_error(caught4.value) is True
+    assert isinstance(caught4.value.__cause__, TimeoutError)
+    assert isinstance(caught4.value.__cause__.__cause__, ClientTimeoutError)
+
+    # 5. Wedged sandbox where stream_logs AND kill_all both fail preserves timeout AND cleanup flag.
+    interpreter5 = make_interpreter_factory(sandbox, settings, loop)()
+    await asyncio.to_thread(interpreter5.start)
+    handle5 = interpreter5._handle
+    assert handle5 is not None
+    monkeypatch.setattr(handle5, "stream_logs", always_timeout)
+    monkeypatch.setattr(
+        sandbox, "kill_all", AsyncMock(side_effect=ClientTimeoutError("kill_all timed out"))
+    )
+    with pytest.raises(ExceptionGroup, match="timed out and cleanup failed") as caught5:
+        await asyncio.to_thread(interpreter5.execute, "print(1)")
+    assert llm.is_timeout_error(caught5.value) is True
+    assert sandbox_cleanup_failed(caught5.value) is True
+
+    # 6. sandbox_cleanup_failed traverses __context__ chains, not only __cause__.
+    def _raise_outer_during_teardown() -> None:
+        try:
+            raise SandboxCleanupError("cleanup failed")
+        finally:
+            raise RuntimeError("outer teardown error")
+
+    with pytest.raises(RuntimeError, match="outer teardown error") as chained:
+        _raise_outer_during_teardown()
+    assert sandbox_cleanup_failed(chained.value) is True
 
 
 async def test_workspace_worker_runs_on_daemon_thread_and_preserves_context(settings, tmp_path):

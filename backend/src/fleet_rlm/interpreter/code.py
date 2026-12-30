@@ -37,12 +37,14 @@ from daytona.v2 import (
     DaytonaError,
     NotFoundError,
     PayloadTooLargeError,
+    RequestTimeoutError,
     StreamLogEvent,
 )
 from daytona.v2 import ConnectionError as DaytonaConnectionError
 from dspy import CodeExecutionError, CodeInterpreterError, FinalOutput
 
 from ..config import DAYTONA_EXECUTION_INSTRUCTIONS, Settings
+from ..llm import is_timeout_error, iter_error_chain
 from ..resources import guest_script
 from ..tracing import active_span, bounded_capture, record
 from ..tracing import payload as trace_payload
@@ -52,6 +54,25 @@ from .sandbox import WORKSPACE, SandboxCleanupError, sandbox_cleanup_failed
 _LOG = logging.getLogger(__name__)
 _MAX_FRAME = 4 * 1024 * 1024
 _MAX_REQUEST_FRAME = 4 * 1024 * 1024
+_DAYTONA_TIMEOUT_ERRORS = (ClientTimeoutError, RequestTimeoutError)
+
+
+def _with_timeout_cause(error: Exception, message: str) -> Exception:
+    chain = tuple(iter_error_chain(error))
+    if not any(isinstance(item, TimeoutError) for item in chain) and any(
+        isinstance(item, _DAYTONA_TIMEOUT_ERRORS) for item in chain
+    ):
+        timeout = TimeoutError(message)
+        timeout.__cause__ = error
+        return timeout
+    return error
+
+
+def _raise_stream_error(error: Exception) -> NoReturn:
+    if isinstance(error, ClientTimeoutError):
+        raise TimeoutError("Daytona log stream timed out") from error
+    raise error
+
 
 StdoutObserver = Callable[[str], Awaitable[None]]
 
@@ -470,10 +491,12 @@ class DaytonaCodeInterpreter:
             await self._replay_setup_cells()
         except (Exception, asyncio.CancelledError) as error:
             self._closed = True
-            await self._reset()
             if isinstance(error, asyncio.CancelledError):
+                await self._reset()
                 raise
-            raise CodeInterpreterError("Daytona worker startup failed") from error
+            cause = _with_timeout_cause(error, "Daytona worker startup timed out")
+            await self._reset_after_error(cause, "Daytona worker startup")
+            raise CodeInterpreterError("Daytona worker startup failed") from cause
 
     async def abort(self) -> None:
         """Fence replies and wait for the worker and its descendants to stop."""
@@ -510,6 +533,16 @@ class DaytonaCodeInterpreter:
                     self._on_close()
             if cleanup_error is not None:
                 raise SandboxCleanupError("A child worker could not be stopped") from cleanup_error
+
+    async def _reset_after_error(self, cause: Exception, stage: str) -> None:
+        try:
+            await self._reset()
+        except Exception as reset_error:
+            if is_timeout_error(cause):
+                raise ExceptionGroup(
+                    f"{stage} timed out and cleanup failed", [cause, reset_error]
+                ) from None
+            raise
 
     async def _reset(self) -> None:
         if self._tag is None:
@@ -575,9 +608,9 @@ class DaytonaCodeInterpreter:
                         if done.done():
                             return done.result()
                 raise ConnectionError("Daytona log stream ended before the cell completed")
-            except (ConnectionError, DaytonaConnectionError, ClientTimeoutError):
+            except (ConnectionError, DaytonaConnectionError, ClientTimeoutError) as error:
                 if attempt == 2:
-                    raise
+                    _raise_stream_error(error)
         raise AssertionError("Unreachable Daytona stream retry state")
 
     async def _tool_reply(self, tools, token, request):
@@ -703,9 +736,10 @@ class DaytonaCodeInterpreter:
             ) from group.exceptions[0]
         except* Exception as group:
             self._closed = True
-            await self._reset()
             error = group.exceptions[0] if len(group.exceptions) == 1 else group
-            raise CodeInterpreterError("Daytona execution transport failed or timed out") from error
+            cause = _with_timeout_cause(error, "Daytona execution timed out")
+            await self._reset_after_error(cause, "Daytona execution")
+            raise CodeInterpreterError("Daytona execution transport failed or timed out") from cause
 
         if cell.timed_out:
             await self._handle_timeout()

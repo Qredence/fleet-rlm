@@ -959,6 +959,165 @@ async def test_turn_deadline_blocked_sync_lm_times_out_and_defers_lm_close(
     assert offline.finish.await_count == 1
 
 
+async def test_daytona_client_timeout_retires_sandbox_and_reports_turn_timed_out(
+    offline, monkeypatch, tmp_path
+):
+    sandbox = LocalSandbox(tmp_path)
+    offline.sandbox.process = sandbox
+    original_start = sandbox.start
+
+    async def start_with_timeout(*args, **kwargs):
+        handle = await original_start(*args, **kwargs)
+
+        async def always_timeout(*, cursor, encoding):
+            del cursor, encoding
+            raise interpreter.ClientTimeoutError("stream timed out")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(handle, "stream_logs", always_timeout)
+        return handle
+
+    monkeypatch.setattr(sandbox, "start", start_with_timeout)
+    response = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+    assert response.status_code == 200
+    assert "Turn timed out" in response.text
+    final = offline.finish.await_args.kwargs
+    assert final["status"] == "failed"
+    assert final["retire_sandbox_id"] == "test-sandbox"
+    (details,) = [part for part in final["ui_parts"] if part["type"] == "data-turn-details"]
+    assert details["data"]["completion"] == "timeout"
+    offline.daytona.v2.delete.assert_awaited_once_with("test-sandbox", timeout=30)
+
+
+class FailingAbortInterpreter(IdleInterpreter):
+    async def abort(self) -> None:
+        raise interpreter.SandboxCleanupError("root kill failed")
+
+
+async def test_turn_deadline_cleanup_exception_group_reports_timeout_and_retires_sandbox(
+    offline, monkeypatch
+):
+    deadline_settings = offline.settings.model_copy(update={"turn_cancel_grace_seconds": 0.2})
+    deadline_settings.stale_run_timeout_seconds = 5.4  # type: ignore[assignment]
+    api.app.state.runtime = replace(api.app.state.runtime, settings=deadline_settings)
+
+    blocked = BlockedModel()
+    monkeypatch.setattr(turns, "open_chat_model", blocked.open_chat_model)
+
+    monkeypatch.setattr(
+        turns,
+        "make_interpreter_factory",
+        lambda *_args, **_kwargs: FailingAbortInterpreter,
+    )
+
+    try:
+        response = await asyncio.wait_for(
+            offline.client.post(f"{offline.base}/chat", json=PAYLOAD), timeout=3.0
+        )
+        assert response.status_code == 200
+        assert "Turn timed out" in response.text
+        final = offline.finish.await_args.kwargs
+        assert final["status"] == "failed"
+        assert final["retire_sandbox_id"] == "test-sandbox"
+        (details,) = [part for part in final["ui_parts"] if part["type"] == "data-turn-details"]
+        assert details["data"]["completion"] == "timeout"
+        offline.daytona.v2.delete.assert_awaited_once_with("test-sandbox", timeout=30)
+    finally:
+        blocked.release.set()
+    async with asyncio.timeout(3):
+        while api.app.state.runtime.orphaned_turn_workers > 0:
+            await asyncio.sleep(0.01)
+
+
+async def test_disconnect_cleanup_exception_group_stays_cancelled_and_retires_sandbox(
+    offline, monkeypatch
+):
+    monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
+    api.app.state.runtime = replace(
+        api.app.state.runtime,
+        settings=offline.settings.model_copy(update={"turn_cancel_grace_seconds": 0.2}),
+    )
+
+    blocked = BlockedModel()
+    monkeypatch.setattr(turns, "open_chat_model", blocked.open_chat_model)
+
+    monkeypatch.setattr(
+        turns,
+        "make_interpreter_factory",
+        lambda *_args, **_kwargs: FailingAbortInterpreter,
+    )
+
+    disconnected = asyncio.Event()
+    connection, _sent = chat_connection(f"{offline.base}/chat", disconnected)
+    request_task = asyncio.create_task(api.app(*connection))
+    try:
+        async with asyncio.timeout(3):
+            while not blocked.entered.is_set():
+                await asyncio.sleep(0.01)
+        disconnected.set()
+        await asyncio.gather(asyncio.wait_for(request_task, timeout=3.0), return_exceptions=True)
+        final = offline.finish.await_args.kwargs
+        assert final["status"] == "cancelled"
+        assert final["retire_sandbox_id"] == "test-sandbox"
+        (details,) = [part for part in final["ui_parts"] if part["type"] == "data-turn-details"]
+        assert details["data"]["completion"] == "cancelled"
+        offline.daytona.v2.delete.assert_awaited_once_with("test-sandbox", timeout=30)
+    finally:
+        blocked.release.set()
+    async with asyncio.timeout(3):
+        while api.app.state.runtime.orphaned_turn_workers > 0:
+            await asyncio.sleep(0.01)
+
+
+async def test_deadline_and_concurrent_disconnect_during_cleanup_stays_cancelled(
+    offline, monkeypatch
+):
+    monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
+    deadline_settings = offline.settings.model_copy(update={"turn_cancel_grace_seconds": 0.2})
+    deadline_settings.stale_run_timeout_seconds = 5.3  # type: ignore[assignment]
+    api.app.state.runtime = replace(api.app.state.runtime, settings=deadline_settings)
+
+    blocked = BlockedModel()
+    abort_started = asyncio.Event()
+    allow_abort = asyncio.Event()
+
+    class SlowFailingAbortInterpreter(IdleInterpreter):
+        async def abort(self) -> None:
+            abort_started.set()
+            await allow_abort.wait()
+            raise interpreter.SandboxCleanupError("root kill failed")
+
+    monkeypatch.setattr(turns, "open_chat_model", blocked.open_chat_model)
+    monkeypatch.setattr(
+        turns,
+        "make_interpreter_factory",
+        lambda *_args, **_kwargs: SlowFailingAbortInterpreter,
+    )
+
+    disconnected = asyncio.Event()
+    connection, _sent = chat_connection(f"{offline.base}/chat", disconnected)
+    request_task = asyncio.create_task(api.app(*connection))
+    try:
+        # Wait until turn deadline triggers abort(), then disconnect concurrently.
+        await asyncio.wait_for(abort_started.wait(), timeout=3.0)
+        disconnected.set()
+        await asyncio.sleep(0.1)
+        allow_abort.set()
+        await asyncio.gather(asyncio.wait_for(request_task, timeout=3.0), return_exceptions=True)
+        final = offline.finish.await_args.kwargs
+        assert final["status"] == "cancelled"
+        assert final["retire_sandbox_id"] == "test-sandbox"
+        (details,) = [part for part in final["ui_parts"] if part["type"] == "data-turn-details"]
+        assert details["data"]["completion"] == "cancelled"
+        offline.daytona.v2.delete.assert_awaited_once_with("test-sandbox", timeout=30)
+    finally:
+        allow_abort.set()
+        blocked.release.set()
+    async with asyncio.timeout(3):
+        while api.app.state.runtime.orphaned_turn_workers > 0:
+            await asyncio.sleep(0.01)
+
+
 async def test_double_cancel_during_grace_wait_still_tracks_orphan_and_defers_lm_close(
     settings,
 ):
