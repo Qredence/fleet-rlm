@@ -144,10 +144,10 @@ printf '%s\n' '{"cpu_arch":"amd64"}' | daytona image build "fleet-rlm-$(git rev-
   --context "$context" --file - --yes
 ```
 
-When updating sandbox dependencies, edit `backend/snapshot/requirements.in` and refresh the Linux amd64 Python 3.13 lock. The image removes pip and sets `UV_SYSTEM_PYTHON=1`, so sandbox code installs packages only with `uv pip install`.
+When updating sandbox dependencies, edit `backend/snapshot/requirements.in` and refresh the Linux amd64 Python 3.14 lock. The image removes pip and sets `UV_SYSTEM_PYTHON=1`, so sandbox code installs packages only with `uv pip install`.
 
 ```bash
-uv pip compile backend/snapshot/requirements.in --python-version 3.13 \
+uv pip compile backend/snapshot/requirements.in --python-version 3.14 \
   --python-platform x86_64-unknown-linux-gnu --generate-hashes \
   --only-binary :all: -o backend/snapshot/requirements.lock
 ```
@@ -321,7 +321,7 @@ PyPI never accepts the same version twice. To fix a bad release, publish a new v
 - Binary-derived tool output: a NUL character once made PostgreSQL reject the `runs.ui_parts` update, leaving the run `running` and its VM needing manual cleanup. Verify finalization, terminal run state, automatic VM cleanup and page attribution with binary-derived output.
 - Reduce implementation size further: review duplication between optimizer result records, MLflow reporting and worker publication while keeping independent validation at the API, worker and storage boundaries.
 - Live Neon AI Gateway branch smoke test: live `/v1/models` discovery (77 models), all 4 native wire routes (Anthropic, OpenAI Responses, Chat, TypeSafe Jev), pure env auto-bind, Alembic `0032`, and E2E Daytona browser turns passed on disposable Neon branch `verify-0190-live` (28 Dec 2026); only live unpaid-organization prepaid-credit `403` `recovery_url` observation remains covered offline by `StdlibTransport` unit tests until exercised on an unfunded Neon org.
-- Daytona sandbox snapshot Python 3.14 upgrade: upgrade `backend/snapshot/Dockerfile` and `backend/snapshot/requirements.lock` from Python 3.13 to 3.14 in a dedicated sandbox image rollout with wheel and `fleet-rlm sandbox` verification.
+- Daytona sandbox snapshot Python 3.14 upgrade: qualify the Python 3.14 image on Daytona with wheel and `fleet-rlm sandbox` verification before rollout.
 
 ## Resume interrupted session deletion
 

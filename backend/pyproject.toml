@@ -86,11 +86,6 @@ entrypoint = "fleet_rlm.api:app"
 target-version = "py314"
 line-length = 100
 
-# Remove these overrides when the Daytona image moves to Python 3.14.
-[tool.ruff.per-file-target-version]
-"skills/**/*.py" = "py313"
-"src/fleet_rlm/guest/**/*.py" = "py313"
-
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
 extend-select = [

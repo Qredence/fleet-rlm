@@ -250,7 +250,7 @@ def _serve(tk: RichToolkit, host: str, port: int, reload: bool) -> None:
     if (
         re.fullmatch(
             r"fleet-rlm-\d+\.\d+\.\d+(?:(?:a|b|rc|dev|post)\d+)?"
-            r"(?:-dspy-\d+\.\d+\.\d+(?:(?:a|b|rc|dev|post)\d+)?)?",
+            r"(?:-dspy-\d+\.\d+\.\d+(?:(?:a|b|rc|dev|post)\d+)?)?(?:-py\d+)?",
             configured,
         )
         and configured != expected

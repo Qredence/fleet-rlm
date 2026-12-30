@@ -117,7 +117,7 @@ def deduplicate_latest(
         sort_col = _temp_col_name(existing_cols, "__fleet_sort_key__")
         try:
             sort_key = pd.to_datetime(work[order_col], errors="coerce", format="mixed")
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             sort_key = pd.to_datetime(work[order_col], errors="coerce")
         work[sort_col] = sort_key if sort_key.notna().any() else work[order_col]
         work = work.sort_values(

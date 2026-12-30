@@ -230,7 +230,8 @@ DAYTONA_EXECUTION_INSTRUCTIONS = (
 
 
 def image_name() -> str:
-    return f"fleet-rlm-{installed_version('fleet-rlm')}-dspy-{installed_version('dspy')}"
+    fleet, dspy = installed_version("fleet-rlm"), installed_version("dspy")
+    return f"fleet-rlm-{fleet}-dspy-{dspy}-py314"
 
 
 class Settings(BaseSettings):

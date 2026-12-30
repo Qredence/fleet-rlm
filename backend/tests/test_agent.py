@@ -1636,20 +1636,27 @@ async def test_retire_session_sandbox_skips_deleting_and_guards_live_failures(tm
         await retire_session_sandbox(daytona, started.id)
 
 
-async def test_prepare_sandbox_missing_dspy_raises_stale_and_provision_cleans_up(
-    settings, tmp_path
-):
+@pytest.mark.parametrize("mismatch", ["missing", "python", "pydantic"])
+async def test_prepare_sandbox_rejects_stale_runtime_and_cleans_up(settings, tmp_path, mismatch):
     sandbox = LocalSandbox(tmp_path)
 
-    async def run_missing_dspy(*, argv, timeout, execution_timeout):
+    async def run_incompatible_guest(*, argv, timeout, execution_timeout):
         assert argv[:3] == ["python", "-I", "-c"]
+        setup = {
+            "missing": "importlib.metadata.version = lambda pkg: _missing(pkg)",
+            "python": "sys.version_info = (3, 13, 0)",
+            "pydantic": (
+                "importlib.metadata.version = lambda pkg: "
+                "'0' if pkg == 'pydantic' else _version(pkg)"
+            ),
+        }[mismatch]
         harness = (
             "import importlib.metadata, sys\n"
+            "_version = importlib.metadata.version\n"
             "def _missing(pkg):\n"
             "    raise importlib.metadata.PackageNotFoundError(pkg)\n"
-            "importlib.metadata.version = _missing\n"
-            f"sys.argv = ['probe', {argv[4]!r}, {str(tmp_path / 'files')!r}, "
-            f"{str(tmp_path / 'artifacts')!r}]\n"
+            f"{setup}\n"
+            f"sys.argv = {['probe', *argv[4:]]!r}\n"
             f"exec(compile({argv[3]!r}, '<probe>', 'exec'))\n"
         )
         process = await asyncio.create_subprocess_exec(
@@ -1658,8 +1665,8 @@ async def test_prepare_sandbox_missing_dspy_raises_stale_and_provision_cleans_up
         stdout, _ = await process.communicate()
         return SimpleNamespace(exit_code=process.returncode, stdout=stdout.decode())
 
-    sandbox.process = SimpleNamespace(run=run_missing_dspy)
-    with pytest.raises(StaleImageError, match="host DSPy version"):
+    sandbox.process = SimpleNamespace(run=run_incompatible_guest)
+    with pytest.raises(StaleImageError, match=r"Python 3\.14 and matching DSPy and Pydantic"):
         await prepare_sandbox(sandbox)
 
     daytona = SimpleNamespace(
@@ -1669,7 +1676,7 @@ async def test_prepare_sandbox_missing_dspy_raises_stale_and_provision_cleans_up
             find_by_name=AsyncMock(return_value=[]),
         )
     )
-    with pytest.raises(StaleImageError, match="host DSPy version"):
+    with pytest.raises(StaleImageError, match=r"Python 3\.14 and matching DSPy and Pydantic"):
         async with ephemeral_sandbox(daytona, settings):
             pytest.fail("a stale image must not yield")
     daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)

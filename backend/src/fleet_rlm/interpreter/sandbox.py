@@ -155,12 +155,16 @@ async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> Non
                 sandbox,
                 "prepare_workspace",
                 version("dspy"),
+                version("pydantic"),
                 f"{WORKSPACE}/files",
                 ARTIFACTS,
                 timeout=10,
             )
             if result.exit_code == 42:
-                raise StaleImageError("Rebuild the Daytona image with the host DSPy version")
+                raise StaleImageError(
+                    "Rebuild the Daytona image with Python 3.14 and "
+                    "matching DSPy and Pydantic versions"
+                )
             if result.exit_code != 0:
                 raise SandboxStartupError("Could not initialize the Daytona workspace")
     except (DaytonaError, TimeoutError) as error:
@@ -281,10 +285,7 @@ async def _prepare_reusable_sandbox(sandbox: AsyncSandbox) -> _ReuseOutcome:
 async def _reuse_outcome(sandbox: AsyncSandbox) -> _ReuseOutcome:
     if sandbox.state in _DELETING_SANDBOX_STATES:
         return "gone"
-    if sandbox.state == "started":
-        stamped = (sandbox.labels or {}).get("fleet-dspy")
-        return "ready" if stamped == version("dspy") else "discard"
-    if sandbox.state in _STARTING_SANDBOX_STATES:
+    if sandbox.state == "started" or sandbox.state in _STARTING_SANDBOX_STATES:
         return await _prepare_reusable_sandbox(sandbox)
     if sandbox.state in _TERMINAL_SANDBOX_STATES:
         return "discard"
