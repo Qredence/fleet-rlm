@@ -1,0 +1,46 @@
+backend/src/fleet_rlm/datasets/rows.py
+  h_f276322eb5eb9f 21,24,121,132,136-143,160,213,215,218-220,268,275-279
+backend/src/fleet_rlm/datasets/verifiers.py
+  h_f276322eb5eb9f 12,29,126
+backend/src/fleet_rlm/optimize/programs.py
+  h_f276322eb5eb9f 20,134
+backend/tests/test_optimization.py
+  h_f276322eb5eb9f 92-96,98-99,107,120-131
+backend/src/fleet_rlm/datasets/splits.py
+  h_f276322eb5eb9f 7
+backend/src/fleet_rlm/db/models.py
+  h_f276322eb5eb9f 31
+backend/src/fleet_rlm/optimize/specs.py
+  h_f276322eb5eb9f 1-36
+backend/src/fleet_rlm/optimize/worker.py
+  h_f276322eb5eb9f 30
+backend/src/fleet_rlm/optimize_runs.py
+  h_f276322eb5eb9f 17,27-28
+backend/src/fleet_rlm/api.py
+  h_f276322eb5eb9f 177
+backend/src/fleet_rlm/config.py
+  h_f276322eb5eb9f 12-20,594-611
+backend/src/fleet_rlm/http/models.py
+  h_f276322eb5eb9f 8,14,72-82
+backend/src/fleet_rlm/http/settings.py
+  h_f276322eb5eb9f 11,86-89
+backend/src/fleet_rlm/http/turn/state.py
+  h_f276322eb5eb9f 230-231
+backend/src/fleet_rlm/llm/__init__.py
+  h_f276322eb5eb9f 47
+backend/src/fleet_rlm/llm/resolution.py
+  h_f276322eb5eb9f 9,17,46-49,51-57
+backend/tests/test_providers.py
+  h_f276322eb5eb9f 1226-1237
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7c2e981ab1a1217fb427182338b8b5bff429b451",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
