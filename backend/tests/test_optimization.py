@@ -22,6 +22,7 @@ from uuid import uuid4
 import dspy
 import pytest
 from dspy import AdapterParseError
+from dspy.lm15 import Message, Response, Usage
 from dspy.utils.dummies import DummyLM
 from fastapi import HTTPException
 from pydantic import SecretStr, ValidationError
@@ -247,6 +248,110 @@ def test_rubric_judge_retries_once_on_parse_error_and_falls_back(monkeypatch) ->
     )
     assert (score, passed) == (0.0, False)
     assert "Judge output could not be parsed" in notes
+
+
+def _raw_json_lm(payloads: list[str]) -> tuple[dspy.LM, list[int]]:
+    calls = [0]
+
+    class Engine:
+        def complete(self, request):
+            payload = payloads[calls[0]]
+            calls[0] += 1
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(payload),
+                finish_reason="stop",
+                usage=Usage(),
+            )
+
+    return (
+        dspy.LM(model="openai/judge", model_type="chat", cache=False, engine=Engine()),
+        calls,
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw_score", "expected", "passed"),
+    [("0", 0.0, False), ("0.8", 0.8, True), ("1", 1.0, True), ('"0.8"', 0.8, True)],
+)
+def test_rubric_accepts_valid_scores_in_one_call(raw_score: str, expected: float, passed: bool):
+    lm, calls = _raw_json_lm([f'{{"critique": "Checked", "score": {raw_score}}}'])
+    verifier = datasets.RubricVerifier(type="rubric", required_facts=["evidence"])
+    score, ok, notes = judge.verify_rubric(
+        dspy.Example(task="Task"), verifier, "Ref", "evidence", lm
+    )
+    assert (score, ok) == (expected, passed)
+    assert isinstance(score, float)
+    assert calls == [1]
+    assert "Checked" in notes
+
+
+@pytest.mark.parametrize("bad_score", ["true", "false", "-0.1", "40", '"40"', "NaN", "Infinity"])
+def test_rubric_rejects_invalid_scores_through_dspy_adapter(bad_score: str):
+    lm, calls = _raw_json_lm(
+        [
+            f'{{"critique": "Bad", "score": {bad_score}}}',
+            '{"critique": "Good", "score": 0.8}',
+        ]
+    )
+    verifier = datasets.RubricVerifier(type="rubric", required_facts=["evidence"])
+    gold = dspy.Example(task="Task")
+    score, passed, notes = judge.verify_rubric(gold, verifier, "Ref", "evidence", lm)
+    assert (score, passed) == (0.8, True)
+    assert calls == [2]
+    assert "Good" in notes
+
+
+def test_rubric_retry_exhaustion_guards_and_forbidden_claims():
+    gold = dspy.Example(task="Task")
+    verifier = datasets.RubricVerifier(
+        type="rubric",
+        required_facts=["fact-a"],
+        required_urls=["https://example.com/a"],
+        forbidden_claims=["fabricated"],
+    )
+
+    # Malformed JSON followed by an out-of-range score exhausts the single retry.
+    lm_fail, fail_calls = _raw_json_lm(["not json", '{"critique": "High", "score": 40}'])
+    score, passed, notes = judge.verify_rubric(
+        gold, verifier, "Ref", "fact-a https://example.com/a", lm_fail
+    )
+    assert (score, passed) == (0.0, False)
+    assert fail_calls == [2]
+    assert "Judge output could not be parsed" in notes
+
+    # One of two guards met scales the judge score by 0.5 and fails the check.
+    lm_partial, partial_calls = _raw_json_lm(['{"critique": "Full", "score": 1}'])
+    score, passed, notes = judge.verify_rubric(gold, verifier, "Ref", "fact-a only", lm_partial)
+    assert (score, passed) == (0.5, False)
+    assert isinstance(score, float)
+    assert partial_calls == [1]
+    assert "Missing required URLs" in notes
+
+    # Zero guards met skips the judge entirely.
+    lm_unused, unused_calls = _raw_json_lm(['{"critique": "Unused", "score": 1}'])
+    score, passed, notes = judge.verify_rubric(gold, verifier, "Ref", "unrelated", lm_unused)
+    assert (score, passed) == (0.0, False)
+    assert unused_calls == [0]
+    assert "Missing required facts" in notes
+
+    # Matching a forbidden claim skips the judge entirely.
+    score, passed, notes = judge.verify_rubric(
+        gold, verifier, "Ref", "fact-a https://example.com/a fabricated", lm_unused
+    )
+    assert (score, passed) == (0.0, False)
+    assert unused_calls == [0]
+    assert "matched forbidden claim" in notes
+
+    # A rubric with no guards still invokes the judge.
+    lm_open, open_calls = _raw_json_lm(['{"critique": "Solid", "score": 0.8}'])
+    score, passed, notes = judge.verify_rubric(
+        gold, datasets.RubricVerifier(type="rubric"), "Ref", "answer", lm_open
+    )
+    assert (score, passed) == (0.8, True)
+    assert open_calls == [1]
+    assert "Solid" in notes
 
 
 EXACT_MODEL = "typesafe:jev-1.14.0"

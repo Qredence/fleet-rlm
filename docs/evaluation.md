@@ -80,9 +80,13 @@ and upload the file again.
 - **Agent.** The case's [verifier](../backend/src/fleet_rlm/datasets/verifiers.py) decides how
   correct the answer is: `exact`, `json` with numeric tolerances, `fact_checklist`, `rubric`
   (judged by the model) or `artifact`, which opens the files the agent made. A wrong answer
-  scores 0. Reaching the step limit multiplies the score by 0.75. Each Python error costs 0.05
-  (0.15 at most), each repeated page 0.05 (0.10 at most), and going over the expected number of
-  steps 0.05.
+  scores 0. `rubric` requires a strict finite float in `[0, 1]` through DSPy's JSON adapter:
+  booleans, out-of-range values and nonfinite numbers are rejected and share the single retry
+  allowance before scoring `0.0`, while forbidden claims or zero matching required facts/URLs
+  skip the judge call and score `0.0`. Do not compare rubric scores against reports produced
+  under earlier clamping rules; rescore both sides before claiming an improvement. Reaching the
+  step limit multiplies the score by 0.75. Each Python error costs 0.05 (0.15 at most), each
+  repeated page 0.05 (0.10 at most), and going over the expected number of steps 0.05.
 - **Skill selector.** F1 over the chosen skills. Choosing a forbidden skill scores 0.
 - **Memory gate.** The decision to save (0.4), then the action (0.6).
 

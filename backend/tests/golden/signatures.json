@@ -376,6 +376,8 @@
       "score": {
         "desc": "Numeric quality score between 0.0 and 1.0.",
         "type": {
+          "maximum": 1,
+          "minimum": 0,
           "type": "number"
         },
         "criteria": {}
