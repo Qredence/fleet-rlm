@@ -138,10 +138,7 @@ async def _prepare_turn(
             nonlocal admitted
             admitted = _project_skills(registry, pinned, policy, settings)
 
-        margin = min(
-            max(5.0, runtime.settings.turn_cancel_grace_seconds + 2.0),
-            max(0.0, runtime.settings.stale_run_timeout_seconds - 0.1),
-        )
+        margin = max(5.0, runtime.settings.turn_cancel_grace_seconds + 2.0)
         deadline = (
             asyncio.get_running_loop().time() + runtime.settings.stale_run_timeout_seconds - margin
         )

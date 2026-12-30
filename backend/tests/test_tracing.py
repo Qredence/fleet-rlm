@@ -573,7 +573,8 @@ async def test_media_types_and_lm15_parts_redact_without_base64_leakage():
     )
     with pytest.raises(dspy.LMTimeoutError), lm_activity.models("primary"):
         failing_lm("hi")
-    assert lm_activity.close(timed_out=False)[0]["error"] == "timeout"
+    closed_rows = lm_activity.close(timed_out=False)
+    assert closed_rows[0]["error"] == "timeout"
 
 
 async def test_refine_turn_uses_redacted_mlflow_trace_and_disables_history(

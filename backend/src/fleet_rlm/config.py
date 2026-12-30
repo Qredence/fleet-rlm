@@ -403,6 +403,12 @@ class Settings(BaseSettings):
             )
 
     @model_validator(mode="after")
+    def validate_turn_budget(self) -> "Settings":
+        if self.stale_run_timeout_seconds < self.turn_cancel_grace_seconds + 2 + 5:
+            raise ValueError("Reserve 5 seconds for execution after cancellation grace and cleanup")
+        return self
+
+    @model_validator(mode="after")
     def require_shared_credentials(self) -> "Settings":
         if self.neon_auth_jwks_url and not self.neon_auth_base_url:
             raise ValueError("NEON_AUTH_JWKS_URL requires NEON_AUTH_BASE_URL")

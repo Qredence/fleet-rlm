@@ -168,10 +168,6 @@ _SIGNED_QUERY = re.compile(
     re.IGNORECASE,
 )
 _DATA_URI = re.compile(r"data:[^,\s]{0,128},[^\s\"'<>]+", re.IGNORECASE)
-_CUSTOM_TYPE_RE = re.compile(
-    r"<<CUSTOM-TYPE-START-IDENTIFIER>>.*?<<CUSTOM-TYPE-END-IDENTIFIER>>",
-    re.DOTALL,
-)
 _DATA_URI_NL = r"(?:\r?\n|(?:\\r)?\\n)"
 _DATA_URI_LINE_END = rf"""(?=$|[\r\n'"\]}})>]|{_DATA_URI_NL})"""
 _DATA_URI_INLINE_END = rf"""(?=$|[\s,.;:!?'"\]}})>]|{_DATA_URI_NL})"""
@@ -395,11 +391,24 @@ def _model_fields(value: BaseModel) -> dict[str, Any]:
     return items
 
 
+def _omit_custom_types(value: str) -> str:
+    end_marker = "<<CUSTOM-TYPE-END-IDENTIFIER>>"
+    parts = []
+    cursor = 0
+    while (start := value.find("<<CUSTOM-TYPE-START-IDENTIFIER>>", cursor)) != -1:
+        end = value.find(end_marker, start)
+        if end == -1:
+            break
+        parts.extend((value[cursor:start], _OMITTED))
+        cursor = end + len(end_marker)
+    return "".join([*parts, value[cursor:]])
+
+
 def _plain(value: Any, depth: int = 0) -> Any:
     if depth >= _MAX_DEPTH:
         return _OMITTED
     if isinstance(value, str):
-        cleaned = _CUSTOM_TYPE_RE.sub(_OMITTED, value)
+        cleaned = _omit_custom_types(value)
         cleaned = _DATA_URI.sub(_OMITTED, redact_data_uris(cleaned, replacement=_OMITTED))
         return _SIGNED_QUERY.sub(r"\1?[REDACTED]", cleaned)
     if value is None or isinstance(value, (bool, int, float)):

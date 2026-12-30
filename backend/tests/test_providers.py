@@ -1767,6 +1767,12 @@ async def test_open_decision_lm_never_closes_borrowed_ambient_lm(monkeypatch) ->
     assert closed == [owned_lm]
 
 
+def test_turn_budget_reserves_execution_time():
+    with pytest.raises(ValueError, match="5 seconds for execution"):
+        _make_settings(stale_run_timeout_seconds=30, turn_cancel_grace_seconds=28)
+    _make_settings(stale_run_timeout_seconds=30, turn_cancel_grace_seconds=23)
+
+
 def test_build_dspy_lm_accepts_settings_and_detects_neon_jev_gate_models() -> None:
     custom_settings = _make_settings(
         lm_connect_timeout_seconds=6.0,
