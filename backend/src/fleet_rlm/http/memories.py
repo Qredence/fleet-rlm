@@ -20,6 +20,7 @@ from ..auth import Principal
 from ..config import Settings
 from ..db.core import lock_session
 from ..db.projects import assert_project_member, lock_active_project
+from ..llm import is_timeout_error
 from ..runtime import Runtime
 from ..tracing import active_span, record, root_trace
 from .access import AccountDep, PrincipalDep
@@ -433,9 +434,7 @@ async def _run_refinement(
             _record_refinement_error("cancelled", error)
             raise
         except Exception as error:
-            _record_refinement_error(
-                "timeout" if isinstance(error, TimeoutError) else "failed", error
-            )
+            _record_refinement_error("timeout" if is_timeout_error(error) else "failed", error)
             raise
         if active_span() is not None:
             record(mlflow.update_current_trace, tags={"fleet.outcome": "completed"})
@@ -477,9 +476,9 @@ async def refine_turn(
         refined = await _run_refinement(
             runtime, account, keys, effective, turn, run, skills, observations
         )
-    except TimeoutError as error:
-        raise HTTPException(504, "Saving the procedure timed out. Try again.") from error
     except Exception as error:
+        if is_timeout_error(error):
+            raise HTTPException(504, "Saving the procedure timed out. Try again.") from error
         _LOG.warning("Refinement failed for %s (%s)", run.id, type(error).__name__)
         raise HTTPException(502, "Fleet could not save a procedure. Try again.") from error
     if refined is None:

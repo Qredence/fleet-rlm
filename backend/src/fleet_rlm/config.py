@@ -206,6 +206,27 @@ ARTIFACT_LIMITS = {
     "artifact_scan_max_entries",
     "artifact_scan_max_bytes",
 }
+LM_LIMITS = {
+    "lm_connect_timeout_seconds",
+    "lm_read_timeout_seconds",
+    "lm_write_timeout_seconds",
+    "lm_pool_timeout_seconds",
+    "lm_num_retries",
+    "gate_read_timeout_seconds",
+    "gate_num_retries",
+    "turn_cancel_grace_seconds",
+}
+DAYTONA_EXECUTION_INSTRUCTIONS = (
+    "Execute Python in /workspace. Inputs are under /workspace/files. "
+    "Place generated files under /workspace/artifacts and clone repositories under /tmp. "
+    "For high-precision arithmetic, "
+    "prefer gmpy2 (MPFR) or mpmath when available. Prefer preinstalled packages: the "
+    "network is usually blocked. To install a package, run "
+    "'uv pip install --system <package>'; never use pip or python -m pip. "
+    "Keep each Python cell well within the "
+    "execution timeout; once an answer is verified with a trusted library or two independent "
+    "checks, call SUBMIT rather than re-implementing heavy algorithms from scratch."
+)
 
 
 def image_name() -> str:
@@ -300,6 +321,14 @@ class Settings(BaseSettings):
         ),
     )
     decision_model: str = "typesafe:jev-latest"
+    lm_connect_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    lm_read_timeout_seconds: float = Field(default=180.0, gt=0, le=600)
+    lm_write_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    lm_pool_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    lm_num_retries: int = Field(default=1, ge=0, le=5)
+    gate_read_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    gate_num_retries: int = Field(default=0, ge=0, le=3)
+    turn_cancel_grace_seconds: float = Field(default=5.0, gt=0, le=60)
     credentials_encryption_key: SecretStr | None = Field(default=None, repr=False)
     allow_private_llm_endpoints: bool = False
 

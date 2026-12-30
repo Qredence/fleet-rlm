@@ -5,7 +5,7 @@ import os
 import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Annotated, Any, cast
+from typing import Annotated, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -148,12 +148,16 @@ async def open_chat_model(
     effective: Settings,
     override: str | None,
     preference: dict | None = None,
+    *,
+    owned_lms: llm.OwnedLMs | None = None,
 ) -> AsyncGenerator[tuple[dspy.BaseLM, str]]:
     lm, label, owned = await _resolve_chat_model(runtime, account, effective, override, preference)
+    if owned and owned_lms is not None:
+        owned_lms.track(lm)
     try:
         yield lm, label
     finally:
-        if owned:
+        if owned and (owned_lms is None or not owned_lms.is_deferred(lm)):
             await llm.close_lm(lm)
 
 
@@ -219,23 +223,12 @@ async def _registered_chat_model(
     effort: ReasoningEffort | None = None,
     *,
     allow_prompt_cache: bool = True,
+    gate: bool = False,
 ):
     provider, name = await _registered_model(runtime, account, selected)
     spec = await _provider_spec(account, effective, provider)
     role = llm.resolve_provider_role_config(effective, spec, name, reasoning_effort=effort)
-    options: dict[str, Any] = {}
-    if role.reasoning_effort is not None:
-        options["reasoning_effort"] = role.reasoning_effort
-    if not allow_prompt_cache:
-        options["prompt_cache"] = None
-    lm = llm.build_dspy_lm(
-        role.dialect,
-        role.api_mode,
-        role.model,
-        role.api_key,
-        role.base_url,
-        **options,
-    )
+    lm = llm.role_lm(role, settings=effective, gate=gate, allow_prompt_cache=allow_prompt_cache)
     return lm, f"{provider.name} · {name}"
 
 
@@ -253,13 +246,19 @@ async def _resolve_sub_lm(
 
 @asynccontextmanager
 async def open_sub_lm(
-    runtime: Runtime, account: Account, effective: Settings
+    runtime: Runtime,
+    account: Account,
+    effective: Settings,
+    *,
+    owned_lms: llm.OwnedLMs | None = None,
 ) -> AsyncGenerator[dspy.BaseLM]:
     lm, owned = await _resolve_sub_lm(runtime, account, effective)
+    if owned and owned_lms is not None:
+        owned_lms.track(lm)
     try:
         yield lm
     finally:
-        if owned:
+        if owned and (owned_lms is None or not owned_lms.is_deferred(lm)):
             await llm.close_lm(lm)
 
 
@@ -395,7 +394,12 @@ async def _resolve_decision_lm(
     account.require_own_model(effective.decision_model)
     if effective.decision_model.startswith("provider/"):
         lm, _ = await _registered_chat_model(
-            runtime, account, effective, effective.decision_model, allow_prompt_cache=False
+            runtime,
+            account,
+            effective,
+            effective.decision_model,
+            allow_prompt_cache=False,
+            gate=True,
         )
         return lm, True
     if effective.decision_model != runtime.settings.decision_model:

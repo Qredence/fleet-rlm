@@ -28,7 +28,7 @@ from fleet_rlm.config import (
     normalize_neon_ai_gateway_base_url,
 )
 from fleet_rlm.http import models as http_models
-from fleet_rlm.http.turn.state import turn_failure_message
+from fleet_rlm.http.turn.state import is_timeout_error, turn_failure_message
 from fleet_rlm.llm import (
     KEYLESS_API_KEY,
     PROVIDER_DIALECTS,
@@ -559,7 +559,7 @@ def test_gateway_billing_through_dspy(monkeypatch, route, status):
             assert url in message
     else:
         assert llm.extract_gateway_billing_error(caught.value) is None
-        assert message == "Turn failed"
+        assert message == "Workspace model authentication failed. Check provider credentials."
 
 
 async def test_gateway_catalog_filters_disabled_embeddings_and_classifies_roles(
@@ -1392,3 +1392,353 @@ async def test_workspace_settings_crud_validation_and_secret_safety(offline, mon
     rendered = database_urls.text
     assert "fixture-pass" not in rendered
     assert "secret" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("dialect", "model", "base_url", "expected_read", "expected_retries"),
+    [
+        ("openai", "gpt-4.1", None, 180.0, 1),
+        ("anthropic", "claude-sonnet-4-6", None, 180.0, 1),
+        ("gemini", "gemini-2.5-flash", None, 180.0, 1),
+        ("openai_compatible", "gpt-4.1", "https://gateway.invalid/v1", 180.0, 1),
+        ("neon_ai_gateway", "claude-sonnet-4-6", GATEWAY_HOST, 180.0, 1),
+        ("typesafe", "jev-1.14.0", None, 30.0, 0),
+        (None, "typesafe/jev-1.14.0", None, 30.0, 0),
+    ],
+)
+def test_lm_builders_attach_finite_lm15_timeouts_retry_bounds_and_cache(
+    dialect: str | None,
+    model: str,
+    base_url: str | None,
+    expected_read: float,
+    expected_retries: int,
+) -> None:
+    if dialect == "neon_ai_gateway":
+        llm.record_gateway_models(GATEWAY_HOST, [("claude-sonnet-4-6", ["/anthropic/v1/messages"])])
+    lm = build_dspy_lm(dialect, "auto", model, "stub-key", base_url)
+    timeout = lm.kwargs["timeout"]
+    assert isinstance(timeout, dspy.lm15.Timeouts)
+    assert (timeout.connect, timeout.read, timeout.write, timeout.pool) == (
+        10.0,
+        expected_read,
+        30.0,
+        10.0,
+    )
+    assert lm.num_retries == expected_retries
+
+    custom_settings = _make_settings(
+        lm_connect_timeout_seconds=7.0,
+        lm_read_timeout_seconds=95.0,
+        lm_write_timeout_seconds=20.0,
+        lm_pool_timeout_seconds=8.0,
+        lm_num_retries=2,
+        gate_read_timeout_seconds=15.0,
+        gate_num_retries=1,
+    )
+    chat_lm = settings_lm(custom_settings, custom_settings.llm_model)
+    assert chat_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
+        connect=7.0, read=95.0, write=20.0, pool=8.0
+    )
+    assert chat_lm.num_retries == 2
+    gate_lm = llm.resolve_decision_lm(custom_settings)
+    assert gate_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
+        connect=7.0, read=15.0, write=20.0, pool=8.0
+    )
+    assert gate_lm.num_retries == 1
+
+    # Explicit caller overrides still win and partial httpx.Timeout fills missing parts.
+    overridden = build_dspy_lm(
+        "openai",
+        "auto",
+        "gpt-4.1",
+        "stub-key",
+        timeout=httpx.Timeout(None, read=42.0),
+        num_retries=3,
+    )
+    assert overridden.kwargs["timeout"] == dspy.lm15.Timeouts(
+        connect=10.0, read=42.0, write=30.0, pool=10.0
+    )
+    assert overridden.num_retries == 3
+
+    # Invalid explicit timeout values fail fast instead of silently falling back.
+    with pytest.raises(ValueError, match="positive finite"):
+        build_dspy_lm("openai", "auto", "gpt-4.1", "stub-key", timeout=-5.0)
+    with pytest.raises(TypeError, match="timeout must be"):
+        build_dspy_lm("openai", "auto", "gpt-4.1", "stub-key", timeout="30s")
+    with pytest.raises(TypeError, match="timeout must be"):
+        build_dspy_lm("openai", "auto", "gpt-4.1", "stub-key", timeout=True)
+
+    # role_lm normalizes explicit float timeouts and applies chat vs gate bounds consistently.
+    chat_role_lm = llm.role_lm(
+        llm.RoleModelConfig(model="gpt-4.1", dialect="openai", api_key="stub-key", timeout=25.0),
+        settings=custom_settings,
+    )
+    assert chat_role_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
+        connect=7.0, read=25.0, write=20.0, pool=8.0
+    )
+    assert chat_role_lm.num_retries == 2
+    gate_role_lm = llm.role_lm(
+        llm.RoleModelConfig(model="typesafe/jev-1.14.0", api_key="stub-key"),
+        settings=custom_settings,
+        allow_prompt_cache=False,
+    )
+    assert gate_role_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
+        connect=7.0, read=15.0, write=20.0, pool=8.0
+    )
+    assert gate_role_lm.num_retries == 1
+    assert gate_role_lm.kwargs.get("prompt_cache") is None
+
+    # lm15.Timeouts must serialize in dspy.cache keys so optimizer memory caching hits.
+    previous_disk = dspy.cache.enable_disk_cache
+    previous_mem = dspy.cache.enable_memory_cache
+    try:
+        dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=True)
+        cache_key = dspy.cache.cache_key(
+            {"model": chat_lm.model, "timeout": chat_lm.kwargs["timeout"], "messages": ["ping"]}
+        )
+        assert isinstance(cache_key, str) and len(cache_key) == 64
+        dspy.cache.put(
+            {"model": chat_lm.model, "timeout": chat_lm.kwargs["timeout"], "messages": ["ping"]},
+            {"answer": "pong"},
+        )
+        assert dspy.cache.get(
+            {"model": chat_lm.model, "timeout": chat_lm.kwargs["timeout"], "messages": ["ping"]}
+        ) == {"answer": "pong"}
+    finally:
+        dspy.configure_cache(enable_disk_cache=previous_disk, enable_memory_cache=previous_mem)
+
+
+async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
+    monkeypatch,
+) -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    custom_settings = _make_settings(
+        lm_connect_timeout_seconds=6.0,
+        lm_read_timeout_seconds=88.0,
+        lm_write_timeout_seconds=19.0,
+        lm_pool_timeout_seconds=7.0,
+        lm_num_retries=2,
+        gate_read_timeout_seconds=14.0,
+        gate_num_retries=1,
+    )
+    chat_provider = db.LLMProvider(
+        id=UUID("11111111-1111-4111-8111-111111111111"),
+        name="Registered OpenAI",
+        dialect="openai",
+        api_mode="auto",
+        base_url=None,
+        api_key_ciphertext=None,
+        credential_source="explicit",
+        cached_models_json=[],
+    )
+    gate_provider = db.LLMProvider(
+        id=UUID("22222222-2222-4222-8222-222222222222"),
+        name="Registered Jev",
+        dialect="typesafe",
+        api_mode="auto",
+        base_url=None,
+        api_key_ciphertext=None,
+        credential_source="explicit",
+        cached_models_json=[],
+    )
+    providers = {chat_provider.id: chat_provider, gate_provider.id: gate_provider}
+
+    async def fake_get_provider(_sessionmaker, provider_id, *, owner=None):
+        del owner
+        return providers.get(provider_id)
+
+    monkeypatch.setattr(db, "get_llm_provider", fake_get_provider)
+
+    closed: list[dspy.BaseLM] = []
+
+    async def track_close(model: dspy.BaseLM) -> None:
+        closed.append(model)
+
+    monkeypatch.setattr(llm, "close_lm", track_close)
+    monkeypatch.setattr(llm.factory, "close_lm", track_close)
+
+    runtime = SimpleNamespace(
+        settings=custom_settings,
+        sessionmaker=AsyncMock(),
+        lm=dspy.LM("openai/gpt-4o-mini"),
+        sub_lm=dspy.LM("openai/gpt-4o-mini"),
+        decision_lm=dspy.LM("typesafe:jev-1.14.0"),
+    )
+    effective = custom_settings.model_copy(
+        update={
+            "sub_llm_model": f"provider/{chat_provider.id}/gpt-4.1",
+            "decision_model": f"provider/{gate_provider.id}/jev-1.14.0",
+        }
+    )
+
+    # Normal exit closes owned chat, sub, and decision LMs with expected bounds.
+    owned_lms = llm.OwnedLMs()
+    async with http_models.open_chat_model(
+        runtime,  # type: ignore[arg-type]
+        SERVER_ACCOUNT,
+        effective,
+        f"provider/{chat_provider.id}/gpt-4.1",
+        owned_lms=owned_lms,
+    ) as (chat_lm, label):
+        assert label == "Registered OpenAI · gpt-4.1"
+        assert chat_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
+            connect=6.0, read=88.0, write=19.0, pool=7.0
+        )
+        assert chat_lm.num_retries == 2
+        assert owned_lms.is_deferred(chat_lm) is False
+    assert closed == [chat_lm]
+
+    async with http_models.open_sub_lm(
+        runtime,  # type: ignore[arg-type]
+        SERVER_ACCOUNT,
+        effective,
+    ) as sub_lm:
+        assert sub_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
+            connect=6.0, read=88.0, write=19.0, pool=7.0
+        )
+        assert sub_lm.num_retries == 2
+    assert closed[-1] is sub_lm
+
+    async with http_models.open_decision_lm(
+        runtime,  # type: ignore[arg-type]
+        SERVER_ACCOUNT,
+        effective,
+    ) as decision_lm:
+        assert decision_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
+            connect=6.0, read=14.0, write=19.0, pool=7.0
+        )
+        assert decision_lm.num_retries == 1
+        assert decision_lm.kwargs.get("prompt_cache") is None
+    assert closed[-1] is decision_lm
+
+    # Deferred close skips premature close_lm on exit and closes once the worker future finishes.
+    closed.clear()
+    deferred_owned = llm.OwnedLMs()
+    worker_future: asyncio.Future[object] = asyncio.get_running_loop().create_future()
+    async with (
+        http_models.open_chat_model(
+            runtime,  # type: ignore[arg-type]
+            SERVER_ACCOUNT,
+            effective,
+            f"provider/{chat_provider.id}/gpt-4.1",
+            owned_lms=deferred_owned,
+        ) as (deferred_chat, _),
+        http_models.open_sub_lm(
+            runtime,  # type: ignore[arg-type]
+            SERVER_ACCOUNT,
+            effective,
+            owned_lms=deferred_owned,
+        ) as deferred_sub,
+    ):
+        deferred_owned.defer_to(worker_future)
+        assert deferred_owned.is_deferred(deferred_chat)
+        assert deferred_owned.is_deferred(deferred_sub)
+    assert closed == []
+    worker_future.set_result(None)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert closed == [deferred_chat, deferred_sub]
+
+
+def test_turn_failure_message_classifies_all_dspy_lm_errors_and_chains() -> None:
+    def with_arbitrary_cause(err: Exception) -> Exception:
+        err.__cause__ = RuntimeError("underlying transport error")
+        return err
+
+    def wrapped_outer(err: Exception) -> Exception:
+        outer = RuntimeError("outer wrapper")
+        outer.__cause__ = err
+        return outer
+
+    # Billing errors survive wrapped causes across BYOK, admin, and non-admin callers.
+    for bill in (
+        dspy.LMBillingError("402"),
+        with_arbitrary_cause(dspy.LMBillingError("402")),
+        wrapped_outer(dspy.LMBillingError("402")),
+    ):
+        assert "billing reasons" in turn_failure_message(bill, "m", own_keys=True)
+        assert "Billing failed while using m." in turn_failure_message(bill, "m", is_admin=True)
+        assert "Contact your administrator" in turn_failure_message(
+            bill, "m", is_admin=False
+        ) or "contact your administrator" in turn_failure_message(bill, "m", is_admin=False)
+
+    # Auth errors across BYOK, admin, and non-admin callers.
+    for auth in (
+        dspy.LMAuthError("401 sk-secret-token-1234567890"),
+        with_arbitrary_cause(dspy.LMAuthError("401")),
+    ):
+        assert (
+            turn_failure_message(auth, "m", own_keys=True)
+            == "Your model provider rejected your key. Replace it in Settings."
+        )
+        assert (
+            turn_failure_message(auth, "m", is_admin=True)
+            == "Workspace model authentication failed. Check provider credentials."
+        )
+        assert (
+            turn_failure_message(auth, "m", is_admin=False)
+            == "Workspace model authentication failed. Contact your administrator."
+        )
+
+    # Rate limit with and without retry_after.
+    assert (
+        turn_failure_message(
+            with_arbitrary_cause(dspy.LMRateLimitError("429", retry_after=12.1)), "m"
+        )
+        == "Model rate limit reached. Retry in 13s."
+    )
+    assert (
+        turn_failure_message(dspy.LMRateLimitError("429"), "m")
+        == "Model rate limit reached. Please retry shortly."
+    )
+
+    # Context window, unsupported model, unsupported feature, timeout, server/stream errors.
+    assert (
+        turn_failure_message(
+            with_arbitrary_cause(dspy.ContextWindowExceededError(message="full")), "m"
+        )
+        == "The conversation or input exceeded this model's context window. "
+        "Start a new thread or reduce selected files."
+    )
+    assert (
+        turn_failure_message(with_arbitrary_cause(dspy.LMUnsupportedModelError("404")), "m")
+        == "The selected model is unavailable on this provider. Choose another model."
+    )
+    assert (
+        turn_failure_message(with_arbitrary_cause(dspy.LMUnsupportedFeatureError("no audio")), "m")
+        == "The selected model does not support a feature required for this turn. "
+        "Choose another model."
+    )
+    lm_timeout = with_arbitrary_cause(dspy.LMTimeoutError("timed out"))
+    assert is_timeout_error(lm_timeout) is True
+    assert is_timeout_error(wrapped_outer(lm_timeout)) is True
+    assert is_timeout_error(httpx.ReadTimeout("socket timed out")) is True
+    assert is_timeout_error(dspy.LMLockTimeoutError("lock timeout")) is True
+    assert is_timeout_error(ExceptionGroup("batch", [lm_timeout])) is True
+    assert turn_failure_message(lm_timeout, "m") == "Turn timed out"
+    for temp in (
+        with_arbitrary_cause(dspy.LMServerError("503")),
+        with_arbitrary_cause(dspy.LMStreamAssemblyError("truncated")),
+        with_arbitrary_cause(dspy.LMTransportError("connection reset")),
+    ):
+        assert (
+            turn_failure_message(temp, "m")
+            == "The model provider encountered a temporary error. Please retry."
+        )
+
+    # SandboxStartupError chained with TimeoutError must preserve Daytona guidance, not timeout.
+    from fleet_rlm.http.dependencies import WORKSPACE_STARTUP_HELP
+    from fleet_rlm.interpreter import SandboxStartupError
+
+    startup_timeout = SandboxStartupError("Daytona startup timed out")
+    startup_timeout.__cause__ = TimeoutError("create timed out")
+    assert turn_failure_message(startup_timeout, "m", own_keys=False) == WORKSPACE_STARTUP_HELP
+    assert "Daytona account" in turn_failure_message(startup_timeout, "m", own_keys=True)
+
+    # Secret scrubbing protects primary_model if it ever contained a token.
+    scrubbed = turn_failure_message(
+        dspy.LMBillingError("402"), "sk-live-secret-1234567890abcdef", is_admin=True
+    )
+    assert "sk-live-secret" not in scrubbed and "[REDACTED]" in scrubbed

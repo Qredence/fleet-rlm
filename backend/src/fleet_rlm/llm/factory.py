@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import math
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import suppress
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -122,6 +125,40 @@ def parse_provider_model(value: object) -> tuple[UUID, str] | None:
     raise ValueError("Select a valid provider and model")
 
 
+_PENDING_LM_CLOSES: set[asyncio.Task[None]] = set()
+_TIMEOUT_ERROR_TYPES = (
+    TimeoutError,
+    dspy.LMTimeoutError,
+    dspy.lm15.TimeoutError,
+    dspy.LMLockTimeoutError,
+    dspy.lm15.LockTimeoutError,
+    httpx.TimeoutException,
+)
+
+
+def iter_error_chain(error: BaseException) -> Iterator[BaseException]:
+    """Yield every exception reachable via __cause__, __context__, or ExceptionGroup."""
+    seen: set[int] = set()
+    stack: list[BaseException] = [error]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+        if isinstance(current, BaseExceptionGroup):
+            stack.extend(reversed(current.exceptions))
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        elif not current.__suppress_context__ and current.__context__ is not None:
+            stack.append(current.__context__)
+
+
+def is_timeout_error(error: BaseException) -> bool:
+    """Return True if any exception in the chain or group is a timeout error."""
+    return any(isinstance(item, _TIMEOUT_ERROR_TYPES) for item in iter_error_chain(error))
+
+
 async def close_lm(model: dspy.BaseLM) -> None:
     """Release an owned LM's async or sync HTTP pool."""
     aclose = getattr(model, "aclose", None)
@@ -131,6 +168,53 @@ async def close_lm(model: dspy.BaseLM) -> None:
     close = getattr(model, "close", None)
     if callable(close):
         close()
+
+
+async def _close_lm_quietly(model: dspy.BaseLM) -> None:
+    with suppress(Exception):
+        await close_lm(model)
+
+
+def _schedule_lm_close(model: dspy.BaseLM) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is not None and not loop.is_closed() and callable(getattr(model, "aclose", None)):
+        task = loop.create_task(_close_lm_quietly(model))
+        _PENDING_LM_CLOSES.add(task)
+        task.add_done_callback(_PENDING_LM_CLOSES.discard)
+        return
+    close = getattr(model, "close", None)
+    if callable(close):
+        with suppress(Exception):
+            close()
+
+
+class OwnedLMs:
+    """Track request-owned LMs and atomically hand off closing to an orphaned worker."""
+
+    def __init__(self) -> None:
+        self._lms: list[dspy.BaseLM] = []
+        self._deferred = False
+
+    def track(self, lm: dspy.BaseLM) -> None:
+        self._lms.append(lm)
+
+    def is_deferred(self, lm: dspy.BaseLM) -> bool:
+        return self._deferred and any(item is lm for item in self._lms)
+
+    def defer_to(self, worker: asyncio.Future[Any]) -> None:
+        if self._deferred or not self._lms:
+            return
+        self._deferred = True
+        lms = tuple(self._lms)
+
+        def _close_after_worker(_done: asyncio.Future[Any]) -> None:
+            for lm in lms:
+                _schedule_lm_close(lm)
+
+        worker.add_done_callback(_close_after_worker)
 
 
 is_floating_decision_model = is_floating_jev_model
@@ -179,6 +263,86 @@ def _with_native_prompt_cache(lm: dspy.LM) -> dspy.LM:
     return lm.copy(prompt_cache=_PROMPT_CACHE)
 
 
+def _is_gate_model(dialect: str | None, model: str) -> bool:
+    return dialect == "typesafe" or model.lower().startswith(("typesafe:", "typesafe/"))
+
+
+def _default_retries(settings: Settings | None, *, is_gate: bool) -> int:
+    if settings is None:
+        return 0 if is_gate else 1
+    return settings.gate_num_retries if is_gate else settings.lm_num_retries
+
+
+def default_lm_timeout(
+    settings: Settings | None = None, *, gate: bool = False
+) -> dspy.lm15.Timeouts:
+    """Build a JSON-serializable finite 4-component lm15 Timeouts for chat or gate calls."""
+    if settings is None:
+        return dspy.lm15.Timeouts(
+            connect=10.0,
+            read=30.0 if gate else 180.0,
+            write=30.0,
+            pool=10.0,
+        )
+    return dspy.lm15.Timeouts(
+        connect=float(settings.lm_connect_timeout_seconds),
+        read=float(
+            settings.gate_read_timeout_seconds if gate else settings.lm_read_timeout_seconds
+        ),
+        write=float(settings.lm_write_timeout_seconds),
+        pool=float(settings.lm_pool_timeout_seconds),
+    )
+
+
+def _positive_seconds(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(
+            f"timeout must be a positive number of seconds, httpx.Timeout, or lm15.Timeouts, "
+            f"not {type(value).__name__}"
+        )
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise ValueError("timeout must be a positive finite number of seconds")
+    return number
+
+
+def _timeout_part(value: Any, fallback: float | None, default: float) -> float:
+    resolved_fallback = float(fallback) if fallback is not None else default
+    return resolved_fallback if value is None else _positive_seconds(value)
+
+
+def _normalize_timeout(timeout: Any, default: dspy.lm15.Timeouts) -> dspy.lm15.Timeouts:
+    """Ensure every LM receives a finite JSON-serializable 4-component dspy.lm15.Timeouts."""
+    if timeout is None:
+        return default
+    if isinstance(timeout, (httpx.Timeout, dspy.lm15.Timeouts)):
+        return dspy.lm15.Timeouts(
+            connect=_timeout_part(timeout.connect, default.connect, 10.0),
+            read=_timeout_part(timeout.read, default.read, 180.0),
+            write=_timeout_part(timeout.write, default.write, 30.0),
+            pool=_timeout_part(timeout.pool, default.pool, 10.0),
+        )
+    value = _positive_seconds(timeout)
+    pool_default = float(default.pool) if default.pool is not None else 10.0
+    return dspy.lm15.Timeouts(
+        connect=min(default.connect, value),
+        read=value,
+        write=min(default.write, value),
+        pool=min(pool_default, value),
+    )
+
+
+def _apply_lm_bounds(lm_kwargs: dict[str, Any], *, is_gate: bool) -> None:
+    lm_kwargs["timeout"] = _normalize_timeout(
+        lm_kwargs.get("timeout"), default_lm_timeout(gate=is_gate)
+    )
+    lm_kwargs.setdefault("num_retries", _default_retries(None, is_gate=is_gate))
+
+
+def _clean_optional_str(value: str | None) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
 def build_dspy_lm(
     dialect: str | None,
     api_mode: ProviderApiMode,
@@ -201,14 +365,11 @@ def build_dspy_lm(
             ensure_neon_gateway_providers()
         full_model, resolved_model_type = format_model_and_type(dialect, api_mode, model)
     lm_kwargs = {key: value for key, value in kwargs.items() if value is not None}
-
-    resolved_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
-    if resolved_key is not None:
+    if resolved_key := _clean_optional_str(api_key):
         lm_kwargs["api_key"] = resolved_key
-
-    resolved_base = base_url.strip() if isinstance(base_url, str) and base_url.strip() else None
-    if resolved_base is not None:
+    if resolved_base := _clean_optional_str(base_url):
         lm_kwargs["api_base"] = resolved_base
+    _apply_lm_bounds(lm_kwargs, is_gate=_is_gate_model(dialect, full_model))
 
     lm = dspy.LM(full_model, model_type=resolved_model_type, **lm_kwargs)
     return lm if "prompt_cache" in kwargs else _with_native_prompt_cache(lm)
@@ -251,6 +412,7 @@ def resolve_decision_lm(
     current = getattr(dspy.settings, "lm", None)
     if current is not None and getattr(current, "model", None) == settings.decision_model:
         return current
+    timeout = default_lm_timeout(settings, gate=True)
     if route := resolve_env_gateway_route(
         settings, "decision_model", allow_sync_discovery=allow_sync_discovery
     ):
@@ -262,13 +424,20 @@ def resolve_decision_lm(
             api_key=token,
             base_url=compiled_base,
             prompt_cache=None,
+            timeout=timeout,
+            num_retries=settings.gate_num_retries,
         )
-    return dspy.LM(settings.decision_model)
+    return dspy.LM(
+        settings.decision_model,
+        timeout=timeout,
+        num_retries=settings.gate_num_retries,
+    )
 
 
 def settings_lm(
     settings: Settings, name: str, *, reasoning_effort: ReasoningEffort | None = None
 ) -> dspy.LM:
+    timeout = default_lm_timeout(settings, gate=False)
     if route := resolve_env_gateway_route(settings, "llm_model", name):
         route_model, resolved_mode, compiled_base, token = route
         return build_dspy_lm(
@@ -277,11 +446,17 @@ def settings_lm(
             route_model,
             api_key=token,
             base_url=compiled_base,
+            timeout=timeout,
+            num_retries=settings.lm_num_retries,
             **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
         )
     # An explicit key, even an empty one, stops DSPy from reading provider environment keys.
     api_key = settings.llm_api_key_value
-    options: dict[str, Any] = {"api_key": api_key}
+    options: dict[str, Any] = {
+        "api_key": api_key,
+        "timeout": timeout,
+        "num_retries": settings.lm_num_retries,
+    }
     if reasoning_effort is not None:
         options["reasoning_effort"] = reasoning_effort
     if settings.llm_base_url:
@@ -296,13 +471,28 @@ def settings_lm(
     return _with_native_prompt_cache(dspy.LM(name, **options))
 
 
-def role_lm(spec: RoleModelConfig) -> dspy.LM:
+def role_lm(
+    spec: RoleModelConfig,
+    *,
+    settings: Settings | None = None,
+    gate: bool = False,
+    allow_prompt_cache: bool = True,
+) -> dspy.LM:
+    is_gate = gate or _is_gate_model(spec.dialect, spec.model)
+    default_timeout = default_lm_timeout(settings, gate=is_gate)
+    retries = _default_retries(settings, is_gate=is_gate)
+    extra: dict[str, Any] = {}
+    if spec.reasoning_effort:
+        extra["reasoning_effort"] = spec.reasoning_effort
+    if not allow_prompt_cache:
+        extra["prompt_cache"] = None
     return build_dspy_lm(
         spec.dialect,
         spec.api_mode,
         spec.model,
         api_key=spec.api_key,
         base_url=spec.base_url,
-        timeout=spec.timeout,
-        **({"reasoning_effort": spec.reasoning_effort} if spec.reasoning_effort else {}),
+        timeout=_normalize_timeout(spec.timeout, default_timeout),
+        num_retries=retries,
+        **extra,
     )

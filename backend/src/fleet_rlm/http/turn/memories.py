@@ -12,7 +12,7 @@ import dspy
 import mlflow
 
 from ... import db as store
-from ... import memory
+from ... import llm, memory
 from ...activity import RunActivity
 from ...runtime import Runtime
 from ...tracing import active_span, record, root_trace
@@ -67,10 +67,7 @@ async def consolidate_turn(
             await _consolidate_memory(runtime, turn, answer, memories)
 
     try:
-        async with asyncio.timeout(_MEMORY_EXECUTION_SECONDS):
-            await asyncio.create_task(consolidate(), context=Context())
-    except TimeoutError:
-        _LOG.warning("Memory consolidation timed out for turn %s", turn.run_id)
+        await asyncio.create_task(consolidate(), context=Context())
     finally:
         runtime.memory_semaphore.release()
 
@@ -104,6 +101,16 @@ async def _save_memory(runtime: Runtime, turn: Turn, candidate: memory.MemoryCan
         _LOG.info("Skipped a project memory update outside session %s", turn.session_id)
 
 
+def _record_consolidation_error(outcome: str, error: BaseException) -> None:
+    if active := active_span():
+        record(active.set_status, "ERROR")
+        record(active.set_attribute, "error.type", type(error).__name__)
+        record(
+            mlflow.update_current_trace,
+            tags={"fleet.outcome": outcome, "fleet.error.stage": "memory"},
+        )
+
+
 async def _consolidate_memory(
     runtime: Runtime,
     turn: Turn,
@@ -112,48 +119,52 @@ async def _consolidate_memory(
 ) -> None:
     answer = store.transcript_value(answer)
     try:
-        effective = await effective_settings(runtime, turn.account, turn.settings_snapshot)
-        async with runtime.sessionmaker() as db:
-            versions = await store.active_versions(db, "memory")
-            candidates = await store.search_memories(
-                db,
-                f"{turn.prompt}\n{answer}",
-                project_id=turn.project_id,
-                limit=3,
-                include_unapproved=True,
-                include_global=False,
-            )
-        merged = memory_context(candidates)
-        seen_ids = {item["id"] for item in merged}
-        for item in memories:
-            # Include retrieved global facts as read-only deduplication context so the gate
-            # skips facts already covered globally; consolidate_memory forbids updating them.
-            if item["id"] not in seen_ids:
-                merged.append(item)
-                seen_ids.add(item["id"])
-        async with (
-            open_sub_lm(runtime, turn.account, effective) as sub_lm,
-            open_decision_lm(runtime, turn.account, effective) as decision_lm,
-        ):
-            await memory.consolidate_memory(
-                effective,
-                turn.prompt,
-                answer,
-                merged[:3],
-                on_save=functools.partial(_save_memory, runtime, turn),
-                sub_lm=sub_lm,
-                decision_lm=decision_lm,
-                state=versions.get("memory"),
-            )
+        async with asyncio.timeout(_MEMORY_EXECUTION_SECONDS):
+            effective = await effective_settings(runtime, turn.account, turn.settings_snapshot)
+            async with runtime.sessionmaker() as db:
+                versions = await store.active_versions(db, "memory")
+                candidates = await store.search_memories(
+                    db,
+                    f"{turn.prompt}\n{answer}",
+                    project_id=turn.project_id,
+                    limit=3,
+                    include_unapproved=True,
+                    include_global=False,
+                )
+            merged = memory_context(candidates)
+            seen_ids = {item["id"] for item in merged}
+            for item in memories:
+                # Include retrieved global facts as read-only deduplication context so the gate
+                # skips facts already covered globally; consolidate_memory forbids updating them.
+                if item["id"] not in seen_ids:
+                    merged.append(item)
+                    seen_ids.add(item["id"])
+            async with (
+                open_sub_lm(runtime, turn.account, effective) as sub_lm,
+                open_decision_lm(runtime, turn.account, effective) as decision_lm,
+            ):
+                await memory.consolidate_memory(
+                    effective,
+                    turn.prompt,
+                    answer,
+                    merged[:3],
+                    on_save=functools.partial(_save_memory, runtime, turn),
+                    sub_lm=sub_lm,
+                    decision_lm=decision_lm,
+                    state=versions.get("memory"),
+                )
+    except asyncio.CancelledError as error:
+        _record_consolidation_error("cancelled", error)
+        raise
     except Exception as error:
-        _LOG.warning("Memory consolidation failed for %s (%s)", turn.run_id, type(error).__name__)
-        if active := active_span():
-            record(active.set_status, "ERROR")
-            record(active.set_attribute, "error.type", type(error).__name__)
-            record(
-                mlflow.update_current_trace,
-                tags={"fleet.outcome": "failed", "fleet.error.stage": "memory"},
+        timed_out = llm.is_timeout_error(error)
+        if timed_out:
+            _LOG.warning("Memory consolidation timed out for turn %s", turn.run_id)
+        else:
+            _LOG.warning(
+                "Memory consolidation failed for %s (%s)", turn.run_id, type(error).__name__
             )
+        _record_consolidation_error("timeout" if timed_out else "failed", error)
     else:
         if active_span() is not None:
             record(mlflow.update_current_trace, tags={"fleet.outcome": "completed"})

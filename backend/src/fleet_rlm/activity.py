@@ -13,6 +13,7 @@ from typing import Literal, TypedDict, Unpack
 import dspy
 from dspy.utils import BaseCallback
 
+from .llm import is_timeout_error
 from .tracing import ModelCallUsage, model_call_usage, payload
 
 
@@ -245,11 +246,12 @@ class RunActivity:
         except asyncio.CancelledError:
             # The turn owns the final interrupted outcome and distinguishes a timeout.
             raise
-        except TimeoutError:
-            self.finish(row_id, "failed", error="timeout")
-            raise
-        except Exception:
-            self.finish(row_id, "failed", error="operation_failed")
+        except Exception as error:
+            self.finish(
+                row_id,
+                "failed",
+                error="timeout" if is_timeout_error(error) else "operation_failed",
+            )
             raise
         else:
             self.finish(row_id, **result)
@@ -313,7 +315,12 @@ class _ModelActivity(BaseCallback):
         self._submodel = submodel
         self._predict: ContextVar[_Predict | None] = ContextVar("activity_predict", default=None)
         self._predicts: dict[str, tuple[_Predict, Token]] = {}
-        self._calls: dict[str, tuple[str | None, ModelCallUsage, Token]] = {}
+        self._calls: dict[
+            str,
+            tuple[
+                str | None, ModelCallUsage, bool, Token[tuple[str, ModelCallUsage] | None] | None
+            ],
+        ] = {}
         self._parses: dict[str, bool] = {}
 
     def _parent(self) -> str | None:
@@ -348,14 +355,20 @@ class _ModelActivity(BaseCallback):
         model = _display_name(instance.model) if isinstance(instance.model, str) else ""
         row_id = self._activity.start("model", parent_id=self._parent(), role=role, model=model)
         if row_id is not None:
-            usage = ModelCallUsage(instance, inputs.get("cache"))
-            self._calls[call_id] = row_id, usage, model_call_usage.set((call_id, usage))
-            usage.__enter__()
+            existing = model_call_usage.get()
+            if existing is not None and existing[0] == call_id:
+                self._calls[call_id] = row_id, existing[1], False, None
+            else:
+                usage = ModelCallUsage(instance, inputs.get("cache"))
+                self._calls[call_id] = row_id, usage, False, None
+                usage.__enter__()
+                token = model_call_usage.set((call_id, usage))
+                self._calls[call_id] = row_id, usage, True, token
 
     def on_lm_end(self, call_id, outputs, exception=None):
         if (call := self._calls.pop(call_id, None)) is None:
             return
-        row_id, usage, token = call
+        row_id, usage, owns_usage, token = call
         try:
             tokens, cached = usage.result(outputs, exception)
             fields: Fields = {"cached": cached}
@@ -366,8 +379,12 @@ class _ModelActivity(BaseCallback):
                     fields["output_tokens"] = tokens["output_tokens"]
             self._end(row_id, exception, **fields)
         finally:
-            usage.__exit__(None, None, None)
-            model_call_usage.reset(token)
+            if owns_usage:
+                try:
+                    usage.__exit__(None, None, None)
+                finally:
+                    if token is not None:
+                        model_call_usage.reset(token)
 
     def on_adapter_parse_start(self, call_id, instance, inputs):
         self._parses[call_id] = isinstance(instance, dspy.XMLAdapter)
@@ -388,5 +405,5 @@ class _ModelActivity(BaseCallback):
         if isinstance(exception, asyncio.CancelledError):
             return
         if exception is not None:
-            fields["error"] = "operation_failed"
+            fields["error"] = "timeout" if is_timeout_error(exception) else "operation_failed"
         self._activity.finish(row_id, "completed" if exception is None else "failed", **fields)
