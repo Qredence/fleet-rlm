@@ -1,24 +1,51 @@
-import { useEffect, useRef, type ComponentProps, type ReactNode, type RefObject } from 'react'
+import { Fragment, useEffect, useRef, type ComponentProps, type ReactNode, type RefObject } from 'react'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem,
+  DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger,
 } from './dropdown-menu'
 
-interface MenuItem {
+interface MenuActionItem {
+  kind?: 'item'
   label: string
   icon: ReactNode
   disabled?: boolean
   variant?: 'default' | 'destructive'
   className?: string
+  separatorBefore?: boolean
   /** The item sends focus somewhere else, so it runs once the menu has closed and let go of focus. */
   movesFocus?: boolean
   onSelect: () => void
 }
 
+interface MenuChoiceOption {
+  value: string
+  label: string
+  icon: ReactNode
+  disabled?: boolean
+  className?: string
+  onSelect: () => void
+}
+
+interface MenuSubmenuItem {
+  kind: 'submenu'
+  label: string
+  icon: ReactNode
+  detail?: string
+  disabled?: boolean
+  separatorBefore?: boolean
+  choices: {
+    value: string
+    options: MenuChoiceOption[]
+  }
+}
+
+export type MenuItem = MenuActionItem | MenuSubmenuItem
+
 export type DropdownMenuOptions = Pick<ComponentProps<typeof DropdownMenuContent>, 'align' | 'side' | 'sideOffset' | 'className'> & {
   modal?: boolean
 } & (
   | { items: MenuItem[]; choices?: never }
-  | { items?: never; choices: { value: string; options: Array<MenuItem & { value: string }> } }
+  | { items?: never; choices: { value: string; options: MenuChoiceOption[] } }
 )
 
 type DropdownMenuPopupProps = DropdownMenuOptions & {
@@ -27,6 +54,53 @@ type DropdownMenuPopupProps = DropdownMenuOptions & {
   keyboardStart: 'first' | 'last' | null
   open: boolean
   onOpenChange: (open: boolean) => void
+}
+
+function renderChoices(choices: { value: string; options: MenuChoiceOption[] }) {
+  return (
+    <DropdownMenuRadioGroup value={choices.value}>
+      {choices.options.map(({ label, value, icon, disabled, className, onSelect }) => (
+        <DropdownMenuRadioItem
+          key={value}
+          value={value}
+          disabled={disabled}
+          className={className}
+          onClick={onSelect}
+        >
+          {icon}{label}
+        </DropdownMenuRadioItem>
+      ))}
+    </DropdownMenuRadioGroup>
+  )
+}
+
+function MenuItemNode({ entry, onSchedule }: { entry: MenuItem; onSchedule: (fn: () => void) => void }) {
+  if (entry.kind === 'submenu') {
+    return (
+      <Fragment>
+        {entry.separatorBefore && <DropdownMenuSeparator />}
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger disabled={entry.disabled}>
+            {entry.icon}
+            <span className="flex-1">{entry.label}</span>
+            {entry.detail && <span className="text-xs text-muted-foreground">{entry.detail}</span>}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            {renderChoices(entry.choices)}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      </Fragment>
+    )
+  }
+  const { kind: _kind, label, icon, movesFocus = false, separatorBefore, onSelect, ...props } = entry
+  return (
+    <Fragment>
+      {separatorBefore && <DropdownMenuSeparator />}
+      <DropdownMenuItem {...props} onClick={movesFocus ? () => onSchedule(onSelect) : onSelect}>
+        {icon}{label}
+      </DropdownMenuItem>
+    </Fragment>
+  )
 }
 
 export function DropdownMenuPopup({
@@ -56,21 +130,16 @@ export function DropdownMenuPopup({
         if (!next && event.target instanceof Node && anchor.current?.contains(event.target)) return
         onOpenChange(next)
       }}
-      onOpenChangeComplete={() => {
+      onOpenChangeComplete={(nextOpen) => {
+        if (nextOpen) return
         const select = afterClose.current
         afterClose.current = null
         select?.()
       }}
     >
       <DropdownMenuContent {...content} anchor={anchor} aria-labelledby={triggerId} finalFocus={() => afterClose.current ? false : anchor.current} render={<div ref={popup} />}>
-        {choices ? (
-          <DropdownMenuRadioGroup value={choices.value}>
-            {choices.options.map(({ label, value, icon, onSelect }) => (
-              <DropdownMenuRadioItem key={value} value={value} onClick={onSelect}>{icon}{label}</DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        ) : items.map(({ label, icon, movesFocus = false, onSelect, ...props }) => (
-          <DropdownMenuItem key={label} {...props} onClick={movesFocus ? () => { afterClose.current = onSelect } : onSelect}>{icon}{label}</DropdownMenuItem>
+        {choices ? renderChoices(choices) : items.map((entry) => (
+          <MenuItemNode key={entry.label} entry={entry} onSchedule={(fn) => { afterClose.current = fn }} />
         ))}
       </DropdownMenuContent>
     </DropdownMenu>

@@ -12,6 +12,8 @@ import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ThreadOptions } from '@/pages/ProjectPage'
 import { useAccount, usesOwnKeys } from '@/hooks/use-account'
+import { useLastProject } from '@/hooks/use-last-project'
+import { SKILLS_CHANGED_EVENT } from '@/hooks/use-project-knowledge'
 import { useProjects } from '@/hooks/use-projects'
 import { useSessions } from '@/hooks/use-sessions'
 import { useTheme } from '@/hooks/use-theme'
@@ -145,10 +147,10 @@ function Workspace({
 
   useEffect(() => {
     refreshSkills()
-    window.addEventListener('fleet-skills-changed', refreshSkills)
+    window.addEventListener(SKILLS_CHANGED_EVENT, refreshSkills)
     return () => {
       skillsRequest.current?.abort()
-      window.removeEventListener('fleet-skills-changed', refreshSkills)
+      window.removeEventListener(SKILLS_CHANGED_EVENT, refreshSkills)
     }
   }, [refreshSkills])
 
@@ -226,12 +228,16 @@ function Workspace({
   function addInstalledSkill(skill: Skill) {
     setSkills((items) => [...(items ?? []).filter(({ name }) => name !== skill.name), skill]
       .sort((left, right) => left.name.localeCompare(right.name)))
-    refreshSkills()
+    window.dispatchEvent(new Event(SKILLS_CHANGED_EVENT))
   }
 
   const routedProject = projects.projects.find(({ id }) => id === projectRoute?.params.id?.toLowerCase())
   const sessionProject = projects.projects.find(({ id }) => id === session?.project_id)
     ?? (projects.retained?.id === session?.project_id ? projects.retained : undefined)
+  const activeRouteProject = projectRoute ? routedProject : chatRoute ? sessionProject : undefined
+  const newThreadProject = useLastProject(projects.projects, activeRouteProject, {
+    loaded: !projects.loading && !projects.error,
+  })
   const missingProject = Boolean(session?.project_id && !sessionProject)
   const allowedSkills = sessionProject?.skill_allowlist
   // A project thread offers only the Skills its project allows.
@@ -268,6 +274,10 @@ function Workspace({
         sessions={visibleSessions} changing={sessions.changing}
         error={actionError || sessions.listError} running={running} theme={theme} onThemeChange={setTheme}
         onSettings={() => openSettings()}
+        onNewThread={(trigger) => {
+          if (newThreadProject) void createSession(newThreadProject)
+          else openCreateProject(trigger)
+        }}
         projects={projects.projects}
         projectsLoading={projects.loading} projectsError={projects.error}
         createProjectOpen={createProjectOpen}
@@ -295,7 +305,11 @@ function Workspace({
               skillsError={skillsError ? `Skills: ${skillsError}` : ''}
               visible={Boolean(chatRoute)} recentStops={recentStops}
               preferFilesDock={preferFilesDock} setPreferFilesDock={setPreferFilesDock}
-              onActivity={setRunning} onTurnAccepted={refreshSessions} onTurnComplete={onTurnComplete}
+              onActivity={setRunning}
+              onTurnAccepted={() => sessions.clearStoppedAndRefresh(session.id)}
+              onTurnComplete={onTurnComplete}
+              onTurnStopped={() => sessions.markStopped(session.id)}
+              onTurnInactive={refreshSessions}
               onFilesUploaded={refreshSessions} onSkillInstalled={addInstalledSkill}
               settingsOpen={settingsOpen} onChatSettingsChange={(changes) => sessions.update(session.id, changes)}
             />

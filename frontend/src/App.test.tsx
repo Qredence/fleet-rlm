@@ -526,7 +526,8 @@ describe('App auth bootstrap and role routing', () => {
     expect(await screen.findByText('Create your first project')).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'Optimization' })).toBeNull()
 
-    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await user.click(screen.getByRole('button', { name: 'Preferences' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Settings' }))
     const input = await screen.findByLabelText('API Bearer Token')
     await user.clear(input)
     await user.type(input, 'admin-token')
@@ -732,7 +733,8 @@ describe('App auth bootstrap and role routing', () => {
       neonClientMock.signOut.mockImplementation(() => new Promise<void>((resolve) => { confirmSignOut = resolve }))
       renderApp('/memories')
 
-      await user.click(await screen.findByRole('button', { name: 'Sign out' }))
+      await user.click(await screen.findByRole('button', { name: /Alice/ }))
+      await user.click(await screen.findByRole('menuitem', { name: 'Log out' }))
       expect(await screen.findByRole('status', { name: 'Signing out' })).toBeTruthy()
       expect(screen.queryByRole('heading', { name: 'Sign in' })).toBeNull()
       confirmSignOut()
@@ -750,7 +752,8 @@ describe('App auth bootstrap and role routing', () => {
       neonClientMock.signOut.mockRejectedValueOnce(new TypeError('Failed to fetch'))
       renderApp('/')
 
-      await user.click(await screen.findByRole('button', { name: 'Sign out' }))
+      await user.click(await screen.findByRole('button', { name: /Alice/ }))
+      await user.click(await screen.findByRole('menuitem', { name: 'Log out' }))
       expect(await screen.findByText(/You are still signed in on this browser/)).toBeTruthy()
       await user.click(screen.getByRole('button', { name: 'Retry' }))
       expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeTruthy()
@@ -840,9 +843,48 @@ describe('App auth bootstrap and role routing', () => {
       return json([])
     }))
     render(<MemoryRouter><App /></MemoryRouter>)
-    await user.click(await screen.findByRole('button', { name: 'Settings' }))
+    await user.click(await screen.findByRole('button', { name: 'Preferences' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Settings' }))
     await user.type(await screen.findByLabelText('Administrator Token'), 'admin-token')
     await user.click(screen.getByRole('button', { name: 'Apply' }))
     expect(await screen.findByRole('link', { name: 'Optimization' })).toBeTruthy()
+  })
+
+  it('creates a new thread from the sidebar in the last opened project even after visiting non-project pages', async () => {
+    const user = userEvent.setup()
+    const createdProjects: string[] = []
+    const projects = [
+      { id: 'p1', name: 'First', revision: 0, archived_at: null, created_at: '2026-12-15T00:00:00Z', instructions: '', skill_allowlist: null, default_pins: [], policy_version: 0 },
+      { id: 'p2', name: 'Second', revision: 0, archived_at: null, created_at: '2026-12-16T00:00:00Z', instructions: '', skill_allowlist: null, default_pins: [], policy_version: 0 },
+    ]
+    const existingSession = {
+      id: 's1', project_id: 'p1', title: 'Old thread', model_override: null, daytona_sandbox_id: null,
+      deleting: false, created_at: '2026-12-15T00:00:00Z', updated_at: '2026-12-15T00:00:00Z',
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url === '/auth-config') return json(localConfig)
+      if (url === '/api/auth/me') return json({ ...localMe, is_admin: true })
+      if (url === '/api/sessions' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { project_id: string }
+        createdProjects.push(body.project_id)
+        return json({ ...existingSession, id: 's-new', project_id: body.project_id, title: 'New thread' }, 201)
+      }
+      if (url.startsWith('/api/sessions')) return json([existingSession])
+      if (url.startsWith('/api/projects?')) return json(projects)
+      if (url.startsWith('/api/projects/p2/files')) return json({ revision: 0, files: [] })
+      if (url.includes('/chat-model')) return json({ id: 'openai/gpt-5', label: 'GPT-5', efforts: [], effort: null })
+      return json([])
+    }))
+
+    render(<MemoryRouter initialEntries={['/projects/p2']}><App /></MemoryRouter>)
+    await screen.findByRole('textbox', { name: 'Task for the new thread' })
+
+    await user.click(screen.getByRole('link', { name: 'Memories' }))
+    await screen.findByRole('heading', { name: 'Memories' })
+    await user.click(screen.getByRole('button', { name: 'New thread' }))
+
+    await waitFor(() => expect(createdProjects).toEqual(['p2']))
   })
 })
