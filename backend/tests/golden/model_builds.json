@@ -1,0 +1,208 @@
+{
+  "env": {
+    "startup": {
+      "chat": "openai/gpt-4.1 auto retries=1 timeout=10/180/30/10 cached api_key='env-key'",
+      "sub": "anthropic/claude-sonnet-4-6 auto retries=1 timeout=10/180/30/10 cached api_key='env-key'",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached"
+    },
+    "changed": {
+      "chat": [
+        "workspace provider · openai/gpt-4.1",
+        "openai/gpt-4.1 auto retries=1 timeout=10/180/30/10 cached api_key='env-key'"
+      ],
+      "sub": "anthropic/claude-sonnet-4-6 auto retries=1 timeout=10/180/30/10 cached api_key='env-key'",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached",
+      "listed": {
+        "label": "GPT-4.1",
+        "efforts": [],
+        "effort": null
+      }
+    },
+    "optimizer": {
+      "llm_model": "openai/gpt-4.1 auto retries=1 timeout=10/180/30/10 cached api_key='env-key'",
+      "sub_llm_model": "anthropic/claude-sonnet-4-6 auto retries=1 timeout=10/180/30/10 cached api_key='env-key'",
+      "decision_model": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached"
+    }
+  },
+  "env-without-key": {
+    "startup": {
+      "chat": "openai/gpt-4.1 auto retries=1 timeout=10/180/30/10 cached api_key=''",
+      "sub": "anthropic/claude-sonnet-4-6 auto retries=1 timeout=10/180/30/10 cached api_key=''",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached"
+    },
+    "changed": {
+      "chat": [
+        "workspace provider · openai/gpt-4.1",
+        "openai/gpt-4.1 auto retries=1 timeout=10/180/30/10 cached api_key=''"
+      ],
+      "sub": "anthropic/claude-sonnet-4-6 auto retries=1 timeout=10/180/30/10 cached api_key=''",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached",
+      "listed": {
+        "label": "GPT-4.1",
+        "efforts": [],
+        "effort": null
+      }
+    }
+  },
+  "env-custom-address": {
+    "startup": {
+      "chat": "openai/gpt-4.1 chat retries=1 timeout=10/180/30/10 cached api_base='https://models.example/v1' api_key='fleet-keyless'",
+      "sub": "vllm:qwen3 auto retries=1 timeout=10/180/30/10 cached api_base='https://models.example/v1' api_key='fleet-keyless'",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached"
+    },
+    "changed": {
+      "chat": [
+        "models.example · openai/gpt-4.1",
+        "openai/gpt-4.1 chat retries=1 timeout=10/180/30/10 cached api_base='https://models.example/v1' api_key='fleet-keyless'"
+      ],
+      "sub": "vllm:qwen3 auto retries=1 timeout=10/180/30/10 cached api_base='https://models.example/v1' api_key='fleet-keyless'",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached",
+      "listed": {
+        "label": "GPT-4.1",
+        "efforts": [],
+        "effort": null
+      }
+    },
+    "optimizer": {
+      "llm_model": "openai/gpt-4.1 chat retries=1 timeout=10/180/30/10 cached api_base='https://models.example/v1' api_key='fleet-keyless'",
+      "sub_llm_model": "vllm:qwen3 auto retries=1 timeout=10/180/30/10 cached api_base='https://models.example/v1' api_key='fleet-keyless'",
+      "decision_model": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached"
+    }
+  },
+  "gateway": {
+    "startup": {
+      "chat": "neon-anthropic:claude-sonnet-4-6 chat retries=1 timeout=10/180/30/10 cached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/anthropic/v1' api_key='gateway-token'",
+      "sub": "neon-responses:gpt-5-4-mini responses retries=1 timeout=10/180/30/10 cached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/openai/v1' api_key='gateway-token'",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/typesafe' api_key='gateway-token'"
+    },
+    "changed": {
+      "chat": [
+        "br-branch-123-api.ai.us-east-2.aws.neon.tech · claude-sonnet-4-6",
+        "neon-anthropic:claude-sonnet-4-6 chat retries=1 timeout=10/180/30/10 cached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/anthropic/v1' api_key='gateway-token'"
+      ],
+      "sub": "neon-responses:gpt-5-4-mini responses retries=1 timeout=10/180/30/10 cached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/openai/v1' api_key='gateway-token'",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/typesafe' api_key='gateway-token'",
+      "listed": {
+        "label": "claude-sonnet-4-6",
+        "efforts": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "effort": "low"
+      }
+    },
+    "optimizer": {
+      "llm_model": "neon-anthropic:claude-sonnet-4-6 chat retries=1 timeout=10/180/30/10 cached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/anthropic/v1' api_key='gateway-token'",
+      "sub_llm_model": "neon-responses:gpt-5-4-mini responses retries=1 timeout=10/180/30/10 cached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/openai/v1' api_key='gateway-token'",
+      "decision_model": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/typesafe' api_key='gateway-token'"
+    }
+  },
+  "saved-openai": {
+    "chats": {
+      "chat": [
+        "openai · gpt-5",
+        "openai:gpt-5 auto retries=1 timeout=10/180/30/10 cached api_key='saved-key'"
+      ],
+      "sub": "openai:gpt-5 auto retries=1 timeout=10/180/30/10 cached api_key='saved-key'",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_key='saved-key'",
+      "listed": {
+        "label": "GPT-5",
+        "efforts": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "effort": "low"
+      }
+    },
+    "optimizer": {
+      "llm_model": "openai:gpt-5 auto retries=1 timeout=10/180/30/10 cached api_key='saved-key'",
+      "sub_llm_model": "openai:gpt-5 auto retries=1 timeout=10/180/30/10 cached api_key='saved-key'",
+      "decision_model": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_key='saved-key'"
+    }
+  },
+  "saved-compatible-without-key": {
+    "chats": {
+      "chat": [
+        "compatible-without-key · org/model",
+        "openai-chat:org/model chat retries=1 timeout=10/180/30/10 cached api_base='https://models.example/v1' api_key='fleet-keyless'"
+      ],
+      "sub": "openai-chat:org/model chat retries=1 timeout=10/180/30/10 cached api_base='https://models.example/v1' api_key='fleet-keyless'",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_key='saved-key'",
+      "listed": {
+        "label": "org/model",
+        "efforts": [],
+        "effort": null
+      }
+    },
+    "optimizer": {
+      "llm_model": "openai-chat:org/model chat retries=1 timeout=10/180/30/10 cached api_base='https://models.example/v1' api_key='fleet-keyless'",
+      "sub_llm_model": "openai-chat:org/model chat retries=1 timeout=10/180/30/10 cached api_base='https://models.example/v1' api_key='fleet-keyless'",
+      "decision_model": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_key='saved-key'"
+    }
+  },
+  "saved-anthropic": {
+    "chats": {
+      "chat": [
+        "anthropic · claude-sonnet-4-6",
+        "anthropic:claude-sonnet-4-6 auto retries=1 timeout=10/180/30/10 cached api_key='saved-key'"
+      ],
+      "sub": "anthropic:claude-sonnet-4-6 auto retries=1 timeout=10/180/30/10 cached api_key='saved-key'",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_key='saved-key'",
+      "listed": {
+        "label": "claude-sonnet-4-6",
+        "efforts": [],
+        "effort": null
+      }
+    },
+    "optimizer": {
+      "llm_model": "anthropic:claude-sonnet-4-6 auto retries=1 timeout=10/180/30/10 cached api_key='saved-key'",
+      "sub_llm_model": "anthropic:claude-sonnet-4-6 auto retries=1 timeout=10/180/30/10 cached api_key='saved-key'",
+      "decision_model": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_key='saved-key'"
+    }
+  },
+  "saved-branch-gateway": {
+    "chats": {
+      "chat": [
+        "branch-gateway · claude-sonnet-4-6",
+        "neon-anthropic:claude-sonnet-4-6 chat retries=1 timeout=10/180/30/10 cached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/anthropic/v1' api_key='gateway-token'"
+      ],
+      "sub": "neon-anthropic:claude-sonnet-4-6 chat retries=1 timeout=10/180/30/10 cached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/anthropic/v1' api_key='gateway-token'",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_key='saved-key'",
+      "listed": {
+        "label": "claude-sonnet-4-6",
+        "efforts": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "effort": "low"
+      }
+    },
+    "optimizer": {
+      "llm_model": "neon-anthropic:claude-sonnet-4-6 chat retries=1 timeout=10/180/30/10 cached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/anthropic/v1' api_key='gateway-token'",
+      "sub_llm_model": "neon-anthropic:claude-sonnet-4-6 chat retries=1 timeout=10/180/30/10 cached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/anthropic/v1' api_key='gateway-token'",
+      "decision_model": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_key='saved-key'"
+    }
+  },
+  "user": {
+    "chats": {
+      "chat": [
+        "openai · gpt-5",
+        "openai:gpt-5 auto retries=1 timeout=10/180/30/10 cached api_base='https://api.openai.com/v1' api_key='saved-key'"
+      ],
+      "sub": "openai:gpt-5 auto retries=1 timeout=10/180/30/10 cached api_base='https://api.openai.com/v1' api_key='saved-key'",
+      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_base='https://api.typesafe.ai' api_key='saved-key'",
+      "listed": {
+        "label": "GPT-5",
+        "efforts": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "effort": "low"
+      }
+    }
+  }
+}
