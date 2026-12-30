@@ -56,7 +56,7 @@ def _judge_rubric(
                 judged = call()
             except AdapterParseError:
                 return 0.0, "Judge output could not be parsed"
-    judge_score = judged.score
+    judge_score = float(judged.score)
     critique = str(getattr(judged, "critique", "") or "").strip()
     return judge_score, critique
 
