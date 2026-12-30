@@ -1,4 +1,7 @@
-.PHONY: help check check-backend check-frontend dev-backend dev-frontend mlflow daytona-image-context
+.PHONY: help check check-backend check-frontend dev-backend dev-frontend neon-branch mlflow daytona-image-context
+
+BRANCH_VARIABLES = FLEET_DATABASE_URL FLEET_DATABASE_DIRECT_URL FLEET_S3_ACCESS_KEY_ID \
+	FLEET_S3_SECRET_ACCESS_KEY FLEET_S3_ENDPOINT_URL FLEET_S3_REGION
 
 help:
 	@echo "Fleet-RLM targets:"
@@ -7,6 +10,7 @@ help:
 	@echo "  make check-frontend Run pnpm lint, typecheck, test, and build"
 	@echo "  make dev-backend    Start FastAPI dev server on port 8000"
 	@echo "  make dev-frontend   Start Vite dev server on port 5173"
+	@echo "  make neon-branch    Create an expiring Neon branch of main for development"
 	@echo "  make mlflow         Start a local MLflow server on 127.0.0.1:5001"
 	@echo "  make daytona-image-context REV=<commit> OUT=<tar>  Archive committed sandbox build inputs"
 
@@ -26,13 +30,22 @@ check-backend: check-hygiene
 check-frontend:
 	cd frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
+# The branch file loads after .env, and an exported variable can't override it.
 dev-backend:
-	cd backend && uv run --locked $(if $(wildcard backend/.env),--env-file .env) \
+ifdef BRANCH
+	@test -f backend/.env.branch || { echo "backend/.env.branch is missing. Run make neon-branch."; exit 1; }
+	@head -n 1 backend/.env.branch
+endif
+	cd backend && $(if $(BRANCH),unset $(BRANCH_VARIABLES) &&) \
+		uv run --locked $(if $(wildcard backend/.env),--env-file .env) $(if $(BRANCH),--env-file .env.branch) \
 		uvicorn fleet_rlm.api:app \
 		--reload --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 15
 
 dev-frontend:
 	cd frontend && pnpm dev --port 5173 --strictPort
+
+neon-branch:
+	cd backend && uv run --locked python ../scripts/neon/dev_branch.py
 
 mlflow:
 	cd backend && uv run --locked mlflow server --host 127.0.0.1 --port 5001 \
