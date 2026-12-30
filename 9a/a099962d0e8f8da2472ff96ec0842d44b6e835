@@ -1,0 +1,51 @@
+backend/src/fleet_rlm/activity.py
+  s_56cbfa4911a087::t_3352b2c1f2e01c 17,318,353-357,362,374
+backend/src/fleet_rlm/agent.py
+  s_56cbfa4911a087::t_fb8639f74671f4 143-144,150,152,159-161,164-168,271,360,364,415-416,572,579
+backend/src/fleet_rlm/api.py
+  s_56cbfa4911a087::t_7222a01b8c2602 77-91,93-96,98-118,120-123
+backend/src/fleet_rlm/http/memories.py
+  s_56cbfa4911a087::t_df07c7e27845a9 25,424,427-428
+backend/src/fleet_rlm/http/models.py
+  s_56cbfa4911a087::t_bed6355076507c 144-157,169,265,419
+backend/src/fleet_rlm/http/turn/execution.py
+  s_56cbfa4911a087::t_8997ad74777104 7,336-341,388
+backend/src/fleet_rlm/http/turn/memories.py
+  s_56cbfa4911a087::t_8b68ce9e6344bf 18,147,157
+backend/src/fleet_rlm/interpreter/code.py
+  s_56cbfa4911a087::t_af8dc78cfb490b 716
+backend/src/fleet_rlm/llm/factory.py
+  s_56cbfa4911a087::t_4989cf7bb3ba0d 10,179-181,267-271,273,280,282-285,302,306-310,312,319
+backend/src/fleet_rlm/rlm/program.py
+  s_56cbfa4911a087::t_f9988e93bb0122 21,117,146-147
+backend/src/fleet_rlm/rlm/telemetry.py
+  s_56cbfa4911a087::t_addc52a986edf4 28,37
+backend/src/fleet_rlm/tracing.py
+  s_56cbfa4911a087::t_16291970128a72 93,95-102,112,114,118,121-122,287-289,291-292,294,298-307,333-338,348-352,354,497-507,679,722-724,734-735,740,743-747,752,775-782,820,906,910-911,915,954-961
+backend/tests/support/models.py
+  s_56cbfa4911a087::t_b0dcb968842927 7-8,15,153-221
+backend/tests/test_agent.py
+  s_56cbfa4911a087::t_feff43c5793f7d 84-88,267,646
+backend/tests/test_chat.py
+  s_56cbfa4911a087::t_92bc5a8e1ae633 32,52-89,598-604,829-830,833,836,839,849,856,861,880-881,885,895,900,907,912,922,925,930,944-945,948,955,966-967,969,974,1045-1046
+backend/tests/test_providers.py
+  s_56cbfa4911a087::t_b365215eab806d 1492-1503,1521-1536
+backend/tests/test_tracing.py
+  s_56cbfa4911a087::t_735e3451d88eb0 8,24,293-294,299-308,310-313,326-328,353,900-901,918
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9aa099962d0e8f8da2472ff96ec0842d44b6e835",
+  "prompts": {},
+  "sessions": {
+    "s_56cbfa4911a087": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "35bad9e4-a16e-4913-955c-56be54eeea34",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
