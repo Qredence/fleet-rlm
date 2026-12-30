@@ -70,54 +70,60 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     try:
         await store.check_schema_revision(engine)
         await store.reap_stale_runs(sessionmaker, settings.stale_run_timeout_seconds)
-        # Never call dspy.configure(...) here: locking the async task owner breaks
-        # mlflow.dspy.autolog()'s background initialization task.
         dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
         skills = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
         turn_semaphore = asyncio.Semaphore(settings.max_concurrent_turns_per_worker)
         await _warm_neon_gateway_catalog(settings)
-        async with AsyncExitStack() as clients:
-            lm = llm.settings_lm(settings, settings.llm_model)
-            clients.push_async_callback(llm.close_lm, lm)
-            sub_lm = llm.settings_lm(settings, settings.sub_llm_model)
-            clients.push_async_callback(llm.close_lm, sub_lm)
-            decision_lm = llm.resolve_decision_lm(settings, allow_sync_discovery=False)
-            clients.push_async_callback(llm.close_lm, decision_lm)
-            storage = clients.enter_context(closing(ObjectStorage(settings)))
-            daytona = await clients.enter_async_context(make_daytona_client(settings))
-            auth_verifier = None
-            if settings.auth_mode == "neon_auth":
-                if settings.neon_auth_jwks_url is None or settings.neon_auth_issuer_origin is None:
-                    raise RuntimeError(
-                        "Neon Auth JWKS URL and issuer must be set in neon_auth mode"
+        with dspy.context(disable_history=True):
+            async with AsyncExitStack() as clients:
+                lm = llm.settings_lm(settings, settings.llm_model)
+                clients.push_async_callback(llm.close_lm, lm)
+                sub_lm = llm.settings_lm(settings, settings.sub_llm_model)
+                clients.push_async_callback(llm.close_lm, sub_lm)
+                decision_lm = llm.resolve_decision_lm(settings, allow_sync_discovery=False)
+                clients.push_async_callback(llm.close_lm, decision_lm)
+                storage = clients.enter_context(closing(ObjectStorage(settings)))
+                daytona = await clients.enter_async_context(make_daytona_client(settings))
+                auth_verifier = None
+                if settings.auth_mode == "neon_auth":
+                    if (
+                        settings.neon_auth_jwks_url is None
+                        or settings.neon_auth_issuer_origin is None
+                    ):
+                        raise RuntimeError(
+                            "Neon Auth JWKS URL and issuer must be set in neon_auth mode"
+                        )
+                    auth_verifier = NeonAuthVerifier(
+                        jwks_url=settings.neon_auth_jwks_url,
+                        issuer_origin=settings.neon_auth_issuer_origin,
+                        admin_user_ids=settings.admin_user_ids,
                     )
-                auth_verifier = NeonAuthVerifier(
-                    jwks_url=settings.neon_auth_jwks_url,
-                    issuer_origin=settings.neon_auth_issuer_origin,
-                    admin_user_ids=settings.admin_user_ids,
+                    clients.push_async_callback(auth_verifier.aclose)
+                runtime = Runtime(
+                    settings=settings,
+                    sessionmaker=sessionmaker,
+                    daytona=daytona,
+                    storage=storage,
+                    skills=skills,
+                    lm=lm,
+                    sub_lm=sub_lm,
+                    decision_lm=decision_lm,
+                    turn_semaphore=turn_semaphore,
+                    tracking_pending=bool(settings.mlflow_tracking_uri),
+                    auth_verifier=auth_verifier,
                 )
-                clients.push_async_callback(auth_verifier.aclose)
-            runtime = Runtime(
-                settings=settings,
-                sessionmaker=sessionmaker,
-                daytona=daytona,
-                storage=storage,
-                skills=skills,
-                lm=lm,
-                sub_lm=sub_lm,
-                decision_lm=decision_lm,
-                turn_semaphore=turn_semaphore,
-                tracking_pending=bool(settings.mlflow_tracking_uri),
-                auth_verifier=auth_verifier,
-            )
-            if runtime.tracking_pending:
-                await clients.enter_async_context(
-                    tracking_client(runtime, optimize_runs.experiment(settings))
+                # LIFO: let orphaned turn workers settle before closing shared runtime LMs.
+                clients.push_async_callback(
+                    runtime.drain_orphaned_workers, settings.turn_cancel_grace_seconds
                 )
-            clients.push_async_callback(optimize_runs.stop_all, runtime.optimizations)
-            app.state.runtime = runtime
-            await sweep_objects(runtime)
-            yield
+                if runtime.tracking_pending:
+                    await clients.enter_async_context(
+                        tracking_client(runtime, optimize_runs.experiment(settings))
+                    )
+                clients.push_async_callback(optimize_runs.stop_all, runtime.optimizations)
+                app.state.runtime = runtime
+                await sweep_objects(runtime)
+                yield
     finally:
         app.state.runtime = None
         await engine.dispose()

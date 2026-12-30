@@ -345,9 +345,13 @@ def trace_uri(trace_store, monkeypatch):
     uri = trace_store
     previous = mlflow.get_tracking_uri()
     mlflow.set_tracking_uri(uri)
+    mlflow.set_experiment(experiment_id="0")
+    mlflow.tracing.reset()
     try:
         yield uri
     finally:
+        mlflow.tracing.reset()
+        mlflow.set_experiment(experiment_id="0")
         mlflow.set_tracking_uri(previous)
 
 

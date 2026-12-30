@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass, field
+from typing import Any
 
 import dspy
 
@@ -35,12 +36,29 @@ class Runtime(Services):
     tracking_pending: bool = False
     auth_verifier: NeonAuthVerifier | None = None
     optimizations: set[asyncio.Task[None]] = field(default_factory=set)
+    _orphan_workers: set[asyncio.Future[Any]] = field(default_factory=set, repr=False)
     memory_semaphore: asyncio.Semaphore = field(init=False)
 
     def __post_init__(self) -> None:
         self.memory_semaphore = asyncio.Semaphore(
             min(4, self.settings.max_concurrent_turns_per_worker)
         )
+
+    @property
+    def orphaned_turn_workers(self) -> int:
+        return len(self._orphan_workers)
+
+    def track_orphaned_worker(self, worker: asyncio.Future[Any]) -> int:
+        """Track a turn worker thread that outlived its cancellation grace period."""
+        self._orphan_workers.add(worker)
+        worker.add_done_callback(self._orphan_workers.discard)
+        return len(self._orphan_workers)
+
+    async def drain_orphaned_workers(self, timeout: float) -> None:
+        """Wait briefly on shutdown so orphaned workers exit before shared LMs close."""
+        pending = tuple(self._orphan_workers)
+        if pending and timeout > 0:
+            await asyncio.wait(pending, timeout=timeout)
 
     @property
     def tracing_enabled(self) -> bool:
