@@ -1,0 +1,22 @@
+backend/pyproject.toml
+  h_f276322eb5eb9f 89-92
+backend/src/fleet_rlm/interpreter/sandbox.py
+  h_f276322eb5eb9f 103,148
+backend/tests/test_agent.py
+  h_f276322eb5eb9f 5,16,38,44,47-48,65,74,1647-1663,1665,1667-1682,1686-1692,1695-1696,1711-1813
+backend/tests/test_operations.py
+  h_f276322eb5eb9f 9,119-123,125-139,142,156-164,179-180,183,194-201,248
+docs/runbooks/operating-fleet-rlm.md
+  h_f276322eb5eb9f 30,155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4b20f08ed63f20ec3c58d4f8d0e93b509fdfe21d",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
