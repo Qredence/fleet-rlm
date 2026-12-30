@@ -160,7 +160,7 @@ function renderWorkspace(api = fakeApi(), scope: {
 } = {}) {
   const user = userEvent.setup()
   const props = {
-    onPublished: vi.fn(), onActivity: vi.fn(), onTurnComplete: vi.fn(), onFilesUploaded: vi.fn(), onSkillInstalled: vi.fn(),
+    onPublished: vi.fn(), onActivity: vi.fn(), onTurnComplete: vi.fn(), onTurnStopped: vi.fn(), onFilesUploaded: vi.fn(), onSkillInstalled: vi.fn(),
   }
   // Stable across renders, as in the app. A new ref would stop the run.
   const recentStops = { current: new Map<string, number>() }
@@ -197,13 +197,17 @@ describe('SessionWorkspace', () => {
     })
   })
 
-  it('renders the saved transcript', async () => {
+  it('renders the saved transcript with Save to project in the assistant footer and no Fleet header', async () => {
     renderWorkspace()
 
     const prompt = await screen.findByRole('article', { name: 'You' })
     const answer = screen.getByRole('article', { name: 'Fleet' })
     expect(await within(prompt).findByText('Summarize the report')).toBeTruthy()
     expect(await within(answer).findByText('The report covers Q3.')).toBeTruthy()
+    expect(answer.querySelector('[data-slot="message-header"]')).toBeNull()
+    const footer = answer.querySelector('[data-slot="message-footer"]')
+    expect(footer).toBeTruthy()
+    expect(within(footer as HTMLElement).getByRole('button', { name: 'Save answer 1 to project as a note' })).toBeTruthy()
   })
 
   it('shows the empty state with the skill hint', async () => {
@@ -278,14 +282,14 @@ describe('SessionWorkspace', () => {
   })
 
   it('sends a prompt, shows run progress, and stops the run', async () => {
-    const { user, onActivity, onTurnComplete, api } = renderWorkspace()
+    const { user, onActivity, onTurnComplete, onTurnStopped, api } = renderWorkspace()
     await screen.findByText('Summarize the report')
 
     await user.type(composer(), 'Find the totals{Enter}')
 
     await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith({ text: 'Find the totals' }, { body: { pinned_skills: [], selected_project_file_ids: [], selected_project_thread_ids: [] } }))
     expect(composer().value).toBe('')
-    expect(screen.getByText('Starting run…')).toBeTruthy()
+    expect(screen.getByText('Starting run…').closest('[data-slot="status-pill"]')).toBeTruthy()
     expect(onActivity).toHaveBeenCalledWith('s1')
 
     chat.emit({
@@ -293,10 +297,11 @@ describe('SessionWorkspace', () => {
       messages: [...chat.messages, { id: 'a2', role: 'assistant', parts: [{ type: 'text', text: 'Totals are 42.' }] }],
     })
     expect(await screen.findByText('Totals are 42.')).toBeTruthy()
-    expect(screen.getByText('Run in progress…')).toBeTruthy()
+    expect(screen.getByText('Run in progress…').closest('[data-slot="status-pill"]')).toBeTruthy()
 
     await user.click(screen.getByRole('button', { name: 'Stop' }))
     expect(chat.stop).toHaveBeenCalledOnce()
+    expect(onTurnStopped).toHaveBeenCalledOnce()
 
     chat.emit({ status: 'ready' })
     stream.createStreamingChat.mock.calls[0][0].onComplete()
@@ -347,7 +352,10 @@ describe('SessionWorkspace', () => {
 
     async function chooseHighEffort(user: ReturnType<typeof userEvent.setup>) {
       await user.click(await screen.findByRole('combobox', { name: 'Model: GPT-5, thinking effort: Low' }))
-      await user.click(await screen.findByRole('button', { name: 'High' }))
+      const effortSlider = await screen.findByRole('slider', { name: 'Thinking effort' })
+      effortSlider.focus()
+      await user.keyboard('{End}')
+      return effortSlider
     }
 
     it('holds sending until the model loads, and reads it again when the window regains focus', async () => {
@@ -375,10 +383,11 @@ describe('SessionWorkspace', () => {
       const { user } = renderWorkspace(fakeApi({ getChatModel }), { onChatSettingsChange })
       await screen.findByText('Summarize the report')
       await user.type(composer(), 'Hello')
-      await chooseHighEffort(user)
+      const effortSlider = await chooseHighEffort(user)
 
       expect(onChatSettingsChange).toHaveBeenCalledWith({ reasoning_override: { model: 'openai/gpt-5', effort: 'high' } })
       await waitFor(() => expect(sendButton().disabled).toBe(true))
+      expect(document.activeElement).toBe(effortSlider)
 
       finishSave(session)
       await waitFor(() => expect(sendButton().disabled).toBe(false))

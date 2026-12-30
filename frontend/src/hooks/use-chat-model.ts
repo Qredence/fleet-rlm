@@ -59,6 +59,9 @@ export function useChatModel({ api, session, visible, settingsOpen, isBusy, onCh
       if ('model_override' in changes) {
         setInfo(undefined)
         setUnavailable(false)
+      } else if ('reasoning_override' in changes) {
+        const nextEffort = changes.reasoning_override?.effort ?? null
+        setInfo((current) => current ? { ...current, effort: nextEffort } : current)
       }
     } catch (failure) {
       setError(errorMessage(failure))

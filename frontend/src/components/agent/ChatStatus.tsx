@@ -1,6 +1,7 @@
+import { CircleAlert, LoaderCircle } from 'lucide-react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { StatusPill } from '@/components/ui/status-pill'
 import type { SessionChat } from '@/hooks/use-session-chat'
 import type { FleetMessage } from '@/lib/messages'
 import { spring } from '@/lib/springs'
@@ -16,13 +17,23 @@ export function ChatError({ chat, modelError, skillsError, projectError, retryDi
   onRetry?: () => void
 }) {
   const { sendError, error } = chat
-  if (!modelError && !sendError && !error && !skillsError && !projectError) return null
+  const message = modelError || sendError || error?.message || skillsError || projectError
+  if (!message) return null
   const refusedModel = (sendError || error?.message)?.includes('Choose another model and retry')
   return (
-    <Alert variant="destructive"><AlertDescription>{modelError || sendError || error?.message || skillsError || projectError}
-      {refusedModel && onRetry && (
-        <Button variant="outline" size="sm" disabled={retryDisabled} onClick={onRetry}>Retry last request with selected model</Button>
-      )}</AlertDescription></Alert>
+    <div role="alert" className="flex justify-center">
+      <StatusPill tone="destructive">
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-left">
+          <CircleAlert aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="min-w-0">{message}</span>
+        </span>
+        {refusedModel && onRetry && (
+          <Button variant="outline" size="xs" disabled={retryDisabled} onClick={onRetry}>
+            Retry last request with selected model
+          </Button>
+        )}
+      </StatusPill>
+    </div>
   )
 }
 
@@ -40,12 +51,12 @@ function runLabel({ preparing, waitingForStop, status }: SessionChat, latestMess
   return 'Run in progress…'
 }
 
-/** Both labels share one grid cell, so the line keeps its height. Only the arriving one is announced. */
+/** Both labels share one grid cell, so the pill keeps its height. Only the arriving one is announced. */
 function RunLabel({ label, starting }: { label: string; starting: boolean }) {
   const present = useIsPresent()
   return (
     <motion.span
-      className="col-start-1 row-start-1 justify-self-start" aria-hidden={present ? undefined : true}
+      className="col-start-1 row-start-1 justify-self-center" aria-hidden={present ? undefined : true}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1, transition: { type: 'tween', duration: spring.fast.duration, ease: 'easeOut' } }}
       exit={{ opacity: 0, transition: { type: 'tween', ...spring.fast.exit, ease: 'easeIn' } }}
@@ -59,10 +70,17 @@ export function RunStatus({ chat, latestMessage }: { chat: SessionChat; latestMe
   if (!chat.active) return null
   const label = runLabel(chat, latestMessage)
   return (
-    <p role="status" className="grid px-1 text-xs text-muted-foreground">
-      <AnimatePresence initial={false}>
-        <RunLabel key={label} label={label} starting={chat.preparing || chat.status === 'submitted'} />
-      </AnimatePresence>
-    </p>
+    <div role="status" className="flex justify-center">
+      <StatusPill tone="neutral">
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />
+          <span className="grid min-w-0">
+            <AnimatePresence initial={false}>
+              <RunLabel key={label} label={label} starting={chat.preparing || chat.status === 'submitted'} />
+            </AnimatePresence>
+          </span>
+        </span>
+      </StatusPill>
+    </div>
   )
 }

@@ -40,12 +40,25 @@ function uniformStepValues(min: number, max: number, step: number): number[] {
   return [...values.filter((value) => value < max), max];
 }
 
+function maxValueChars(
+  min: number,
+  max: number,
+  variant: "pips" | "scrubber",
+  pipSteps: number[],
+  formatValue: (v: number) => string
+): number {
+  const candidates = variant === "pips" && pipSteps.length > 0 ? pipSteps : [min, max];
+  return Math.max(...candidates.map((v) => String(formatValue(v)).length));
+}
+
 // The drag and animation handlers are omitted because rest props spread onto
 // a motion.div, whose own types for those names clash with the DOM ones.
 interface SliderProps
   extends Omit<HTMLAttributes<HTMLDivElement>, "onChange" | "defaultValue" | "onDrag" | "onDragStart" | "onDragEnd" | "onDragOver" | "onAnimationStart"> {
   value: number;
   onChange: (value: number) => void;
+  onValueCommit?: (value: number) => void;
+  onValueCancel?: () => void;
   min?: number;
   max?: number;
   step?: number;
@@ -53,6 +66,8 @@ interface SliderProps
   label?: string;
   formatValue?: (v: number) => string;
   disabled?: boolean;
+  /** Blocks edits visually and functionally while keeping keyboard focus intact (e.g. mid-save). */
+  busy?: boolean;
 }
 
 // A 32px bordered row with the label at the start and the value at the end.
@@ -65,6 +80,8 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
     {
       value,
       onChange,
+      onValueCommit,
+      onValueCancel,
       min = 0,
       max = 100,
       step = 1,
@@ -73,18 +90,19 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
       "aria-label": accessibleLabel = label,
       formatValue = String,
       disabled = false,
+      busy = false,
       className,
       ...props
     },
     ref
   ) => {
-    // The value slot's reserved width, in ch: the longer of the scale's two
-    // ends, since a negative min prints a minus sign max doesn't have.
-    const valueCh = Math.max(String(formatValue(min)).length, String(formatValue(max)).length);
+    const blocked = disabled || busy;
     const containerRef = useRef<HTMLDivElement>(null);
     // Row presses and the scrubber's handle strip track their drags apart.
     const dragging = useRef(false);
+    const dragValueRef = useRef<number | null>(null);
     const handleGrabOffset = useRef<number | null>(null);
+    const handleMoved = useRef(false);
     const [isHovered, setIsHovered] = useState(false);
     const [isPressed, setIsPressed] = useState(false);
     const [isFocused, setIsFocused] = useState(false);
@@ -124,6 +142,7 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
       () => variant === "pips" ? uniformStepValues(min, max, step) : [],
       [min, max, step, variant]
     );
+    const valueCh = maxValueChars(min, max, variant, pipSteps, formatValue);
     const getValueAtFraction = useCallback(
       (fraction: number) => {
         const raw = min + Math.max(0, Math.min(1, fraction)) * (max - min);
@@ -202,11 +221,13 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
           handleX = currentPercent * w;
         }
 
-        // Extend hover bar to container edges at extremes so there's no gap
+        // Extend hover bar to container edges at extremes so there's no gap.
+        // Clamp tooltip center inside the track so compact popups don't clip its ends.
         const edgeX = snappedVal === min ? 0 : snappedVal === max ? w : snappedX;
         const left = Math.min(handleX, edgeX);
         const width = Math.abs(edgeX - handleX);
-        setHoverPreview({ left, width, snappedValue: snappedVal, cursorX: snappedX });
+        const tooltipX = w > 56 ? Math.max(28, Math.min(w - 28, snappedX)) : snappedX;
+        setHoverPreview({ left, width, snappedValue: snappedVal, cursorX: tooltipX });
       },
       [variant, getValueAtFraction, min, max, fillPercent, zeroOffset]
     );
@@ -235,7 +256,7 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
 
     const handlePointerDown = useCallback(
       (e: React.PointerEvent<HTMLDivElement>) => {
-        if (disabled) return;
+        if (blocked) return;
         if (e.pointerType === "mouse" && e.button !== 0) return;
         e.preventDefault();
         dragging.current = true;
@@ -243,21 +264,23 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
         // A press anywhere jumps to the snapped value; the fill springs there
         // on spring.fast.
         const newVal = getValueFromX(e.clientX);
+        dragValueRef.current = newVal;
         onChange(newVal);
-        const newPercent = Math.max(0, Math.min(1, (newVal - min) / (max - min)));
+        const newPercent = max === min ? 0 : Math.max(0, Math.min(1, (newVal - min) / (max - min)));
         animate(fillPercent, newPercent, spring.fast);
         animate(zeroOffset, newVal === min ? zeroTarget : 0, spring.fast);
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       },
-      [disabled, getValueFromX, onChange, fillPercent, zeroOffset, zeroTarget, min, max]
+      [blocked, getValueFromX, onChange, fillPercent, zeroOffset, zeroTarget, min, max]
     );
 
     const handlePointerMove = useCallback(
       (e: React.PointerEvent<HTMLDivElement>) => {
         if (!dragging.current) return;
         const newVal = getValueFromX(e.clientX);
+        dragValueRef.current = newVal;
         onChange(newVal);
-        const newPercent = Math.max(0, Math.min(1, (newVal - min) / (max - min)));
+        const newPercent = max === min ? 0 : Math.max(0, Math.min(1, (newVal - min) / (max - min)));
         // Scrubber: set directly, so the fill stays glued to the cursor.
         // Pips: spring per snap, so each jump between pips eases.
         if (variant === "scrubber") {
@@ -272,16 +295,28 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
 
     // No settle step on release: every move already landed on a snapped value.
     const handlePointerUp = useCallback(() => {
+      const committed = dragging.current ? dragValueRef.current : null;
       dragging.current = false;
+      dragValueRef.current = null;
       setIsPressed(false);
       setHoverPreview(null);
-    }, []);
+      if (committed !== null) onValueCommit?.(committed);
+    }, [onValueCommit]);
+
+    const handlePointerCancel = useCallback(() => {
+      const wasDragging = dragging.current;
+      dragging.current = false;
+      dragValueRef.current = null;
+      setIsPressed(false);
+      setHoverPreview(null);
+      if (wasDragging) onValueCancel?.();
+    }, [onValueCancel]);
 
     // A grab starts at the current value. Keep the offset for the drag so
     // the handle's wider hit area does not move the value on press.
     const handleResizePointerDown = useCallback(
       (e: React.PointerEvent<HTMLDivElement>) => {
-        if (disabled) return;
+        if (blocked) return;
         if (e.pointerType === "mouse" && e.button !== 0) return;
         const rect = containerRef.current?.getBoundingClientRect();
         if (!rect || rect.width <= 0) return;
@@ -289,10 +324,12 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
         e.stopPropagation();
         const percent = max === min ? 0 : (value - min) / (max - min);
         handleGrabOffset.current = e.clientX - rect.left - percent * rect.width;
+        handleMoved.current = false;
+        dragValueRef.current = value;
         setIsPressed(true);
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       },
-      [disabled, value, min, max]
+      [blocked, value, min, max]
     );
 
     const handleResizePointerMove = useCallback(
@@ -300,24 +337,43 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
         const offset = handleGrabOffset.current;
         if (offset === null) return;
         const newVal = getValueFromX(e.clientX - offset);
+        handleMoved.current = true;
+        dragValueRef.current = newVal;
         onChange(newVal);
-        fillPercent.set(Math.max(0, Math.min(1, (newVal - min) / (max - min))));
+        fillPercent.set(max === min ? 0 : Math.max(0, Math.min(1, (newVal - min) / (max - min))));
         animate(zeroOffset, newVal === min ? zeroTarget : 0, spring.fast);
       },
       [getValueFromX, onChange, fillPercent, zeroOffset, zeroTarget, min, max]
     );
 
     const handleResizePointerUp = useCallback(() => {
+      const committed = handleGrabOffset.current !== null && handleMoved.current ? dragValueRef.current : null;
       handleGrabOffset.current = null;
+      handleMoved.current = false;
+      dragValueRef.current = null;
       setIsPressed(false);
       setHoverPreview(null);
-    }, []);
+      if (committed !== null) onValueCommit?.(committed);
+    }, [onValueCommit]);
+
+    const handleResizePointerCancel = useCallback(() => {
+      const wasDragging = handleGrabOffset.current !== null;
+      handleGrabOffset.current = null;
+      handleMoved.current = false;
+      dragValueRef.current = null;
+      setIsPressed(false);
+      setHoverPreview(null);
+      if (wasDragging) onValueCancel?.();
+    }, [onValueCancel]);
 
     const handleRadixChange = useCallback(
       (newValues: number[]) => {
-        onChange(variant === "pips" ? pipSteps[newValues[0]] : newValues[0]);
+        if (blocked) return;
+        const next = variant === "pips" ? pipSteps[newValues[0]] : newValues[0];
+        onChange(next);
+        onValueCommit?.(next);
       },
-      [onChange, variant, pipSteps]
+      [blocked, onChange, onValueCommit, variant, pipSteps]
     );
 
     // Hover or keyboard focus brightens the label and value and grows the
@@ -329,15 +385,15 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
     return (
       <div
         className="relative w-full touch-none"
-        onPointerEnter={() => { if (!disabled) setIsHovered(true); }}
+        onPointerEnter={() => { if (!blocked) setIsHovered(true); }}
         onPointerLeave={() => {
-          if (!disabled) {
+          if (!blocked) {
             setIsHovered(false);
             setHoverPreview(null);
           }
         }}
         onMouseMove={(e) => {
-          if (disabled || dragging.current || handleGrabOffset.current !== null) return;
+          if (blocked || dragging.current || handleGrabOffset.current !== null) return;
           computeHoverPreview(e.clientX);
         }}
       >
@@ -350,7 +406,8 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onLostPointerCapture={handlePointerCancel}
         />
         {/* Hover value tooltip — outside overflow-hidden container */}
         <AnimatePresence>
@@ -390,13 +447,14 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
             ? "flex items-center gap-3 px-4 cursor-ew-resize"
             : "cursor-ew-resize",
           shape.bg,
-          disabled && "opacity-50 pointer-events-none",
+          blocked && "opacity-50 pointer-events-none",
           className
         )}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
         {...props}
       >
         {/* Invisible Base UI Slider for keyboard nav + a11y */}
@@ -418,6 +476,8 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
             <SliderPrimitive.Thumb
               index={0}
               aria-label={accessibleLabel}
+              aria-busy={busy || undefined}
+              aria-disabled={busy || undefined}
               getAriaValueText={variant === "pips" ? () => formatValue(value) : undefined}
               className="block outline-none"
               onFocus={(e) => {
@@ -633,7 +693,8 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
             onPointerDown={handleResizePointerDown}
             onPointerMove={handleResizePointerMove}
             onPointerUp={handleResizePointerUp}
-            onPointerCancel={handleResizePointerUp}
+            onPointerCancel={handleResizePointerCancel}
+            onLostPointerCapture={handleResizePointerCancel}
           />
         )}
       </motion.div>
