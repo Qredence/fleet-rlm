@@ -1,0 +1,26 @@
+.circleci/continue-config.yml
+  h_f276322eb5eb9f 31
+Makefile
+  h_f276322eb5eb9f 28
+backend/pyproject.toml
+  h_f276322eb5eb9f 80
+backend/tests/conftest.py
+  h_f276322eb5eb9f 69-85,130-133
+backend/tests/test_agent.py
+  h_f276322eb5eb9f 1331,1348
+backend/tests/test_tracing.py
+  h_f276322eb5eb9f 603-607
+backend/uv.lock
+  h_f276322eb5eb9f 516-524,607,643,1780-1793
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "54084be6e2983f37b16ca723b2fa6b497ecee330",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
