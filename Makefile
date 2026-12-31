@@ -25,7 +25,7 @@ check-backend: check-hygiene
 		uv run --locked ruff check . && \
 		uv run --locked ruff format --check . && \
 		uv run --locked ty check && \
-		uv run --locked pytest
+		uv run --locked pytest -n auto --maxprocesses=4 --dist worksteal
 
 check-frontend:
 	cd frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build
