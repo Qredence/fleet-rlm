@@ -31,7 +31,7 @@ classifiers = [
 # Caps end at the newest series the checks have run on, so a new series cannot break a release
 # that is already on PyPI. Raise a cap and the lock together.
 dependencies = [
-    "fastapi>=0.165.0,<0.169",
+    "fastapi>=0.165.0,<0.170",
     "uvicorn[standard]>=0.54.0,<0.59",
     "python-multipart>=0.0.34,<0.1",
     "httpx>=0.28.0,<1",
@@ -47,7 +47,7 @@ dependencies = [
     "pydantic-settings>=2.16.3,<3",
     "python-dotenv>=1.2,<2",
     "rich-toolkit>=0.20,<0.21",
-    "typer>=0.29,<0.30",
+    "typer>=0.29,<0.31",
     "pyyaml>=6.0.2,<7",
     "mlflow-skinny>=3.18.0,<3.20",
     "cryptography>=50.0.2,<52",
