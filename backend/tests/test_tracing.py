@@ -600,7 +600,11 @@ async def test_media_types_and_lm15_parts_redact_without_base64_leakage():
 
     lm_activity = RunActivity()
     failing_lm = dspy.BaseLM(
-        model="openai/gpt-4o-mini", model_type="chat", cache=False, engine=TimeoutEngine()
+        model="openai/gpt-4o-mini",
+        model_type="chat",
+        cache=False,
+        num_retries=0,
+        engine=TimeoutEngine(),
     )
     with pytest.raises(dspy.LMTimeoutError), lm_activity.models("primary"):
         failing_lm("hi")

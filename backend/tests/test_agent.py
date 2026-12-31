@@ -1328,7 +1328,7 @@ async def test_timeout_reset_replays_dspy_setup_and_active_skills_while_clearing
     settings, tmp_path
 ):
     sandbox = LocalSandbox(tmp_path)
-    short_settings = settings.model_copy(update={"daytona_exec_timeout_seconds": 1})
+    short_settings = settings.model_copy(update={"daytona_exec_timeout_seconds": 2})
     factory = make_interpreter_factory(sandbox, short_settings, asyncio.get_running_loop())
     write_skill(tmp_path, "audit-check")
     selection = select_skills(
@@ -1345,7 +1345,7 @@ async def test_timeout_reset_replays_dspy_setup_and_active_skills_while_clearing
                     "print(dspy.Predict('question -> answer')(question='before').answer)"
                 ),
             },
-            {"plan": "Trigger timeout reset", "code": "import time\ntime.sleep(3)"},
+            {"plan": "Trigger timeout reset", "code": "import time\ntime.sleep(5)"},
             {
                 "plan": "Verify user var cleared while active_skills and dspy bridge survive",
                 "code": (

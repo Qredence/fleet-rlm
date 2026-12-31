@@ -66,6 +66,23 @@ def bundled_model_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 
 
+@pytest.fixture(autouse=True)
+def no_terminal_color_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Avoid rich_toolkit's 2s /dev/tty OSC color probe timeout in non-interactive tests."""
+    from rich_toolkit.styles import base as rich_base
+
+    monkeypatch.setattr(
+        rich_base,
+        "get_terminal_background_color",
+        lambda default_color="#000000": default_color,
+    )
+    monkeypatch.setattr(
+        rich_base,
+        "get_terminal_text_color",
+        lambda default_color="#FFFFFF": default_color,
+    )
+
+
 _CACHE_UNSET = object()
 
 
@@ -110,6 +127,10 @@ def isolated_settings() -> Settings:
     """Settings for a disposable, migrated Postgres branch. They never read backend/.env."""
     if os.getenv("FLEET_TEST_ISOLATED_DB") != "1":
         pytest.skip("Set FLEET_TEST_ISOLATED_DB=1 and both database URLs of a disposable branch")
+    if os.getenv("PYTEST_XDIST_WORKER"):
+        pytest.fail(
+            "Isolated Postgres tests must run serially (pass -n 0 with FLEET_TEST_ISOLATED_DB=1)"
+        )
     return Settings(  # type: ignore[call-arg]
         _env_file=None,
         daytona_api_key="offline",

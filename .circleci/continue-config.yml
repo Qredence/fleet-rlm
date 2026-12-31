@@ -28,7 +28,7 @@ commands:
           name: Backend tests (pytest)
           command: |
             cd backend
-            uv run --locked pytest --durations=10 -o junit_family=xunit1 --junitxml=../test-results/pytest.xml
+            uv run --locked pytest -n auto --maxprocesses=4 --dist worksteal --durations=10 -o junit_family=xunit1 --junitxml=../test-results/pytest.xml
       - store_test_results:
           path: test-results
 
