@@ -17,11 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
 from fleet_rlm import db as store
-from fleet_rlm.config import WORKSPACE_STARTUP_HELP as WORKSPACE_STARTUP_HELP
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills import SkillRegistry
-from fleet_rlm.workspace_files.paths import safe_component as safe_component
-from fleet_rlm.workspace_files.paths import valid_file_path as valid_file_path
 
 
 def get_runtime(request: Request) -> Runtime:

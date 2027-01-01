@@ -11,9 +11,8 @@ from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from support.workspace import MemoryProviders, public_address
 
-from fleet_rlm import db, llm, optimize_runs
+from fleet_rlm import db, llm, model_access, optimize_runs
 from fleet_rlm.config import Settings
-from fleet_rlm.http import models as http_models
 from fleet_rlm.optimize import programs
 
 GATEWAY = "https://br-branch-123-api.ai.us-east-2.aws.neon.tech"
@@ -139,15 +138,15 @@ async def _chat_models(settings, startup) -> dict:
         settings=startup, sessionmaker=None, lm=None, sub_lm=None, decision_lm=None
     )
     effective = settings
-    async with http_models.open_chat_model(runtime, effective, None) as (lm, label):
+    async with model_access.open_chat_model(runtime, effective, None) as (lm, label):
         chat = [label, _built(lm)]
-    async with http_models.open_sub_lm(runtime, effective) as sub_lm:
+    async with model_access.open_sub_lm(runtime, effective) as sub_lm:
         sub = _built(sub_lm)
-    async with http_models.open_decision_lm(runtime, effective) as decision_lm:
+    async with model_access.open_decision_lm(runtime, effective) as decision_lm:
         decision = _built(decision_lm)
-    listed = await http_models.primary_chat_model(runtime, effective, None)
+    listed = await model_access.primary_chat_model(runtime, effective, None)
     preference = {"model": listed.id, "effort": "low"}
-    async with http_models.open_chat_model(runtime, effective, None, preference) as (
+    async with model_access.open_chat_model(runtime, effective, None, preference) as (
         lm,
         _,
     ):
@@ -244,7 +243,7 @@ async def test_environment_model_builds_cover_keyless_ambient_keys_stale_effort_
         settings=keyless, sessionmaker=None, lm=None, sub_lm=None, decision_lm=None
     )
     # Chat and evaluation must build identical wire model, host, key, timeout, cache, and retries.
-    async with http_models.open_chat_model(
+    async with model_access.open_chat_model(
         runtime,
         keyless,
         "openai/deepseek/deepseek-v4.1-flash",

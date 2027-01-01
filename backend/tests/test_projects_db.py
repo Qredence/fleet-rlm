@@ -897,7 +897,8 @@ async def test_originals_survive_replacement_until_their_thread_is_deleted(proje
         )
         assert t.storage.objects[kept.object.key] == b"30"
 
-    assert (await t.client.delete(t.session)).status_code == 204
+    deleted = await t.client.delete(t.session)
+    assert deleted.status_code == 204
     await sweep(t)
     assert not t.storage.objects
 

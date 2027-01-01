@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from fleet_rlm import db as store
 from fleet_rlm import llm, optimize_runs
-from fleet_rlm.config import Settings
+from fleet_rlm.config import WORKSPACE_STARTUP_HELP, Settings
 from fleet_rlm.db.projects import ProjectError
 from fleet_rlm.http import (
     chat,
@@ -29,7 +29,7 @@ from fleet_rlm.http import (
     skills,
 )
 from fleet_rlm.http.access import WorkspaceAccess, require_auth
-from fleet_rlm.http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, RuntimeDep
+from fleet_rlm.http.dependencies import DbDep, RuntimeDep
 from fleet_rlm.interpreter import DaytonaError, SandboxStartupError, make_daytona_client
 from fleet_rlm.model_access import ModelDiscoveryError
 from fleet_rlm.resources import bundled
