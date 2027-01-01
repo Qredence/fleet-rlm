@@ -6,7 +6,7 @@ from copy import deepcopy
 from typing import Any, cast
 
 import dspy
-from dspy import CodeExecutionError
+from dspy import AdapterParseError, CodeExecutionError
 from dspy_dsml_adapter import DSMLAdapter
 
 from fleet_rlm import llm
@@ -26,16 +26,26 @@ class _AgentAdapter(dspy.XMLAdapter):
 
     def __init__(self):
         super().__init__(use_native_function_calling=True)
-        # Retry an unreadable reply once as JSON, as the XML adapter does.
-        self._dsml = DSMLAdapter(use_json_adapter_fallback=True)
+        self._dsml = DSMLAdapter()
 
     def __call__(self, lm, lm_kwargs, signature, demos, inputs):
-        call = self._dsml if _speaks_dsml(lm) else super().__call__
-        return call(lm, lm_kwargs, signature, demos, inputs)
+        if not _speaks_dsml(lm):
+            return super().__call__(lm, lm_kwargs, signature, demos, inputs)
+        try:
+            return self._dsml(lm, dict(lm_kwargs), signature, demos, inputs)
+        except AdapterParseError:
+            # Ask once more, past the cache. A DeepSeek 4 model ignores the JSON fallback's format.
+            return self._dsml(lm, {**lm_kwargs, "cache": False}, signature, demos, inputs)
 
     async def acall(self, lm, lm_kwargs, signature, demos, inputs):
-        call = self._dsml.acall if _speaks_dsml(lm) else super().acall
-        return await call(lm, lm_kwargs, signature, demos, inputs)
+        if not _speaks_dsml(lm):
+            return await super().acall(lm, lm_kwargs, signature, demos, inputs)
+        try:
+            return await self._dsml.acall(lm, dict(lm_kwargs), signature, demos, inputs)
+        except AdapterParseError:
+            return await self._dsml.acall(
+                lm, {**lm_kwargs, "cache": False}, signature, demos, inputs
+            )
 
 
 def default_agent_adapter() -> dspy.XMLAdapter:

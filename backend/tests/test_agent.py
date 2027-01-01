@@ -657,6 +657,34 @@ async def test_only_deepseek_4_models_are_asked_for_dsml(settings, tmp_path):
     assert "DSML" not in prompts[sub] and "<answer>" in prompts[sub]
 
 
+def test_unreadable_deepseek_4_reply_is_asked_again_in_dsml():
+    dsml = "\uff5cDSML\uff5c"
+    replies = iter(
+        ["print(1)", f'<{dsml}parameter name="code" string="true">print(1)</{dsml}parameter>']
+    )
+    prompts = []
+
+    class Engine:
+        def complete(self, request):
+            prompts.append(request.system or "")
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(next(replies)),
+                finish_reason="stop",
+                usage=Usage(input_tokens=1, output_tokens=1, total_tokens=2),
+            )
+
+    # With the cache on, the retry must not be answered by the reply that did not parse.
+    dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=True)
+    lm = dspy.BaseLM(
+        model="openai/deepseek-v4.1-flash", model_type="chat", cache=True, engine=Engine()
+    )
+    with dspy.context(lm=lm, adapter=default_agent_adapter()):
+        assert dspy.Predict("question -> code")(question="hi").code == "print(1)"
+    assert [dsml in prompt for prompt in prompts] == [True, True]
+
+
 async def test_concurrent_nested_rlms_timeout_reset_never_replays_actions(settings, tmp_path):
     sandbox = LocalSandbox(tmp_path)
     configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 2})
