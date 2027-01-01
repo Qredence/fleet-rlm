@@ -18,7 +18,6 @@ from fleet_rlm.db.models import (
     File,
     Project,
     ProjectFile,
-    ProjectMember,
     Run,
     Session,
     SessionNotFoundError,
@@ -36,27 +35,10 @@ class ProjectError(Exception):
         self.status = status
 
 
-async def assert_project_member(db: AsyncSession, project_id: UUID, user_id: str) -> None:
-    found = await db.scalar(
-        select(ProjectMember.project_id).where(
-            ProjectMember.project_id == project_id,
-            ProjectMember.user_id == user_id,
-        )
-    )
-    if found is None:
-        raise ProjectError("Project not found", 404)
-
-
 async def lock_active_project(
-    db: AsyncSession, project_id: UUID, *, user_id: str, exclusive: bool = False
+    db: AsyncSession, project_id: UUID, *, exclusive: bool = False
 ) -> Project:
-    project = await db.scalar(
-        select(Project)
-        .join(ProjectMember, ProjectMember.project_id == Project.id)
-        .where(Project.id == project_id, ProjectMember.user_id == user_id)
-        # Lock the membership too, so a caller that waited for a transfer rechecks it.
-        .with_for_update(of=(Project, ProjectMember), read=not exclusive)
-    )
+    project = await db.get(Project, project_id, with_for_update={"read": not exclusive})
     if project is None:
         raise ProjectError("Project not found", 404)
     if project.archived_at:
@@ -64,15 +46,11 @@ async def lock_active_project(
     return project
 
 
-async def lock_member(db: AsyncSession, session_id: UUID, *, user_id: str) -> Session:
-    project_id = await db.scalar(
-        select(Session.project_id)
-        .join(ProjectMember, ProjectMember.project_id == Session.project_id)
-        .where(Session.id == session_id, ProjectMember.user_id == user_id)
-    )
+async def lock_member(db: AsyncSession, session_id: UUID) -> Session:
+    project_id = await db.scalar(select(Session.project_id).where(Session.id == session_id))
     if project_id is None:
         raise SessionNotFoundError(session_id)
-    await lock_active_project(db, project_id, user_id=user_id)
+    await lock_active_project(db, project_id)
     session = await lock_session(db, session_id)
     if session.project_id != project_id:
         raise ProjectError("Session membership changed")
@@ -80,16 +58,10 @@ async def lock_member(db: AsyncSession, session_id: UUID, *, user_id: str) -> Se
 
 
 async def edit_project(
-    db: AsyncSession,
-    project_id: UUID,
-    expected: int,
-    name: str | None,
-    archive: bool,
-    *,
-    user_id: str,
+    db: AsyncSession, project_id: UUID, expected: int, name: str | None, archive: bool
 ) -> Project:
     async with db.begin():
-        project = await lock_active_project(db, project_id, user_id=user_id, exclusive=True)
+        project = await lock_active_project(db, project_id, exclusive=True)
         if project.revision != expected:
             raise ProjectError("Project revision changed")
         if archive:
@@ -161,11 +133,10 @@ async def edit_policy(
     expected: int,
     policy: Policy,
     *,
-    user_id: str,
     installed_skills: Collection[str] = (),
 ) -> Project:
     async with db.begin():
-        project = await lock_active_project(db, project_id, user_id=user_id, exclusive=True)
+        project = await lock_active_project(db, project_id, exclusive=True)
         if project.policy_version != expected:
             raise ProjectError("Project instructions changed")
         if installed_skills:
@@ -292,15 +263,10 @@ def _from_thread(file: File, path: str) -> ProjectFile:
 
 
 async def save_file(
-    db: AsyncSession,
-    project_id: UUID,
-    save: Save,
-    answer: StoredObject | None = None,
-    *,
-    user_id: str,
+    db: AsyncSession, project_id: UUID, save: Save, answer: StoredObject | None = None
 ) -> ProjectFile:
     """Share a thread's file, or its stored answer, as a new version of a project path."""
-    project = await lock_active_project(db, project_id, user_id=user_id, exclusive=True)
+    project = await lock_active_project(db, project_id, exclusive=True)
     source = save.source
     if (await lock_session(db, source.session_id)).project_id != project_id:
         raise ProjectError("Source not found", 404)
@@ -318,16 +284,11 @@ async def save_file(
 
 
 async def save_edit(
-    db: AsyncSession,
-    project_id: UUID,
-    file_id: UUID,
-    content: StoredObject,
-    *,
-    user_id: str,
+    db: AsyncSession, project_id: UUID, file_id: UUID, content: StoredObject
 ) -> ProjectFile:
     """Replace the version that the editor opened."""
-    project = await lock_active_project(db, project_id, user_id=user_id, exclusive=True)
-    base = await get_file(db, project_id, file_id, user_id=user_id)
+    project = await lock_active_project(db, project_id, exclusive=True)
+    base = await get_file(db, project_id, file_id)
     file = ProjectFile(path=base.path, object=content, source_kind="edit", source_file_id=base.id)
     return await _add_version(db, project, file, base.id)
 
@@ -348,19 +309,9 @@ async def share_results(
                 await _add_version(db, project, shared, head.id if head is not None else None)
 
 
-async def get_file(
-    db: AsyncSession, project_id: UUID, file_id: UUID, *, user_id: str
-) -> ProjectFile:
-    file = await db.scalar(
-        select(ProjectFile)
-        .join(ProjectMember, ProjectMember.project_id == ProjectFile.project_id)
-        .where(
-            ProjectFile.id == file_id,
-            ProjectFile.project_id == project_id,
-            ProjectMember.user_id == user_id,
-        )
-    )
-    if file is None:
+async def get_file(db: AsyncSession, project_id: UUID, file_id: UUID) -> ProjectFile:
+    file = await db.get(ProjectFile, file_id)
+    if file is None or file.project_id != project_id:
         raise ProjectError("File not found", 404)
     return file
 
@@ -372,14 +323,8 @@ async def catalog(
     path: str | None,
     offset: int,
     limit: int,
-    *,
-    user_id: str,
 ) -> tuple[int, list[ProjectFile]]:
-    project = await db.scalar(
-        select(Project)
-        .join(ProjectMember, ProjectMember.project_id == Project.id)
-        .where(Project.id == project_id, ProjectMember.user_id == user_id)
-    )
+    project = await db.get(Project, project_id)
     if project is None:
         raise ProjectError("Project not found", 404)
     pin = project.revision if revision is None else revision

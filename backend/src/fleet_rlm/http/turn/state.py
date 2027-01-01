@@ -22,7 +22,6 @@ from dspy.lm15 import (
 
 from fleet_rlm import db as store
 from fleet_rlm import llm
-from fleet_rlm.accounts import SERVER_ACCOUNT, Account
 from fleet_rlm.config import scrub_secrets
 from fleet_rlm.http.dependencies import WORKSPACE_STARTUP_HELP
 from fleet_rlm.interpreter import SandboxStartupError
@@ -88,10 +87,6 @@ class Turn:
     settings_snapshot: dict | None = None
     selected_project_files: tuple[UUID, ...] = ()
     selected_project_threads: tuple[UUID, ...] = ()
-    is_admin: bool = True
-    account: Account = SERVER_ACCOUNT
-    # The user's own keys, kept out of activity and traces.
-    account_keys: tuple[str, ...] = ()
     worker: asyncio.Task[list[dict]] | None = None
     finalizing: bool = False
     finalized: bool = False
@@ -115,11 +110,7 @@ async def finish_turn(
     return committed
 
 
-def trace_link(
-    runtime: Runtime, trace_id: str | None, *, include_trace_link: bool = True
-) -> str | None:
-    if not include_trace_link:
-        return None
+def trace_link(runtime: Runtime, trace_id: str | None) -> str | None:
     return experiment_link(
         runtime.settings.mlflow_tracking_uri,
         runtime.mlflow_experiment_id,
@@ -147,9 +138,6 @@ def _gateway_billing_error(error: BaseException) -> llm.GatewayBillingError | No
 def _billing_failure_message(
     error: BaseException,
     primary_model: str | None,
-    *,
-    is_admin: bool,
-    own_keys: bool,
 ) -> str | None:
     gateway_billing = _gateway_billing_error(error)
     is_billing = gateway_billing is not None or (
@@ -157,27 +145,17 @@ def _billing_failure_message(
     )
     if not is_billing:
         return None
-    if own_keys:
-        return "Your model provider refused the request for billing reasons. Check your account."
     if gateway_billing is not None:
-        if not is_admin:
-            return "Workspace model billing failed. Contact your administrator."
         return str(gateway_billing)
-    if not is_admin:
-        return "Model billing failed. Choose another model or contact your administrator."
     if primary_model is None:
         return "Model billing failed. Check the workspace model settings."
     return f"Billing failed while using {primary_model}. Choose another model and retry."
 
 
-def _auth_failure_message(error: BaseException, *, is_admin: bool, own_keys: bool) -> str | None:
+def _auth_failure_message(error: BaseException) -> str | None:
     if _match_error(error, (AuthError, dspy.LMAuthError)) is None:
         return None
-    if own_keys:
-        return "Your model provider rejected your key. Replace it in Settings."
-    if is_admin:
-        return "Workspace model authentication failed. Check provider credentials."
-    return "Workspace model authentication failed. Contact your administrator."
+    return "Workspace model authentication failed. Check provider credentials."
 
 
 def _rate_limit_message(error: BaseException) -> str | None:
@@ -230,15 +208,10 @@ def _provider_failure_message(error: BaseException) -> str | None:
     return None
 
 
-def _workspace_failure_message(error: BaseException, *, own_keys: bool) -> str | None:
+def _workspace_failure_message(error: BaseException) -> str | None:
     if invalid := _match_error(error, llm.InvalidWorkspaceSettings):
         return str(invalid)
     if _match_error(error, SandboxStartupError) is not None:
-        if own_keys:
-            return (
-                "Fleet could not start a sandbox in your Daytona account. Try again. If the "
-                "problem persists, check your Daytona limits, then your key and image in Settings."
-            )
         return WORKSPACE_STARTUP_HELP
     if artifact := _match_error(
         error, (ArtifactPublicationLimit, ArtifactScanLimit, ArtifactSizeMismatch)
@@ -250,15 +223,12 @@ def _workspace_failure_message(error: BaseException, *, own_keys: bool) -> str |
 def turn_failure_message(
     error: Exception,
     primary_model: str | None,
-    *,
-    is_admin: bool = True,
-    own_keys: bool = False,
 ) -> str:
-    """Explain a failed turn. `own_keys` means the user pays for the models themselves."""
+    """Explain a failed turn."""
     message = (
-        _billing_failure_message(error, primary_model, is_admin=is_admin, own_keys=own_keys)
-        or _auth_failure_message(error, is_admin=is_admin, own_keys=own_keys)
-        or _workspace_failure_message(error, own_keys=own_keys)
+        _billing_failure_message(error, primary_model)
+        or _auth_failure_message(error)
+        or _workspace_failure_message(error)
         or _provider_failure_message(error)
         or "Turn failed"
     )

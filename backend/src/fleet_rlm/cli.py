@@ -10,11 +10,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
+from contextlib import suppress
 from importlib.metadata import version as installed_version
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
-from uuid import UUID
 
 import typer
 from dotenv import load_dotenv
@@ -22,7 +23,7 @@ from pydantic import ValidationError
 from rich_toolkit import RichToolkit
 
 from fleet_rlm import onboarding
-from fleet_rlm.config import Settings, image_name, normalize_member_user_id, normalize_neon_user_id
+from fleet_rlm.config import Settings, image_name
 from fleet_rlm.onboarding import ENV_FILE, toolkit, write_env
 from fleet_rlm.resources import bundled
 
@@ -31,16 +32,12 @@ if TYPE_CHECKING:
     from fleet_rlm.optimize_runs import Request
 
 PYPI_URL = "https://pypi.org/pypi/fleet-rlm/json"
+IMAGE_DOCKERFILE = "backend/snapshot/Dockerfile"
 
 # MLflow logs a coding-agent hint on import, which interrupts interactive onboarding.
 os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
 
 app = typer.Typer(help="Fleet RLM backend", no_args_is_help=True, add_completion=False)
-auth_app = typer.Typer(
-    help="Authentication and project ownership commands",
-    no_args_is_help=True,
-)
-app.add_typer(auth_app, name="auth")
 
 
 def _version() -> str:
@@ -69,12 +66,9 @@ def _fail(tk: RichToolkit, message: str, hint: str = "") -> typer.Exit:
     return typer.Exit(1)
 
 
-_UNPREFIXED_ALIAS_SETTINGS = frozenset({"NEON_AUTH_BASE_URL", "NEON_AUTH_JWKS_URL"})
-
-
 def _setting_env_label(field_name: str) -> str:
     name = field_name.upper().removeprefix("FLEET_")
-    if name.startswith("NEON_AI_GATEWAY_") or name in _UNPREFIXED_ALIAS_SETTINGS:
+    if name.startswith("NEON_AI_GATEWAY_"):
         # Pydantic reports the first alias even when the other spelling was used.
         return f"{name} or FLEET_{name}"
     return name if name == "TAVILY_API_KEY" else f"FLEET_{name}"
@@ -112,24 +106,65 @@ def init() -> None:
         )
 
 
+_BUILD_FAILURES = {
+    "build_command": "a Dockerfile command failed",
+    "build_deadline": "the build ran out of time",
+    "image_too_large": "the image is too large",
+    "platform": "Daytona had a platform failure, so run this command again",
+}
+
+
+def image_context(root: Path) -> Path:
+    """Lay out the build inputs at the repository paths the Dockerfile copies from."""
+    from fleet_rlm.skills import bundled_skills_dir
+
+    source = bundled("snapshot")
+    snapshot = root / "backend/snapshot"
+    snapshot.mkdir(parents=True)
+    for name in ("Dockerfile", "requirements.lock"):
+        shutil.copy2(source / name, snapshot / name)
+    shutil.copytree(
+        bundled_skills_dir(),
+        root / "backend/skills",
+        ignore=shutil.ignore_patterns(".*", "__pycache__"),
+    )
+    return root
+
+
 async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None]) -> None:
-    from fleet_rlm.interpreter import ephemeral_sandbox, make_daytona_client
-    from fleet_rlm.sandbox_image import ensure_image, image_failure
+    from fleet_rlm.interpreter import (
+        NotFoundError,
+        ephemeral_sandbox,
+        make_daytona_client,
+    )
 
     async with make_daytona_client(settings) as daytona:
         images = daytona.v2.images
-        image = await ensure_image(
-            images,
-            name,
-            region=settings.daytona_region,
-            on_build=lambda: log(
-                f"Building image {name}. This takes several minutes the first time…"
-            ),
-        )
+        try:
+            image = await images.get(name)
+        except NotFoundError:
+            image = None
+        if image is None or image.status in {"failed", "error"}:
+            if image is not None:
+                with suppress(NotFoundError):
+                    await images.delete(image.id)
+            log(f"Building image {name}. This takes several minutes the first time…")
+            with tempfile.TemporaryDirectory() as tmp:
+                image = await images.build_from_context(
+                    image_context(Path(tmp)),
+                    dockerfile=IMAGE_DOCKERFILE,
+                    name=name,
+                    region=settings.daytona_region,
+                    cpu_arch="amd64",
+                )
+        else:
+            log(f"Reusing image {name}…")
         image = await images.get(image.id, wait="ready", timeout=3600)
         if image.status != "ready":
+            cause = _BUILD_FAILURES.get(image.last_build.cause or "") if image.last_build else None
+            detail = ": ".join(filter(None, (cause, image.error))) or "no reason given"
             raise RuntimeError(
-                f"Image {name} is {image.status}: {image_failure(image)}. "
+                f"Image {name} is {image.status}: {detail}. "
                 "Read its build logs in the Daytona dashboard."
             )
         log(f"Image {name} ready. Starting a test sandbox…")
@@ -289,77 +324,6 @@ def _report(ok: bool, report: dict) -> None:
     typer.echo(json.dumps(report, indent=2))
     if not ok:
         raise typer.Exit(1)
-
-
-@auth_app.command("transfer-projects")
-def transfer_projects(
-    from_user: Annotated[
-        str,
-        typer.Option("--from", help="Source user ID (fleet:workspace, neon:<sub>, or <sub>)"),
-    ],
-    to_user: Annotated[
-        str,
-        typer.Option("--to", help="Target user ID (fleet:workspace, neon:<sub>, or <sub>)"),
-    ],
-    project_id: Annotated[
-        UUID | None,
-        typer.Option("--project-id", help="Transfer only this project UUID"),
-    ] = None,
-) -> None:
-    """Reassign owned projects (including archived) from one principal to another."""
-    from fleet_rlm.db.projects import ProjectError
-
-    tk = toolkit()
-    load_dotenv(ENV_FILE, override=False)
-    try:
-        source = normalize_member_user_id(from_user)
-        target = normalize_member_user_id(to_user)
-        if source == target:
-            raise ValueError("Source and target user IDs must differ")
-        settings = _settings(tk)
-        count = asyncio.run(_transfer_projects(settings, source, target, project_id))
-    except (ProjectError, ValueError) as error:
-        raise _fail(tk, str(error)) from None
-    typer.echo(f"Transferred {count} project(s)")
-
-
-async def _transfer_projects(
-    settings: Settings,
-    from_user_id: str,
-    to_user_id: str,
-    project_id: UUID | None,
-) -> int:
-    from fleet_rlm import db as store
-
-    engine, db = store.create_db(settings)
-    try:
-        await store.check_schema_revision(engine)
-        return await store.transfer_projects(
-            db,
-            from_user_id,
-            to_user_id,
-            project_id=project_id,
-        )
-    finally:
-        await engine.dispose()
-
-
-@auth_app.command("delete-keys")
-def delete_keys(
-    user: Annotated[str, typer.Option("--user", help="User ID (neon:<sub> or <sub>)")],
-) -> None:
-    """Erase the model, Daytona and Tavily keys that a user saved, and their model choices."""
-    from fleet_rlm.db import AccountConflictError
-    from fleet_rlm.maintenance import erase_keys_command
-
-    tk = toolkit()
-    load_dotenv(ENV_FILE, override=False)
-    try:
-        user_id = normalize_neon_user_id(user)
-        providers = asyncio.run(erase_keys_command(_settings(tk), user_id))
-    except (AccountConflictError, ValueError) as error:
-        raise _fail(tk, str(error)) from None
-    typer.echo(f"Erased the saved keys of {user_id}, including {providers} model provider(s)")
 
 
 @app.command()

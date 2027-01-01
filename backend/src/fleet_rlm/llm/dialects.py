@@ -22,11 +22,6 @@ class ProviderDialectSpec:
     supports_api_mode: bool = False
 
     @property
-    def hosted(self) -> bool:
-        """A provider at one official address. Users can add these with their own key."""
-        return self.requires_api_key and self.default_base_url is not None
-
-    @property
     def dspy_prefix(self) -> str:
         return "openai" if self.dialect == "openai_compatible" else self.dialect
 

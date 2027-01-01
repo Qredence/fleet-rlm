@@ -1,4 +1,4 @@
-import { lazy, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { lazy, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useLocation } from 'react-router'
 import { ConfirmNavigationDialog } from '@/components/ConfirmNavigationDialog'
 import { DeferredOverlay } from '@/components/Deferred'
@@ -16,7 +16,6 @@ import { useSessionChat } from '@/hooks/use-session-chat'
 import { useRunTarget, useTranscript } from '@/hooks/use-transcript'
 import { useWorkspaceFiles } from '@/hooks/use-workspace-files'
 import type { FleetApi, Project, ProjectFile, Session, SessionUpdate, Skill } from '@/lib/api'
-import type { AuthFetch } from '@/lib/auth'
 import { pinnedSkills } from '@/lib/composer-text'
 import { contextRoot, type ContextPlace } from '@/lib/context-place'
 import type { FleetMessage } from '@/lib/messages'
@@ -44,11 +43,8 @@ function selectionEditKey(selection: { projectFile?: ProjectFile; path?: string 
 }
 
 interface SessionWorkspaceProps {
-  /** What the user has to set up before a message can be sent. */
-  setup?: ReactNode
   api: FleetApi
-  authFetch: AuthFetch
-  canInstallGlobal?: boolean
+  token: string
   session: Session
   onPublished?: (id: string, revision: number) => void
   project: Project
@@ -91,7 +87,7 @@ export interface Launch {
 }
 
 export function SessionWorkspace({
-  setup, api, authFetch, canInstallGlobal = false, session, project, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
+  api, token, session, project, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
   onPublished, onDeleteThread, onActivity, onTurnAccepted, onTurnComplete, onTurnStopped, onTurnInactive, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
 }: SessionWorkspaceProps) {
   const projectId = project.id
@@ -113,7 +109,7 @@ export function SessionWorkspace({
   const projectFiles = useProjectFiles(api, projectId, onPublished)
   const sharing = useProjectSharing({ api, session, projectId, files, projectFiles, onPublished })
   const chat = useSessionChat({
-    id: session.id, authFetch, initialMessages: transcript.initialMessages, recentStops,
+    id: session.id, token, initialMessages: transcript.initialMessages, recentStops,
     onAccepted: onTurnAccepted,
     onStopped: onTurnStopped,
     onComplete: () => {
@@ -201,7 +197,6 @@ export function SessionWorkspace({
       tab={threadsTab ? 'threads' : 'context'} onTabChange={(tab) => onThreadsTabChange?.(tab === 'threads')}
       threads={<ProjectThreads sessions={projectThreads} running={running ?? null} disabled={creatingThread} onNewThread={onNewThread} />}
       attachments={attachments} canUpload={!busy} onUpload={upload} onReview={sharing.review} onSkillInstalled={onSkillInstalled}
-      canInstallGlobal={canInstallGlobal}
       editorDrafts={editorDrafts}
       guardNavigation={nav.guardNavigation}
       onRecompute={(file) => nav.guardNavigation(() => {
@@ -243,7 +238,6 @@ export function SessionWorkspace({
             />
             <ProjectResults active={active} turns={completedTurns} page={projectFiles.page} runId={latestRunId} />
             <ComposerArea
-              setup={setup}
               api={api} session={session} chat={chat} model={model} draft={draft} files={files}
               sharing={sharing} projectPage={projectFiles.page} projectThreads={projectThreads} messages={messages} loaded={transcript.initialMessages !== null} skills={skills} skillsError={skillsError}
               attachments={attachments} inputRef={composer} onUpload={busy ? undefined : upload} onSubmit={submit}

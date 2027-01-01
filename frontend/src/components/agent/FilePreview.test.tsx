@@ -49,7 +49,7 @@ vi.mock('./RichDocumentEditor', async () => {
 const skillSource = '---\nname: demo\ndescription: Demo skill\n---\nSay hi.\n'
 const skillDigest = 'cdd77c8dd9c2456b89c492f0006a38077a442824343f0e4ffd0341118f5d8d24'
 
-function renderPreview(path: string, response: Response | Error, overrides: Partial<FleetApi> = {}, canInstallGlobal = true) {
+function renderPreview(path: string, response: Response | Error, overrides: Partial<FleetApi> = {}) {
   const getFile = vi.fn(async () => {
     if (response instanceof Error) throw response
     return response
@@ -59,7 +59,7 @@ function renderPreview(path: string, response: Response | Error, overrides: Part
   const onDownload = vi.fn(async () => {})
   const onSkillInstalled = vi.fn()
   const view = render(
-    <FilePreview api={api} sessionId="s1" path={path} onDownload={onDownload} onSkillInstalled={onSkillInstalled} canInstallGlobal={canInstallGlobal} />,
+    <FilePreview api={api} sessionId="s1" path={path} onDownload={onDownload} onSkillInstalled={onSkillInstalled} />,
   )
   return { ...view, getFile, installSkill, onDownload, onSkillInstalled }
 }
@@ -207,14 +207,6 @@ describe('FilePreview', () => {
     expect(onSkillInstalled).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Install in project' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Install globally' })).toBeTruthy()
-  })
-
-  it('hides Install globally when canInstallGlobal is false', async () => {
-    renderPreview('artifacts/demo/SKILL.md', new Response(skillSource), {}, false)
-
-    expect((await screen.findByLabelText('File contents')).textContent).toBe(skillSource)
-    expect(screen.getByRole('button', { name: 'Install in project' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Install globally' })).toBeNull()
   })
 
   it.each([

@@ -41,7 +41,6 @@ from support.models import PromptCapture, write_skill
 from support.sandbox import LocalSandbox
 
 from fleet_rlm import llm
-from fleet_rlm.accounts import SERVER_ACCOUNT
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
 from fleet_rlm.http.turn import execution as turn_execution
@@ -1773,7 +1772,6 @@ async def test_chat_sandbox_discards_stale_allocation_before_rebind_and_hydrate(
         id=uuid4(),
         daytona_sandbox_id=None,
         pending_sandbox_name="fleet-pending" if recovering else None,
-        sandbox_user_id=SERVER_ACCOUNT.owner,
         sandbox_needs_cleanup=False,
     )
     reserve = AsyncMock(return_value=("fleet-pending", recovering))
@@ -1787,14 +1785,12 @@ async def test_chat_sandbox_discards_stale_allocation_before_rebind_and_hydrate(
     turn = SimpleNamespace(
         run_id=uuid4(),
         session_id=session.id,
-        account=SERVER_ACCOUNT,
-        account_keys=(),
         sandbox_for_cleanup=None,
     )
     execution = turn_execution.TurnExecution(
         runtime, turn, asyncio.Queue(), BackgroundTasks(), trace=None
     )
-    execution.daytona = daytona
+    runtime.daytona = daytona
 
     with pytest.raises(StaleImageError, match=r"Python 3\.14 and matching DSPy and Pydantic"):
         await execution.open_sandbox(session, settings)

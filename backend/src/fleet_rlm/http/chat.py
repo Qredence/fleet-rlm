@@ -16,15 +16,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
 from fleet_rlm import db as store
-from fleet_rlm.accounts import Account, require_account_keys
 from fleet_rlm.config import Settings
 from fleet_rlm.db import projects as project_store
-from fleet_rlm.http.access import AccountDep, PrincipalDep
 from fleet_rlm.http.dependencies import RuntimeDep, skill_registry
 from fleet_rlm.http.models import ensure_usable_env_override
 from fleet_rlm.http.turn import Turn, TurnExecution, TurnPermit, finish_turn
 from fleet_rlm.runtime import Runtime
-from fleet_rlm.sandbox_image import require_user_sandbox
 from fleet_rlm.skills import SkillRegistry, explicit_skill_pins
 from fleet_rlm.tracing import record, root_trace
 
@@ -106,33 +103,20 @@ async def _prepare_turn(
     request: Request,
     response: Response,
     runtime: RuntimeDep,
-    principal: PrincipalDep,
-    account: AccountDep,
 ) -> AsyncIterator[Turn]:
     prompt = payload.latest_prompt()
-    member = await store.get_session_or_raise(
-        runtime.sessionmaker, session_id, user_id=principal.user_id
-    )
-    keys = await require_account_keys(
-        runtime.sessionmaker, runtime.settings, account, member.model_override
-    )
-    if (
-        member.model_override
-        and account.owner is None
-        and not member.model_override.startswith("provider/")
-    ):
-        await ensure_usable_env_override(runtime.settings, member.model_override)
-    await require_user_sandbox(runtime, account)
-    settings = account.scope(runtime.settings)
     permit = await _acquire_turn_permit(request, runtime.turn_semaphore)
     try:
+        member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
+        if member.model_override and not member.model_override.startswith("provider/"):
+            await ensure_usable_env_override(runtime.settings, member.model_override)
         registry = await skill_registry(runtime, member.project_id)
         skills_by_name = registry.pin_names()
         pinned = list(explicit_skill_pins(registry, prompt, payload.pinned_skills))
         if set(pinned) - skills_by_name.keys():
             raise HTTPException(422, "Unknown pinned Skill")
         for name in pinned:
-            if reason := skills_by_name[name].unavailable_reason(settings):
+            if reason := skills_by_name[name].unavailable_reason(runtime.settings):
                 raise HTTPException(422, reason)
 
         admitted = (registry, pinned)
@@ -140,7 +124,7 @@ async def _prepare_turn(
         def admit(policy: dict) -> None:
             # Checked against the project's settings snapshot while admission holds its lock.
             nonlocal admitted
-            admitted = _project_skills(registry, pinned, policy, settings)
+            admitted = _project_skills(registry, pinned, policy, runtime.settings)
 
         margin = max(5.0, runtime.settings.turn_cancel_grace_seconds + 2.0)
         deadline = (
@@ -148,17 +132,7 @@ async def _prepare_turn(
         )
         selected = tuple(dict.fromkeys(payload.selected_project_file_ids))
         threads = tuple(dict.fromkeys(payload.selected_project_thread_ids))
-        run = await _admit_root(
-            request,
-            runtime,
-            member,
-            prompt,
-            selected,
-            threads,
-            admit,
-            user_id=principal.user_id,
-            account=account,
-        )
+        run = await _admit_root(request, runtime, member, prompt, selected, threads, admit)
         skills, pins = admitted
         turn = Turn(
             run.id,
@@ -174,9 +148,6 @@ async def _prepare_turn(
             settings_snapshot=run.settings_snapshot,
             selected_project_files=selected,
             selected_project_threads=threads,
-            is_admin=principal.is_admin,
-            account=account,
-            account_keys=keys,
         )
         response.headers["x-vercel-ai-ui-message-stream"] = "v1"
         try:
@@ -195,8 +166,13 @@ def _project_skills(
     names = allowed.pin_names()
     if set(pinned) - names.keys():
         raise HTTPException(422, "This project does not allow that Skill")
-    # Vanished deleted global Skills degrade gracefully instead of blocking turns.
-    defaults = [name for name in policy["default_pins"] if name in names]
+    defaults = policy["default_pins"]
+    if missing := sorted(set(defaults) - names.keys()):
+        raise HTTPException(
+            409,
+            f"Default Skill {', '.join(missing)} is no longer installed. "
+            "Edit the project's Skills to continue.",
+        )
     for name in defaults:
         if reason := names[name].unavailable_reason(settings):
             raise HTTPException(
@@ -215,9 +191,6 @@ async def _admit_root(
     selected: tuple[UUID, ...],
     threads: tuple[UUID, ...],
     admit: Callable[[dict], None],
-    *,
-    user_id: str,
-    account: Account,
 ) -> store.Run:
     if selected or threads:
         async with runtime.sessionmaker() as db:
@@ -225,49 +198,27 @@ async def _admit_root(
             await project_store.require_threads(db, session.project_id, session.id, list(threads))
     if await request.is_disconnected():
         raise HTTPException(499, "Client disconnected")
-    return await _acquire_root(runtime, session.id, prompt, admit, user_id=user_id, account=account)
+    return await _acquire_root(runtime, session.id, prompt, admit)
 
 
 async def _acquire_root(
-    runtime: Runtime,
-    session_id: UUID,
-    prompt: str,
-    admit: Callable[[dict], None],
-    *,
-    user_id: str,
-    account: Account,
+    runtime: Runtime, session_id: UUID, prompt: str, admit: Callable[[dict], None]
 ) -> store.Run:
     sessionmaker = runtime.sessionmaker
-    conflict_reaped = False
-    quota_reaped = False
+    reaped = False
     while True:
         try:
-            return await store.start_run(
-                sessionmaker,
-                session_id,
-                prompt,
-                admit,
-                user_id=user_id,
-                max_concurrent_turns_per_user=runtime.settings.max_concurrent_turns_per_user,
-                models=account.models,
-                daytona_key=account.daytona_key_ciphertext,
-            )
+            return await store.start_run(sessionmaker, session_id, prompt, admit)
         except store.TurnConflictError as error:
             # Try once more after ending a turn whose worker is gone.
-            if conflict_reaped or not await store.reap_stale_runs(
+            if reaped or not await store.reap_stale_runs(
                 sessionmaker, runtime.settings.stale_run_timeout_seconds, session_id=session_id
             ):
                 raise HTTPException(409, "Session already has a running turn") from error
-            conflict_reaped = True
-        except store.QuotaExceededError:
-            if quota_reaped or not await store.reap_stale_runs(
-                sessionmaker, runtime.settings.stale_run_timeout_seconds, user_id=user_id
-            ):
-                raise
-            quota_reaped = True
+            reaped = True
         except IntegrityError:
             # Resolve a deletion that raced the existence check.
-            await store.get_session_or_raise(sessionmaker, session_id, user_id=user_id)
+            await store.get_session_or_raise(sessionmaker, session_id)
             raise
 
 
@@ -297,7 +248,6 @@ async def _run_turn(
         tags={"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "turn"},
         attributes={"fleet.run_id": str(turn.run_id), "fleet.turn.status": "failed"},
         request=turn.prompt,
-        secrets=turn.account_keys,
     ) as trace:
         if trace is not None:
             _LOG.info("Turn %s MLflow trace %s", turn.run_id, trace.trace_id)
@@ -319,7 +269,6 @@ async def _run_turn(
     max_body_size=3 * 1024 * 1024,
     responses={
         409: {"description": "Session already has a running turn"},
-        429: {"description": "Too many concurrent turns active"},
         503: {"description": "Turn admission timed out"},
     },
 )

@@ -1,8 +1,7 @@
 import { Chat, useChat } from '@ai-sdk/react'
 import { DefaultChatTransport, type ChatStatus } from 'ai'
 import { useLayoutEffect } from 'react'
-import { chatPath } from './api'
-import type { AuthFetch } from './auth'
+import { bearerHeaders, chatPath } from './api'
 import { chatFetch } from './chat-fetch'
 import type { FleetMessage } from './messages'
 
@@ -12,9 +11,9 @@ export type ChatSnapshot = {
   error: Error | undefined
 }
 
-export function createStreamingChat({ id, authFetch, messages, consumeRecentStop, onWaitingForStop, onRequestAccepted, onAccepted, onComplete }: {
+export function createStreamingChat({ id, token, messages, consumeRecentStop, onWaitingForStop, onRequestAccepted, onAccepted, onComplete }: {
   id: string
-  authFetch: AuthFetch
+  token: string
   messages: FleetMessage[]
   consumeRecentStop: () => boolean
   onWaitingForStop: (waiting: boolean) => void
@@ -27,7 +26,7 @@ export function createStreamingChat({ id, authFetch, messages, consumeRecentStop
     messages,
     transport: new DefaultChatTransport<FleetMessage>({
       api: chatPath(id),
-      headers: {},
+      headers: bearerHeaders(token),
       prepareSendMessagesRequest: ({ messages: outgoing, body }) => {
         const latest = outgoing.findLast((message) => message.role === 'user')
         return {
@@ -40,7 +39,7 @@ export function createStreamingChat({ id, authFetch, messages, consumeRecentStop
           },
         }
       },
-      fetch: chatFetch(authFetch, consumeRecentStop, onWaitingForStop, () => {
+      fetch: chatFetch(consumeRecentStop, onWaitingForStop, () => {
         onRequestAccepted()
         onAccepted()
       }),

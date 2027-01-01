@@ -189,24 +189,5 @@
       "sub_llm_model": "neon-anthropic:claude-sonnet-4-6 chat retries=1 timeout=10/180/30/10 cached api_base='https://br-branch-123-api.ai.us-east-2.aws.neon.tech/anthropic/v1' api_key='gateway-token'",
       "decision_model": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_key='saved-key'"
     }
-  },
-  "user": {
-    "chats": {
-      "chat": [
-        "openai · gpt-5",
-        "openai:gpt-5 auto retries=1 timeout=10/180/30/10 cached api_base='https://api.openai.com/v1' api_key='saved-key'"
-      ],
-      "sub": "openai:gpt-5 auto retries=1 timeout=10/180/30/10 cached api_base='https://api.openai.com/v1' api_key='saved-key'",
-      "decision": "typesafe:jev-1.14.0 auto retries=0 timeout=10/30/30/10 uncached api_base='https://api.typesafe.ai' api_key='saved-key'",
-      "listed": {
-        "label": "GPT-5",
-        "efforts": [
-          "low",
-          "medium",
-          "high"
-        ],
-        "effort": "low"
-      }
-    }
   }
 }

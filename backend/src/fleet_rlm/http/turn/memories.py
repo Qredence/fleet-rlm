@@ -39,8 +39,6 @@ async def consolidate_turn(
     memories: list[dict],
     trace_id: str | None,
 ) -> None:
-    if turn.account.owner is not None and not turn.account.models["decision_model"]:
-        return  # Memory needs a decision model, which is optional for users with their own keys.
     try:
         async with asyncio.timeout(_MEMORY_ADMISSION_SECONDS):
             await runtime.memory_semaphore.acquire()
@@ -58,7 +56,6 @@ async def consolidate_turn(
             enabled=runtime.tracing_enabled,
             session_id=str(turn.session_id),
             tags=tags,
-            secrets=turn.account_keys,
         ):
             await _consolidate_memory(runtime, turn, answer, memories)
 
@@ -106,7 +103,7 @@ async def _consolidate_memory(
     answer = store.transcript_value(answer)
     try:
         async with asyncio.timeout(_MEMORY_EXECUTION_SECONDS):
-            effective = await effective_settings(runtime, turn.account, turn.settings_snapshot)
+            effective = await effective_settings(runtime, turn.settings_snapshot)
             async with runtime.sessionmaker() as db:
                 versions = await store.active_versions(db, "memory")
                 candidates = await store.search_memories(
@@ -126,8 +123,8 @@ async def _consolidate_memory(
                     merged.append(item)
                     seen_ids.add(item["id"])
             async with (
-                open_sub_lm(runtime, turn.account, effective) as sub_lm,
-                open_decision_lm(runtime, turn.account, effective) as decision_lm,
+                open_sub_lm(runtime, effective) as sub_lm,
+                open_decision_lm(runtime, effective) as decision_lm,
             ):
                 await memory.consolidate_memory(
                     effective,
@@ -171,7 +168,7 @@ def record_memory_evidence(
                     "memory_id": str(item.id),
                     **(
                         {"origin_session_id": str(item.origin_session_id)}
-                        if item.origin_session_id and item.scope != "global"
+                        if item.origin_session_id
                         else {}
                     ),
                     "scope": item.scope,

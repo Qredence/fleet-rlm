@@ -5,8 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { Dialog } from '@/components/ui/dialog'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { createBearerApi, type Session, type WorkspaceSettingsFields, type WorkspaceSettingsStatus, type WorkspaceSettingsView } from '@/lib/api'
-import type { AuthMode, MeResponse } from '@/lib/auth'
+import { createApi, type Session, type WorkspaceSettingsFields, type WorkspaceSettingsView } from '@/lib/api'
 import { SettingsDialogBody } from './SettingsDialogBody'
 
 const defaults: WorkspaceSettingsFields = {
@@ -24,13 +23,13 @@ const defaults: WorkspaceSettingsFields = {
 
 function settingsView(
   overrides: Partial<WorkspaceSettingsFields> = {},
-  status: Partial<WorkspaceSettingsStatus> | null = {},
+  status: Partial<WorkspaceSettingsView['status']> = {},
 ): WorkspaceSettingsView {
   return {
     effective: { ...defaults, ...overrides },
     defaults,
     overrides,
-    status: status === null ? null : {
+    status: {
       database_configured: true,
       daytona_configured: true,
       daytona_image: 'fleet:latest',
@@ -84,35 +83,21 @@ const session: Session = {
   updated_at: '2026-11-01T00:00:00Z',
 }
 
-const adminPrincipal: MeResponse = {
-  user_id: 'fleet:workspace',
-  auth_mode: 'bearer',
-  auth_kind: 'provider_admin',
-  is_admin: true,
-  email: null,
-  name: null,
-}
-
-function renderSettings({
-  withSession = false,
-  principal = adminPrincipal,
-  authMode = 'bearer' as AuthMode,
-} = {}) {
+function renderSettings({ withSession = false } = {}) {
   const user = userEvent.setup()
   const onUpdateSession = vi.fn(async () => true)
-  const view = render(
+  render(
     <Dialog open>
       <SidebarProvider>
         <SettingsDialogBody
-          api={createBearerApi('secret')} principal={principal} authMode={authMode}
-          token="secret" onTokenChange={vi.fn()}
+          api={createApi('secret')} token="secret" onTokenChange={vi.fn()}
           theme="system" systemTheme="light" onThemeChange={vi.fn()}
           session={withSession ? session : undefined} onUpdateSession={onUpdateSession}
         />
       </SidebarProvider>
     </Dialog>,
   )
-  return { ...view, user, onUpdateSession }
+  return { user, onUpdateSession }
 }
 
 const saveButton = () => screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement
@@ -736,161 +721,5 @@ describe('SettingsDialogBody', () => {
         },
       ])
     })
-  })
-
-  it('hides admin tabs, status, and reset for non-admins and saves only session model override', async () => {
-    const { fetchMock, requests } = mockBackend({
-      'GET /api/settings': () => json(settingsView({ llm_model: 'openai/gpt-5-mini' }, null)),
-      'GET /api/settings/models': () =>
-        json({
-          workspace_default: 'openai/gpt-5-mini',
-          models: [
-            {
-              id: 'provider/p1/claude-sonnet-5-5',
-              label: 'Claude Sonnet 5.5',
-              provider: 'Neon AI Gateway',
-              dialect: 'neon_ai_gateway',
-              role: 'chat',
-            },
-          ],
-        }),
-    })
-    const nonAdmin: MeResponse = {
-      user_id: 'neon:usr_alice',
-      auth_mode: 'bearer',
-      auth_kind: 'workspace_bearer',
-      is_admin: false,
-      email: 'alice@example.com',
-      name: 'Alice',
-    }
-    const { user, onUpdateSession } = renderSettings({ withSession: true, principal: nonAdmin, authMode: 'bearer' })
-
-    expect(screen.queryByRole('tab', { name: 'Providers' })).toBeNull()
-    expect(screen.queryByRole('tab', { name: 'Sandbox & Tracing' })).toBeNull()
-    expect(screen.queryByText('Infrastructure Status')).toBeNull()
-    expect(screen.queryByText('Status unavailable.')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Reset defaults' })).toBeNull()
-    // Bearer input remains visible in bearer mode even for non-admins so they can enter admin token.
-    expect(screen.getByLabelText('API Bearer Token')).toBeTruthy()
-    expect(saveButton().disabled).toBe(true)
-
-    await user.click(screen.getByRole('tab', { name: 'RLM Limits' }))
-    expect((await screen.findByLabelText('Max output chars exact value') as HTMLInputElement).disabled).toBe(true)
-
-    await user.click(screen.getByRole('tab', { name: 'Models' }))
-    const primarySelect = await screen.findByLabelText('Primary LLM Model') as HTMLButtonElement
-    expect(primarySelect.disabled).toBe(true)
-    // Env-default model omitted from catalog falls back to raw model ID label.
-    expect(primarySelect.textContent).toContain('openai/gpt-5-mini')
-    expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/providers')).toBe(false)
-    expect(fetchMock.mock.calls.some(([url]) => String(url) === '/readyz')).toBe(false)
-
-    // Choose a session model override and save: only onUpdateSession runs, never api.updateSettings.
-    await user.click(await screen.findByRole('combobox', { name: 'Model: Default model' }))
-    await user.click(await screen.findByText('Claude Sonnet 5.5'))
-    expect(saveButton().disabled).toBe(false)
-    await user.click(saveButton())
-
-    await waitFor(() => expect(onUpdateSession).toHaveBeenCalledWith('s1', {
-      model_override: 'provider/p1/claude-sonnet-5-5',
-    }))
-    expect(requests('PATCH')).toHaveLength(0)
-  })
-
-  it('hides bearer input in local mode and shows unclaimed_workspace_projects banner only for neon_auth admins', async () => {
-    mockBackend({
-      'GET /api/settings': () => json(settingsView({}, { unclaimed_workspace_projects: 3 })),
-    })
-    const adminNeon: MeResponse = {
-      user_id: 'neon:usr_carol',
-      auth_mode: 'neon_auth',
-      auth_kind: 'neon_jwt',
-      is_admin: true,
-      email: 'carol@example.com',
-      name: 'Carol',
-    }
-    const first = renderSettings({ principal: adminNeon, authMode: 'neon_auth' })
-    expect(await screen.findByText(/3 unclaimed projects belong to/)).toBeTruthy()
-    expect(screen.getByText('fleet-rlm auth transfer-projects')).toBeTruthy()
-    expect(screen.queryByLabelText('API Bearer Token')).toBeNull()
-    first.unmount()
-
-    const second = renderSettings({ principal: adminNeon, authMode: 'local' })
-    await screen.findByText('Ready (/readyz)')
-    expect(screen.queryByLabelText('API Bearer Token')).toBeNull()
-    expect(screen.queryByText(/unclaimed projects/)).toBeNull()
-    second.unmount()
-
-    renderSettings({ principal: adminNeon, authMode: 'bearer' })
-    await screen.findByText('Ready (/readyz)')
-    expect(screen.queryByText(/unclaimed projects/)).toBeNull()
-    expect(screen.getByLabelText('API Bearer Token')).toBeTruthy()
-  })
-
-  it('includes environment and gateway catalog models in admin Settings selectors', async () => {
-    let savedOverrides: Partial<WorkspaceSettingsFields> = {}
-    const { requests } = mockBackend({
-      'GET /api/settings': () => json(settingsView(savedOverrides)),
-      'GET /api/providers': () => json({
-        providers: [],
-        dialects: [],
-        encryption_configured: true,
-        allow_private_endpoints: false,
-        neon_ai_gateway_configured: true,
-        neon_ai_gateway_host: 'https://br-branch-123-api.ai.us-east-2.aws.neon.tech',
-      }),
-      'GET /api/settings/models': () => json({
-        workspace_default: 'openai/gpt-5-mini',
-        models: [
-          {
-            id: 'openai/gpt-5-mini',
-            label: 'GPT-5-mini',
-            provider: 'Environment',
-            dialect: 'openai',
-            role: 'chat',
-          },
-          {
-            id: 'claude-sonnet-5-5',
-            label: 'claude-sonnet-5-5',
-            provider: 'Neon AI Gateway',
-            dialect: 'neon_ai_gateway',
-            role: 'chat',
-          },
-          {
-            id: 'typesafeai-jev-1-14-0',
-            label: 'typesafeai-jev-1-14-0',
-            provider: 'Neon AI Gateway',
-            dialect: 'neon_ai_gateway',
-            role: 'decision',
-          },
-        ],
-      }),
-      'GET /api/settings/models?role=sub_llm_model': () => json({
-        workspace_default: 'openai/gpt-5-nano',
-        models: [{ id: 'openai/gpt-4.1-mini', label: 'GPT-4.1-mini', provider: 'Environment', dialect: 'openai' }],
-      }),
-      'PATCH /api/settings': (body) => {
-        savedOverrides = { ...savedOverrides, ...(body as Partial<WorkspaceSettingsFields>) }
-        return json(settingsView(savedOverrides))
-      },
-    })
-
-    const { user } = renderSettings()
-    await user.click(await screen.findByRole('tab', { name: 'Models' }))
-    const primary = await screen.findByLabelText('Primary LLM Model')
-    await user.click(await screen.findByLabelText('Sub-LLM Model'))
-    expect(await screen.findByRole('option', { name: 'Environment · GPT-4.1-mini' })).toBeTruthy()
-    expect(screen.queryByRole('option', { name: /claude-sonnet-5-5/ })).toBeNull()
-    await user.keyboard('{Escape}')
-    await user.click(primary)
-
-    expect(await screen.findByRole('option', { name: 'Neon AI Gateway · claude-sonnet-5-5' })).toBeTruthy()
-    expect(screen.queryByRole('option', { name: /typesafeai-jev/ })).toBeNull()
-    await user.click(screen.getByRole('option', { name: 'Neon AI Gateway · claude-sonnet-5-5' }))
-    await user.click(saveButton())
-
-    await waitFor(() => expect(requests('PATCH')).toEqual([
-      { url: '/api/settings', body: { llm_model: 'claude-sonnet-5-5' } },
-    ]))
   })
 })

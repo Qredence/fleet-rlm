@@ -4,6 +4,8 @@ umask 077
 
 state="$HOME/.fleet-neon-smoke"
 branch_file="$state/branch-id"
+# The parent branch may hold another schema, so the tests get an empty database.
+database=fleet_ci
 
 neon_api() {
   : "${NEON_CI_API_KEY:?Missing neon-ci API key}"
@@ -19,9 +21,23 @@ connection_uri() {
   neon_api connection_uri --get \
     --data-urlencode "branch_id=$1" \
     --data-urlencode "pooled=$2" \
-    --data-urlencode 'database_name=neondb' \
+    --data-urlencode "database_name=$database" \
     --data-urlencode 'role_name=neondb_owner' |
     jq -er '.uri | strings | select(length > 0)'
+}
+
+create_database() {
+  local created id
+  # Neon refuses changes while the new branch is still starting.
+  created=$(neon_api "branches/$1/databases" --retry 12 --retry-delay 5 --retry-all-errors \
+    --header 'Content-Type: application/json' \
+    --data "{\"database\": {\"name\": \"$database\", \"owner_name\": \"neondb_owner\"}}")
+  for id in $(jq -r '.operations[].id' <<<"$created"); do
+    for _ in {1..30}; do
+      [[ $(neon_api "operations/$id" | jq -r '.operation.status') == finished ]] && break
+      sleep 2
+    done
+  done
 }
 
 provision() {
@@ -38,6 +54,7 @@ provision() {
     --data "$payload" | jq -er '.branch.id | select(test("^br-[a-z0-9-]+$"))')
   printf '%s\n' "$branch_id" > "$branch_file"
   printf 'Created Neon branch %s\n' "$branch_id"
+  create_database "$branch_id"
   connection_uri "$branch_id" false > "$state/direct-url"
   connection_uri "$branch_id" true > "$state/pooled-url"
 }

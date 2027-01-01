@@ -3,12 +3,8 @@
 from daytona import AsyncDaytona
 from daytona.v2 import (
     AsyncSandbox,
-    AuthenticationError,
-    BadRequestError,
     ClientTimeoutError,
     DaytonaError,
-    ForbiddenError,
-    ImageNameTakenError,
     NotFoundError,
     NotSupportedError,
     TransferCancelledError,

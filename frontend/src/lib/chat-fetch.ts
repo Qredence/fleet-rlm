@@ -1,5 +1,4 @@
 import { responseError } from './api'
-import type { AuthFetch } from './auth'
 
 const delays = [300, 600, 1000, 1500]
 export const STOP_RETRY_WINDOW_MS = 10_000
@@ -21,7 +20,6 @@ function wait(ms: number, signal?: AbortSignal | null) {
 
 // The SDK owns the response stream. This wrapper only handles HTTP status before it opens.
 export function chatFetch(
-  authFetch: AuthFetch,
   canRetryAfterStop: () => boolean,
   setWaiting: (waiting: boolean) => void,
   onAccepted?: () => void,
@@ -30,14 +28,14 @@ export function chatFetch(
     const canRetry = options?.method === 'POST' && canRetryAfterStop()
     let waiting = false
     try {
-      let response = await authFetch(input, options)
+      let response = await fetch(input, options)
       if (canRetry && response.status === 409) {
         waiting = true
         setWaiting(true)
         for (const delay of delays) {
           await response.body?.cancel()
           await wait(delay, options.signal)
-          response = await authFetch(input, options)
+          response = await fetch(input, options)
           if (response.status !== 409) break
         }
       }

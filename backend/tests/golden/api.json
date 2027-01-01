@@ -1,400 +1,4 @@
 {
-  "GET /api/account": {
-    "authenticated": true,
-    "parameters": {},
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "uses_own_keys": "boolean",
-          "can_store_keys": "boolean",
-          "models": {
-            "llm_model?": "string | null",
-            "sub_llm_model?": "string | null",
-            "decision_model?": "string | null"
-          },
-          "tavily_key_hint": "string | null",
-          "daytona_key_hint": "string | null",
-          "sandbox_image": {
-            "any": [
-              {
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "outdated",
-                    "building",
-                    "ready",
-                    "failed"
-                  ]
-                },
-                "error": "string | null"
-              },
-              "null"
-            ]
-          },
-          "missing": [
-            {
-              "type": "string",
-              "enum": [
-                "provider",
-                "primary_model",
-                "daytona_key",
-                "sandbox_image"
-              ]
-            }
-          ]
-        }
-      }
-    }
-  },
-  "DELETE /api/account/daytona-key": {
-    "authenticated": true,
-    "parameters": {},
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "uses_own_keys": "boolean",
-          "can_store_keys": "boolean",
-          "models": {
-            "llm_model?": "string | null",
-            "sub_llm_model?": "string | null",
-            "decision_model?": "string | null"
-          },
-          "tavily_key_hint": "string | null",
-          "daytona_key_hint": "string | null",
-          "sandbox_image": {
-            "any": [
-              {
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "outdated",
-                    "building",
-                    "ready",
-                    "failed"
-                  ]
-                },
-                "error": "string | null"
-              },
-              "null"
-            ]
-          },
-          "missing": [
-            {
-              "type": "string",
-              "enum": [
-                "provider",
-                "primary_model",
-                "daytona_key",
-                "sandbox_image"
-              ]
-            }
-          ]
-        }
-      }
-    }
-  },
-  "PUT /api/account/daytona-key": {
-    "authenticated": true,
-    "parameters": {},
-    "body": {
-      "application/json": {
-        "api_key": {
-          "type": "string",
-          "format": "password",
-          "writeOnly": true
-        },
-        "other fields": "rejected"
-      }
-    },
-    "responses": {
-      "200": {
-        "application/json": {
-          "uses_own_keys": "boolean",
-          "can_store_keys": "boolean",
-          "models": {
-            "llm_model?": "string | null",
-            "sub_llm_model?": "string | null",
-            "decision_model?": "string | null"
-          },
-          "tavily_key_hint": "string | null",
-          "daytona_key_hint": "string | null",
-          "sandbox_image": {
-            "any": [
-              {
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "outdated",
-                    "building",
-                    "ready",
-                    "failed"
-                  ]
-                },
-                "error": "string | null"
-              },
-              "null"
-            ]
-          },
-          "missing": [
-            {
-              "type": "string",
-              "enum": [
-                "provider",
-                "primary_model",
-                "daytona_key",
-                "sandbox_image"
-              ]
-            }
-          ]
-        }
-      },
-      "422": null
-    }
-  },
-  "PATCH /api/account/models": {
-    "authenticated": true,
-    "parameters": {},
-    "body": {
-      "application/json": {
-        "llm_model?": "string | null",
-        "sub_llm_model?": "string | null",
-        "decision_model?": "string | null",
-        "other fields": "rejected"
-      }
-    },
-    "responses": {
-      "200": {
-        "application/json": {
-          "uses_own_keys": "boolean",
-          "can_store_keys": "boolean",
-          "models": {
-            "llm_model?": "string | null",
-            "sub_llm_model?": "string | null",
-            "decision_model?": "string | null"
-          },
-          "tavily_key_hint": "string | null",
-          "daytona_key_hint": "string | null",
-          "sandbox_image": {
-            "any": [
-              {
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "outdated",
-                    "building",
-                    "ready",
-                    "failed"
-                  ]
-                },
-                "error": "string | null"
-              },
-              "null"
-            ]
-          },
-          "missing": [
-            {
-              "type": "string",
-              "enum": [
-                "provider",
-                "primary_model",
-                "daytona_key",
-                "sandbox_image"
-              ]
-            }
-          ]
-        }
-      },
-      "422": null
-    }
-  },
-  "POST /api/account/sandbox-image": {
-    "authenticated": true,
-    "parameters": {},
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "uses_own_keys": "boolean",
-          "can_store_keys": "boolean",
-          "models": {
-            "llm_model?": "string | null",
-            "sub_llm_model?": "string | null",
-            "decision_model?": "string | null"
-          },
-          "tavily_key_hint": "string | null",
-          "daytona_key_hint": "string | null",
-          "sandbox_image": {
-            "any": [
-              {
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "outdated",
-                    "building",
-                    "ready",
-                    "failed"
-                  ]
-                },
-                "error": "string | null"
-              },
-              "null"
-            ]
-          },
-          "missing": [
-            {
-              "type": "string",
-              "enum": [
-                "provider",
-                "primary_model",
-                "daytona_key",
-                "sandbox_image"
-              ]
-            }
-          ]
-        }
-      }
-    }
-  },
-  "DELETE /api/account/tavily-key": {
-    "authenticated": true,
-    "parameters": {},
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "uses_own_keys": "boolean",
-          "can_store_keys": "boolean",
-          "models": {
-            "llm_model?": "string | null",
-            "sub_llm_model?": "string | null",
-            "decision_model?": "string | null"
-          },
-          "tavily_key_hint": "string | null",
-          "daytona_key_hint": "string | null",
-          "sandbox_image": {
-            "any": [
-              {
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "outdated",
-                    "building",
-                    "ready",
-                    "failed"
-                  ]
-                },
-                "error": "string | null"
-              },
-              "null"
-            ]
-          },
-          "missing": [
-            {
-              "type": "string",
-              "enum": [
-                "provider",
-                "primary_model",
-                "daytona_key",
-                "sandbox_image"
-              ]
-            }
-          ]
-        }
-      }
-    }
-  },
-  "PUT /api/account/tavily-key": {
-    "authenticated": true,
-    "parameters": {},
-    "body": {
-      "application/json": {
-        "api_key": {
-          "type": "string",
-          "format": "password",
-          "writeOnly": true
-        },
-        "other fields": "rejected"
-      }
-    },
-    "responses": {
-      "200": {
-        "application/json": {
-          "uses_own_keys": "boolean",
-          "can_store_keys": "boolean",
-          "models": {
-            "llm_model?": "string | null",
-            "sub_llm_model?": "string | null",
-            "decision_model?": "string | null"
-          },
-          "tavily_key_hint": "string | null",
-          "daytona_key_hint": "string | null",
-          "sandbox_image": {
-            "any": [
-              {
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "outdated",
-                    "building",
-                    "ready",
-                    "failed"
-                  ]
-                },
-                "error": "string | null"
-              },
-              "null"
-            ]
-          },
-          "missing": [
-            {
-              "type": "string",
-              "enum": [
-                "provider",
-                "primary_model",
-                "daytona_key",
-                "sandbox_image"
-              ]
-            }
-          ]
-        }
-      },
-      "422": null
-    }
-  },
-  "GET /api/auth/me": {
-    "authenticated": true,
-    "parameters": {},
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "user_id": "string",
-          "auth_mode": {
-            "type": "string",
-            "enum": [
-              "local",
-              "bearer",
-              "neon_auth"
-            ]
-          },
-          "auth_kind": {
-            "type": "string",
-            "enum": [
-              "local",
-              "workspace_bearer",
-              "provider_admin",
-              "neon_jwt"
-            ]
-          },
-          "is_admin": "boolean",
-          "email?": "string | null",
-          "name?": "string | null"
-        }
-      }
-    }
-  },
   "GET /api/memories": {
     "authenticated": true,
     "parameters": {
@@ -2349,7 +1953,6 @@
         "text/event-stream": "any"
       },
       "409": {},
-      "429": {},
       "503": {},
       "422": null
     }
@@ -2646,7 +2249,7 @@
             "additionalProperties": true,
             "type": "object"
           },
-          "status?": {
+          "status": {
             "any": [
               {
                 "database_configured": "boolean",
@@ -2672,11 +2275,7 @@
                 "max_concurrent_turns_per_worker": "integer",
                 "mlflow_tracking_uri": "string | null",
                 "mlflow_experiment": "string",
-                "skills_count": "integer",
-                "unclaimed_workspace_projects?": {
-                  "type": "integer",
-                  "default": 0
-                }
+                "skills_count": "integer"
               },
               "null"
             ]
@@ -2776,7 +2375,7 @@
             "additionalProperties": true,
             "type": "object"
           },
-          "status?": {
+          "status": {
             "any": [
               {
                 "database_configured": "boolean",
@@ -2802,11 +2401,7 @@
                 "max_concurrent_turns_per_worker": "integer",
                 "mlflow_tracking_uri": "string | null",
                 "mlflow_experiment": "string",
-                "skills_count": "integer",
-                "unclaimed_workspace_projects?": {
-                  "type": "integer",
-                  "default": 0
-                }
+                "skills_count": "integer"
               },
               "null"
             ]
@@ -2920,7 +2515,7 @@
             "additionalProperties": true,
             "type": "object"
           },
-          "status?": {
+          "status": {
             "any": [
               {
                 "database_configured": "boolean",
@@ -2946,11 +2541,7 @@
                 "max_concurrent_turns_per_worker": "integer",
                 "mlflow_tracking_uri": "string | null",
                 "mlflow_experiment": "string",
-                "skills_count": "integer",
-                "unclaimed_workspace_projects?": {
-                  "type": "integer",
-                  "default": 0
-                }
+                "skills_count": "integer"
               },
               "null"
             ]
@@ -3128,30 +2719,6 @@
         }
       },
       "422": null
-    }
-  },
-  "GET /auth-config": {
-    "authenticated": false,
-    "parameters": {},
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "auth_mode": {
-            "type": "string",
-            "enum": [
-              "local",
-              "bearer",
-              "neon_auth"
-            ]
-          },
-          "neon_auth_url?": "string | null",
-          "require_email_verification?": {
-            "type": "boolean",
-            "default": false
-          }
-        }
-      }
     }
   },
   "GET /healthz": {

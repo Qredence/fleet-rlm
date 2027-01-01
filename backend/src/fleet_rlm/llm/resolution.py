@@ -117,7 +117,6 @@ def resolve_provider_role_config(
     provider: ProviderRow,
     model_name: str,
     *,
-    user_owned: bool = False,
     include_secret: bool = True,
     reasoning_effort: ReasoningEffort | None = None,
 ) -> RoleModelConfig:
@@ -126,11 +125,7 @@ def resolve_provider_role_config(
     A custom address is checked against private networks, which resolves its name.
     """
     base_url = provider.base_url
-    if user_owned:
-        # Name the official address. DSPy would otherwise send the user's key wherever the
-        # server's environment points, such as OPENAI_BASE_URL.
-        base_url = PROVIDER_DIALECTS[provider.dialect].default_base_url
-    elif base_url:
+    if base_url:
         base_url = validate_endpoint_url(
             base_url, allow_private=settings.allow_private_llm_endpoints
         )

@@ -267,7 +267,7 @@ describe('ProjectPage', () => {
     await user.click(await screen.findByRole('combobox', { name: 'Model: GPT-5' }))
 
     expect(await screen.findByText('Only the workspace default is available.')).toBeTruthy()
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Default modelGPT-5'])
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Workspace defaultGPT-5'])
   })
 
   it('shows why the model could not be read and still starts a thread', async () => {
@@ -279,31 +279,6 @@ describe('ProjectPage', () => {
 
     await user.type(task(), 'Total the rows{Enter}')
     expect(onStart).toHaveBeenCalledWith('Total the rows', [], { uploads: [], settings: {}, threads: [] })
-  })
-
-  it('reads the model again once the user has finished setting up', async () => {
-    const previewChatModel = vi.fn()
-      .mockRejectedValueOnce(new Error('Enter your provider key again.'))
-      .mockResolvedValue({ id: 'm', label: 'Default', efforts: [] })
-    const api = {
-      previewChatModel, projectSkills: async () => [], searchProject: async () => [], listMemories: async () => [],
-      listProjectFiles: async () => ({ revision: 1, files: [] }),
-    } as unknown as FleetApi
-    const page = (setup?: string) => (
-      <MemoryRouter>
-        <SidebarProvider>
-          <ProjectPage
-            setup={setup} defaultModel="provider/p1/m" api={api} project={project} sessions={[]} running={null} changing={false}
-            onStart={vi.fn()} onNewThread={vi.fn()} onRename={vi.fn()} onArchive={vi.fn()} onEditPolicy={vi.fn()}
-          />
-        </SidebarProvider>
-      </MemoryRouter>
-    )
-    const { rerender } = render(page('Add a key'))
-    expect(await screen.findByText('Model unavailable')).toBeTruthy()
-    rerender(page())
-    await waitFor(() => expect(screen.queryByText('Model unavailable')).toBeNull())
-    expect(screen.queryByText('Enter your provider key again.')).toBeNull()
   })
 
   it('edits the instructions and Skills every new turn starts with', async () => {

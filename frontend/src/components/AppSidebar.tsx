@@ -1,4 +1,4 @@
-import { Brain, ChevronsUpDown, Gauge, LogOut, MessageSquarePlus, Monitor, Moon, Package, Settings, Sun } from 'lucide-react'
+import { Brain, Gauge, MessageSquarePlus, Monitor, Moon, Package, Settings, Sun } from 'lucide-react'
 import { lazy, useEffect, useRef, useState, type RefObject } from 'react'
 import { NavLink, useLocation } from 'react-router'
 import { DeferredOverlay } from '@/components/Deferred'
@@ -6,23 +6,21 @@ import { FluidMenu, FluidRow } from '@/components/SidebarRows'
 import { ProjectsSection } from '@/components/SidebarProjects'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
-import type { MenuItem } from '@/components/ui/dropdown-menu-popup'
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent,
-  SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarSeparator, SidebarTrigger, useSidebar,
+  SidebarHeader, SidebarMenuButton, SidebarSeparator, SidebarTrigger, useSidebar,
 } from '@/components/ui/sidebar'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { Project, Session } from '@/lib/api'
-import type { AuthMode, MeResponse } from '@/lib/auth'
 import type { ProjectAction } from './ProjectDialogs'
 
 const ProjectActionDialogs = lazy(() => import('./ProjectDialogs').then((module) => ({ default: module.ProjectActionDialogs })))
 const createProjectAction: ProjectAction = { kind: 'create' }
 
 const navigation = [
-  { to: '/memories', label: 'Memories', icon: Brain, adminOnly: false },
-  { to: '/capabilities', label: 'Capabilities', icon: Package, adminOnly: false },
-  { to: '/optimization', label: 'Optimization', icon: Gauge, adminOnly: true },
+  { to: '/memories', label: 'Memories', icon: Brain },
+  { to: '/capabilities', label: 'Capabilities', icon: Package },
+  { to: '/optimization', label: 'Optimization', icon: Gauge },
 ]
 const themeChoices = [
   { value: 'system', label: 'System', icon: Monitor },
@@ -30,73 +28,7 @@ const themeChoices = [
   { value: 'dark', label: 'Dark', icon: Moon },
 ] as const
 
-interface FooterAccountMenuProps {
-  principal: MeResponse
-  authMode: AuthMode
-  theme: ThemePreference
-  onThemeChange: (theme: ThemePreference) => void
-  onSettings: () => void
-  onSignOut: () => void
-}
-
-function FooterAccountMenu({
-  principal, authMode, theme, onThemeChange, onSettings, onSignOut,
-}: FooterAccountMenuProps) {
-  const activeTheme = themeChoices.find(({ value }) => value === theme) ?? themeChoices[0]
-  const isNeonAuth = authMode === 'neon_auth'
-  const displayName = principal.name?.trim() || principal.email || principal.user_id
-  const secondaryEmail = principal.name?.trim() && principal.email ? principal.email : null
-  const items: MenuItem[] = [
-    { label: 'Settings', icon: <Settings />, movesFocus: true, onSelect: onSettings },
-    {
-      kind: 'submenu',
-      label: 'Theme',
-      icon: <activeTheme.icon />,
-      detail: activeTheme.label,
-      choices: {
-        value: theme,
-        options: themeChoices.map(({ value, label, icon: Icon }) => ({
-          value, label, icon: <Icon />, onSelect: () => onThemeChange(value),
-        })),
-      },
-    },
-    ...(isNeonAuth ? [{ label: 'Log out', icon: <LogOut />, separatorBefore: true, onSelect: onSignOut }] : []),
-  ]
-
-  return (
-    <SidebarMenu>
-      <SidebarMenuItem>
-        <DeferredDropdownMenu
-          modal={false}
-          side="top"
-          align="start"
-          trigger={(
-            <SidebarMenuButton>
-              {isNeonAuth ? (
-                <span className="flex min-w-0 flex-1 items-baseline gap-2 text-left">
-                  <span className="truncate font-medium text-foreground">{displayName}</span>
-                  {secondaryEmail && <span className="truncate text-xs text-muted-foreground">{secondaryEmail}</span>}
-                </span>
-              ) : (
-                <>
-                  <Settings aria-hidden="true" />
-                  <span className="truncate">Preferences</span>
-                </>
-              )}
-              <ChevronsUpDown aria-hidden="true" className="ml-auto shrink-0 text-muted-foreground" />
-            </SidebarMenuButton>
-          )}
-          items={items}
-        />
-      </SidebarMenuItem>
-    </SidebarMenu>
-  )
-}
-
 interface AppSidebarProps {
-  principal: MeResponse
-  authMode: AuthMode
-  onSignOut: () => void
   sessions: Session[]
   changing: boolean
   error: string
@@ -118,7 +50,7 @@ interface AppSidebarProps {
 }
 
 export function AppSidebar({
-  principal, authMode, onSignOut,
+
   sessions, changing, error, running, theme, onThemeChange, onSettings, onNewThread,
   projects, projectsLoading, projectsError, createProjectOpen = false, onCreateProjectOpenChange, createProjectTrigger,
   onCreateProject, onRenameProject, onArchiveProject, onCreateInProject,
@@ -129,8 +61,8 @@ export function AppSidebar({
   const dialogTrigger = useRef<HTMLElement | null>(null)
   const createButton = useRef<HTMLButtonElement>(null)
   const activeProjectAction: ProjectAction | null = createProjectOpen ? createProjectAction : projectAction
+  const activeTheme = themeChoices.find(({ value }) => value === theme) ?? themeChoices[0]
   const collapsed = !isMobile && state === 'collapsed'
-  const visibleNavigation = navigation.filter((item) => !item.adminOnly || principal.is_admin)
 
   useEffect(() => setOpenMobile(false), [isMobile, locationKey, setOpenMobile])
   useEffect(() => {
@@ -167,7 +99,7 @@ export function AppSidebar({
                             <MessageSquarePlus aria-hidden="true" /><span>New thread</span>
                           </SidebarMenuButton>
                         </FluidRow>
-                        {visibleNavigation.map(({ to, label, icon: Icon }, index) => (
+                        {navigation.map(({ to, label, icon: Icon }, index) => (
                           <FluidRow key={to} index={index + 1} register={register}>
                             <SidebarMenuButton render={<NavLink to={to} />} isActive={pathname === to || pathname.startsWith(to + '/')}>
                               <Icon aria-hidden="true" /><span>{label}</span>
@@ -198,20 +130,35 @@ export function AppSidebar({
           <SidebarFooter>
             {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
             <SidebarSeparator className="mx-0" />
-            <FooterAccountMenu
-              principal={principal}
-              authMode={authMode}
-              theme={theme}
-              onThemeChange={onThemeChange}
-              onSettings={() => {
-                setOpenMobile(false)
-                onSettings()
-              }}
-              onSignOut={() => {
-                setOpenMobile(false)
-                onSignOut()
-              }}
-            />
+            <FluidMenu label="Preferences">
+              {(register) => (
+                <>
+                  <FluidRow index={0} register={register}>
+                    <SidebarMenuButton type="button" onClick={onSettings}>
+                      <Settings aria-hidden="true" /><span>Settings</span>
+                    </SidebarMenuButton>
+                  </FluidRow>
+                  <FluidRow index={1} register={register}>
+                    <DeferredDropdownMenu
+                      modal={false} side="top"
+                      trigger={(
+                        <SidebarMenuButton aria-label={`Theme: ${activeTheme.label}`}>
+                          <activeTheme.icon aria-hidden="true" />
+                          <span>Theme</span>
+                          <span className="ml-auto text-xs text-muted-foreground">{activeTheme.label}</span>
+                        </SidebarMenuButton>
+                      )}
+                      choices={{
+                        value: theme,
+                        options: themeChoices.map(({ value, label, icon: Icon }) => ({
+                          value, label, icon: <Icon />, onSelect: () => onThemeChange(value),
+                        })),
+                      }}
+                    />
+                  </FluidRow>
+                </>
+              )}
+            </FluidMenu>
           </SidebarFooter>
         </div>
       </Sidebar>

@@ -7,7 +7,6 @@ from typing import Any
 import dspy
 
 from fleet_rlm import db as store
-from fleet_rlm.auth import NeonAuthVerifier
 from fleet_rlm.config import Settings
 from fleet_rlm.interpreter import AsyncDaytona
 from fleet_rlm.llm import drain_pending_lm_closes
@@ -35,7 +34,6 @@ class Runtime(Services):
     mlflow_experiment_id: str | None = None
     mlflow_optimization_experiment_id: str | None = None
     tracking_pending: bool = False
-    auth_verifier: NeonAuthVerifier | None = None
     optimizations: set[asyncio.Task[None]] = field(default_factory=set)
     _orphan_workers: set[asyncio.Future[Any]] = field(default_factory=set, repr=False)
     memory_semaphore: asyncio.Semaphore = field(init=False)

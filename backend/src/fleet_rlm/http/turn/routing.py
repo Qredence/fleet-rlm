@@ -88,7 +88,7 @@ async def route_turn_skills(
     try:
         async with (
             asyncio.timeout(seconds),
-            open_decision_lm(runtime, turn.account, effective) as lm,
+            open_decision_lm(runtime, effective) as lm,
         ):
             model_name = lm.model
             selection = await select_skills_async(

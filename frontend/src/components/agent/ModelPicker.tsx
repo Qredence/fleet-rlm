@@ -20,7 +20,7 @@ interface ModelOption {
 
 function modelOptions(catalog: ModelCatalog | null, pinned: string | null, current?: ChatModel): ModelOption[] {
   const options = [
-    { value: '', label: 'Default model', provider: catalog ? modelName(catalog.workspace_default) : '' },
+    { value: '', label: 'Workspace default', provider: catalog ? modelName(catalog.workspace_default) : '' },
     ...(catalog?.models ?? [])
       .filter(({ id, role, dialect }) =>
         role !== 'decision' && dialect !== 'typesafe' && (id !== catalog?.workspace_default || id === pinned),

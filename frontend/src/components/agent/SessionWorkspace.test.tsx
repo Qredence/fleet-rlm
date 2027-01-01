@@ -90,8 +90,7 @@ function renderWorkspace(recentStops = new Map<string, number>()) {
     <MemoryRouter>
       <SidebarProvider>
         <SessionWorkspace
-          api={api} authFetch={fetch} canInstallGlobal={false}
-          session={session} project={project} projectThreads={[session]}
+          api={api} token="secret" session={session} project={project} projectThreads={[session]}
           onDeleteThread={async () => {}} skills={[]} skillsError="" visible
           recentStops={{ current: recentStops }} preferFilesDock={false} setPreferFilesDock={() => {}}
           onActivity={() => {}} onTurnAccepted={onTurnAccepted} onTurnComplete={() => {}}

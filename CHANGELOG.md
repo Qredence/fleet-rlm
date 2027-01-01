@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+- Fleet now serves one owner per installation. The multi-user sign-in, personal keys, membership and quota features from 0.20.0 have been removed. Use a fresh database. There is no upgrade path from the multi-user revisions.
+
 - The backend, CLI, and optimization workers now require Python 3.14. For a tool installation, run `uv tool install --python 3.14 fleet-rlm` when upgrading from Python 3.13. Include `--with "mlflow<3.20"` if you previously installed Fleet with full MLflow.
 
 ## [0.20.0](https://github.com/Qredence/fleet-rlm/compare/v0.19.0...v0.20.0)
@@ -21,7 +23,7 @@ All notable changes to this project are documented in this file.
 ### Added
 
 - Multi-user authentication backed by **Neon Auth (Managed Better Auth)** with `NEON_AUTH_BASE_URL`, `NEON_AUTH_JWKS_URL` (and `FLEET_NEON_AUTH_*` aliases), `FLEET_NEON_AUTH_REQUIRE_EMAIL_VERIFICATION`, `FLEET_ADMIN_USER_IDS`, and `FLEET_MAX_CONCURRENT_TURNS_PER_USER`.
-- Users who sign in with Neon Auth bring their own model provider and Daytona keys, and optional TypeSafe and Tavily keys. Fleet never falls back to the host's keys for them. Accounts in `FLEET_ADMIN_USER_IDS`, and the `local` and `bearer` modes, keep using the host's. See [user-owned credentials](docs/designs/user-owned-credentials.md).
+- Users who sign in with Neon Auth bring their own model provider and Daytona keys, and optional TypeSafe and Tavily keys. Fleet never falls back to the host's keys for them. Accounts in `FLEET_ADMIN_USER_IDS`, and the `local` and `bearer` modes, keep using the host's. See [user-owned credentials](https://github.com/Qredence/fleet-rlm/blob/v0.20.0/docs/designs/user-owned-credentials.md).
   - Users set up their providers, models and Daytona key in Settings. The composer says what is missing until they finish.
   - Their threads run in their own Daytona account, from an image that Fleet builds there.
   - Their providers use official addresses only. Custom addresses, Ollama, vLLM and Neon AI Gateway stay with administrators.

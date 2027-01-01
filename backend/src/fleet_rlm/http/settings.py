@@ -2,14 +2,13 @@
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from fleet_rlm import db as store
 from fleet_rlm import llm
-from fleet_rlm.accounts import SERVER_ACCOUNT, Account
 from fleet_rlm.config import ProviderDialect, Settings, WorkspaceSettingsPatch
-from fleet_rlm.http.access import AccountDep, AdminDep, PrincipalDep
+from fleet_rlm.http.access import can_manage_settings, require_settings_access
 from fleet_rlm.http.dependencies import RuntimeDep, display_endpoint_url, skill_registry
 from fleet_rlm.http.models import (
     CatalogModel,
@@ -52,14 +51,13 @@ class WorkspaceSettingsStatus(BaseModel):
     mlflow_tracking_uri: str | None
     mlflow_experiment: str
     skills_count: int
-    unclaimed_workspace_projects: int = 0
 
 
 class WorkspaceSettingsView(BaseModel):
     effective: WorkspaceSettingsFields
     defaults: WorkspaceSettingsFields
     overrides: dict[str, Any]
-    status: WorkspaceSettingsStatus | None = None
+    status: WorkspaceSettingsStatus | None
 
 
 class ProviderCatalogModel(CatalogModel):
@@ -82,25 +80,16 @@ def _llm_credential_source(base: Settings) -> LlmCredentialSource:
 
 
 async def _workspace_settings_view(
-    runtime: Runtime, account: Account, raw_overrides: dict[str, Any], *, include_status: bool
+    runtime: Runtime, raw_overrides: dict[str, Any], *, include_status: bool = True
 ) -> WorkspaceSettingsView:
     overrides = llm.sanitize_overrides(raw_overrides)
     base = runtime.settings
-    if account.owner is not None:
-        # A user sees the workspace's limits with their own models.
-        base = account.scope(base).model_copy(update=dict.fromkeys(account.models, ""))
-    effective = base.model_copy(update=overrides)
-    if account.owner is not None:
-        effective = effective.model_copy(update=account.models)
-        overrides |= account.models
-    status = None
-    if include_status:
-        unclaimed = (
-            await store.count_unclaimed_workspace_projects(runtime.sessionmaker)
-            if base.auth_mode == "neon_auth"
-            else 0
-        )
-        status = WorkspaceSettingsStatus(
+    effective = llm.merge_settings(base, overrides)
+    return WorkspaceSettingsView(
+        defaults=settings_fields(base),
+        effective=settings_fields(effective),
+        overrides=overrides,
+        status=WorkspaceSettingsStatus(
             database_configured=bool(base.database_url),
             daytona_configured=bool(base.daytona_api_key.get_secret_value()),
             daytona_image=base.daytona_image,
@@ -119,37 +108,32 @@ async def _workspace_settings_view(
             mlflow_tracking_uri=display_endpoint_url(base.mlflow_tracking_uri),
             mlflow_experiment=base.mlflow_experiment,
             skills_count=len((await skill_registry(runtime)).available_skills(base)),
-            unclaimed_workspace_projects=unclaimed,
         )
-    return WorkspaceSettingsView(
-        effective=settings_fields(effective),
-        defaults=settings_fields(base),
-        overrides=overrides,
-        status=status,
+        if include_status
+        else None,
     )
 
 
 @router.get("/models")
 async def list_models(
-    runtime: RuntimeDep, response: Response, account: AccountDep, role: ChatModelRole = "llm_model"
+    runtime: RuntimeDep, response: Response, role: ChatModelRole = "llm_model"
 ) -> ModelCatalog:
     """List configured environment models and available registered provider models."""
-    effective = await effective_settings(runtime, account)
+    effective = await effective_settings(runtime)
     response.headers["Cache-Control"] = "private, no-store"
     models = []
-    if account.owner is None:
-        models.extend(
-            ProviderCatalogModel(
-                id=name,
-                label=env_chat_model_label(name),
-                provider=provider_label,
-                dialect=dialect,
-            )
-            for name, provider_label, dialect in await env_chat_models(
-                runtime.settings, effective, role
-            )
+    models.extend(
+        ProviderCatalogModel(
+            id=name,
+            label=env_chat_model_label(name),
+            provider=provider_label,
+            dialect=dialect,
         )
-    for provider in await store.list_llm_providers(runtime.sessionmaker, owner=account.owner):
+        for name, provider_label, dialect in await env_chat_models(
+            runtime.settings, effective, role
+        )
+    )
+    for provider in await store.list_llm_providers(runtime.sessionmaker):
         roles: dict[str, llm.ModelRoleKind] = {
             model.id: ("decision" if provider.dialect == "typesafe" else model.role)
             for model in llm.cached_models(provider)
@@ -179,53 +163,49 @@ async def list_models(
 
 @router.get("/chat-model")
 async def preview_chat_model(
-    response: Response, runtime: RuntimeDep, account: AccountDep, model: str | None = None
+    response: Response, runtime: RuntimeDep, model: str | None = None
 ) -> ChatModel:
     """Resolve supported effort choices before creating a thread."""
     response.headers["Cache-Control"] = "private, no-store"
-    effective = await effective_settings(runtime, account)
+    effective = await effective_settings(runtime)
     if model is not None:
         try:
-            await validate_chat_model(runtime, account, model, effective=effective)
+            await validate_chat_model(runtime, model, effective=effective)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
-    return await primary_chat_model(runtime, account, effective, model)
+    return await primary_chat_model(runtime, effective, model)
 
 
 @router.get("")
-async def get_settings(
-    runtime: RuntimeDep, principal: PrincipalDep, account: AccountDep
-) -> WorkspaceSettingsView:
+async def get_settings(request: Request, runtime: RuntimeDep) -> WorkspaceSettingsView:
     overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
     return await _workspace_settings_view(
-        runtime, account, overrides, include_status=principal.is_admin
+        runtime, overrides, include_status=can_manage_settings(request, runtime)
     )
 
 
-@router.patch("")
+@router.patch("", dependencies=[Depends(require_settings_access)])
 async def patch_settings(
-    payload: WorkspaceSettingsPatch, runtime: RuntimeDep, _admin: AdminDep
+    payload: WorkspaceSettingsPatch, runtime: RuntimeDep
 ) -> WorkspaceSettingsView:
     changes = payload.model_dump(exclude_unset=True)
     try:
         if payload.llm_model is not None:
-            await validate_workspace_model(runtime, SERVER_ACCOUNT, "llm_model", payload.llm_model)
+            await validate_workspace_model(runtime, "llm_model", payload.llm_model)
         if payload.sub_llm_model is not None:
-            await validate_workspace_model(
-                runtime, SERVER_ACCOUNT, "sub_llm_model", payload.sub_llm_model
-            )
+            await validate_workspace_model(runtime, "sub_llm_model", payload.sub_llm_model)
         if payload.decision_model is not None:
-            await validate_decision_model(runtime, SERVER_ACCOUNT, payload.decision_model)
+            await validate_decision_model(runtime, payload.decision_model)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     if changes:
         overrides = await store.update_workspace_settings_overrides(runtime.sessionmaker, changes)
     else:
         overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
-    return await _workspace_settings_view(runtime, SERVER_ACCOUNT, overrides, include_status=True)
+    return await _workspace_settings_view(runtime, overrides)
 
 
-@router.delete("")
-async def reset_settings(runtime: RuntimeDep, _admin: AdminDep) -> WorkspaceSettingsView:
+@router.delete("", dependencies=[Depends(require_settings_access)])
+async def reset_settings(runtime: RuntimeDep) -> WorkspaceSettingsView:
     overrides = await store.reset_workspace_settings_overrides(runtime.sessionmaker)
-    return await _workspace_settings_view(runtime, SERVER_ACCOUNT, overrides, include_status=True)
+    return await _workspace_settings_view(runtime, overrides)
