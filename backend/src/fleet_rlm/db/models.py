@@ -35,7 +35,6 @@ INLINE_DOCUMENT_PREFIX = "files/inline-message-"
 INLINE_DOCUMENT_MIN_CHARS = 16_384
 LLM_PROVIDER_NAME_CONSTRAINT = "uq_llm_providers_name"
 OPTIMIZATION_LOCK_INDEX = "optimization_runs_one_running"
-_USER_ID_CHECK = "~ '^neon:[A-Za-z0-9._:@-]{1,128}$'"
 
 
 # Mutations lock the Session before its Run. New rows that point at the Session can still commit.
@@ -49,8 +48,6 @@ type FileKind = Literal["input", "artifact"]
 type ProjectFileSource = Literal["input", "artifact", "answer", "edit"]
 type MemoryScope = Literal["session", "project", "global"]
 type MemoryKind = Literal["fact", "procedure"]
-type ProjectMemberRole = Literal["owner"]
-type ImageStatus = Literal["building", "ready", "failed"]
 
 
 class Base(DeclarativeBase):
@@ -80,27 +77,6 @@ class Project(Base):
     skill_allowlist: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
     default_pins: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     policy_version: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
-
-
-class ProjectMember(Base):
-    __tablename__ = "project_members"
-    __table_args__ = (
-        CheckConstraint(
-            "user_id ~ '^(fleet:workspace|neon:[A-Za-z0-9._:@-]{1,128})$'",
-            name="ck_project_members_user_id",
-        ),
-        CheckConstraint("role IN ('owner')", name="ck_project_members_role"),
-        Index("idx_project_members_user_project", "user_id", "project_id"),
-    )
-
-    project_id: Mapped[UUID] = mapped_column(
-        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
-    )
-    user_id: Mapped[str] = mapped_column(primary_key=True)
-    role: Mapped[ProjectMemberRole] = mapped_column(
-        Text, default="owner", server_default=text("'owner'")
-    )
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class StoredObject(Base):
@@ -169,9 +145,6 @@ Index("idx_project_heads", ProjectFile.project_id, ProjectFile.path, ProjectFile
 
 class Session(Base):
     __tablename__ = "sessions"
-    __table_args__ = (
-        CheckConstraint(f"sandbox_user_id {_USER_ID_CHECK}", name="ck_sessions_sandbox_user_id"),
-    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     project_id: Mapped[UUID] = mapped_column(
@@ -180,8 +153,6 @@ class Session(Base):
     title: Mapped[str]
     daytona_sandbox_id: Mapped[str | None] = mapped_column(Text, unique=True)
     pending_sandbox_name: Mapped[str | None]
-    # Whose Daytona account holds the sandbox. Null means the server's.
-    sandbox_user_id: Mapped[str | None]
     sandbox_needs_cleanup: Mapped[bool] = mapped_column(server_default=text("false"))
     deleting: Mapped[bool] = mapped_column(server_default=text("false"))
     model_override: Mapped[str | None]
@@ -363,26 +334,10 @@ class LLMProvider(Base):
             "api_mode IN ('auto', 'chat', 'responses')",
             name="ck_llm_providers_api_mode",
         ),
-        CheckConstraint(f"owner_user_id {_USER_ID_CHECK}", name="ck_llm_providers_owner"),
-        CheckConstraint(
-            "owner_user_id IS NULL OR ("
-            "credential_source = 'explicit' AND base_url IS NULL "
-            "AND NULLIF(btrim(api_key_ciphertext), '') IS NOT NULL "
-            "AND dialect IN ('openai', 'anthropic', 'gemini', 'openrouter', 'xai', 'groq', "
-            "'deepseek', 'typesafe'))",
-            name="ck_llm_providers_user_shape",
-        ),
-        UniqueConstraint(
-            "owner_user_id",
-            "name",
-            name=LLM_PROVIDER_NAME_CONSTRAINT,
-            postgresql_nulls_not_distinct=True,
-        ),
+        UniqueConstraint("name", name=LLM_PROVIDER_NAME_CONSTRAINT),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    # The user whose key it holds. Null means the server's.
-    owner_user_id: Mapped[str | None]
     name: Mapped[str]
     dialect: Mapped[ProviderDialect] = mapped_column(Text)
     credential_source: Mapped[ProviderCredentialSource] = mapped_column(
@@ -395,49 +350,6 @@ class LLMProvider(Base):
     default_model: Mapped[str | None]
     cached_models_json: Mapped[list[JsonObject] | None] = mapped_column(JSONB)
     last_tested_at: Mapped[datetime | None]
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
-
-
-class UserAccount(Base):
-    """The keys a user brings, and the models they chose. Admins use the server's instead."""
-
-    __tablename__ = "user_accounts"
-    __table_args__ = (
-        CheckConstraint(f"user_id {_USER_ID_CHECK}", name="ck_user_accounts_user_id"),
-        CheckConstraint(
-            "(tavily_key_ciphertext IS NULL) = (tavily_key_hint IS NULL)",
-            name="ck_user_accounts_tavily_key",
-        ),
-        CheckConstraint(
-            "num_nulls(daytona_key_ciphertext, daytona_key_hint, daytona_project_id) IN (0, 3)",
-            name="ck_user_accounts_daytona_key",
-        ),
-        CheckConstraint(
-            "image_status IN ('building', 'ready', 'failed')",
-            name="ck_user_accounts_image_status",
-        ),
-        CheckConstraint(
-            "num_nulls(image_id, image_name, image_status) = 3 "
-            "OR (image_name IS NOT NULL AND image_status IS NOT NULL "
-            "AND daytona_key_ciphertext IS NOT NULL "
-            "AND (image_status = 'failed' OR image_id IS NOT NULL))",
-            name="ck_user_accounts_image",
-        ),
-    )
-
-    user_id: Mapped[str] = mapped_column(primary_key=True)
-    models: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
-    tavily_key_ciphertext: Mapped[str | None]
-    tavily_key_hint: Mapped[str | None]
-    daytona_key_ciphertext: Mapped[str | None]
-    daytona_key_hint: Mapped[str | None]
-    # The Daytona project the key belongs to. A new key for the same one keeps its sandboxes.
-    daytona_project_id: Mapped[str | None]
-    image_id: Mapped[str | None]
-    image_name: Mapped[str | None]
-    image_status: Mapped[ImageStatus | None] = mapped_column(Text)
-    image_error: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
@@ -518,19 +430,5 @@ class ProviderConflictError(RuntimeError):
     """A provider's name is taken, or something still uses the provider."""
 
 
-class AccountConflictError(RuntimeError):
-    """A user's keys are in use, or changed while something was starting."""
-
-
 class OptimizationBusyError(RuntimeError):
     """Another optimization is running."""
-
-
-class QuotaExceededError(RuntimeError):
-    """A caller reached a per-user concurrency limit."""
-
-    def __init__(self, status: int, detail: str, retry_after: int | None = None) -> None:
-        super().__init__(detail)
-        self.status = status
-        self.detail = detail
-        self.retry_after = retry_after

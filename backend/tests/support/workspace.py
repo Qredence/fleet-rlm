@@ -5,19 +5,13 @@ from __future__ import annotations
 import hashlib
 import socket
 from contextlib import asynccontextmanager
-from dataclasses import is_dataclass, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
-from pydantic import SecretStr
-
-from fleet_rlm import api, db, llm
-from fleet_rlm.auth import AuthError, Principal
-from fleet_rlm.config import WORKSPACE_USER_ID
+from fleet_rlm import db, llm
 from fleet_rlm.db import StagedFile, StoredObject
 from fleet_rlm.db.projects import policy_snapshot
-from fleet_rlm.interpreter import AuthenticationError, NotFoundError
 from fleet_rlm.storage import StorageIntegrityError, StorageObjectMissing
 
 AUTH = {"Authorization": "Bearer offline-token"}
@@ -51,7 +45,6 @@ class OfflineStore:
             archived_at=None,
         )
         self.projects: dict[UUID, db.Project] = {self.project_id: self.project}
-        self.project_members: set[tuple[UUID, str]] = {(self.project_id, WORKSPACE_USER_ID)}
         self.session_id = uuid4()
         self.session = db.Session(
             id=self.session_id,
@@ -72,7 +65,6 @@ class OfflineStore:
         self.statements = []
         self.workspace_overrides = {}
         self.skills: dict[tuple[UUID | None, str], bytes] = {}
-        self.accounts: dict[str, db.UserAccount] = {}
 
     @property
     def active(self) -> UUID | None:
@@ -84,48 +76,6 @@ class OfflineStore:
             self.active_by_session.pop(self.session_id, None)
         else:
             self.active_by_session[self.session_id] = value
-
-    async def get_user_account(self, _sessionmaker, user_id):
-        return self.accounts.get(user_id)
-
-    def _account(self, user_id):
-        return self.accounts.setdefault(user_id, db.UserAccount(user_id=user_id, models={}))
-
-    async def update_user_models(self, _sessionmaker, user_id, changes):
-        account = self._account(user_id)
-        merged = {**account.models, **changes}
-        account.models = {role: model for role, model in merged.items() if model is not None}
-        return account.models
-
-    async def set_tavily_key(self, _sessionmaker, user_id, ciphertext, hint):
-        account = self._account(user_id)
-        account.tavily_key_ciphertext, account.tavily_key_hint = ciphertext, hint
-
-    async def set_daytona_key(self, _sessionmaker, user_id, key):
-        account = self._account(user_id)
-        if self.active_by_session:
-            raise db.AccountConflictError("Wait for the running turn to finish, then try again.")
-        held = []
-        if key is None or key.project_id != account.daytona_project_id:
-            held = [
-                db.accounts.unlink_sandbox(session)
-                for session in self.sessions.values()
-                if session.sandbox_user_id == user_id
-            ]
-            for name in ("image_id", "image_name", "image_status", "image_error"):
-                setattr(account, name, None)
-        account.daytona_key_ciphertext = key and key.ciphertext
-        account.daytona_key_hint = key and key.hint
-        account.daytona_project_id = key and key.project_id
-        return held
-
-    async def save_image(
-        self, _sessionmaker, user_id, *, daytona_project_id, name, image_id, status, error=None
-    ):
-        account = self._account(user_id)
-        if account.daytona_project_id == daytona_project_id:
-            account.image_name, account.image_id = name, image_id
-            account.image_status, account.image_error = status, error
 
     async def list_installed_skills(self, _db, project_id=None):
         by_name: dict[str, bytes] = {}
@@ -177,17 +127,6 @@ class OfflineStore:
         self.active_by_session.pop(record.id, None)
         self.files = {key: file for key, file in self.files.items() if key[0] != record.id}
 
-    def _member_projects(self, user_id: str | None) -> set[UUID]:
-        if user_id is None:
-            return set(self.projects)
-        return {pid for pid, uid in self.project_members if uid == user_id}
-
-    def _member_user_param(self, params: dict) -> str | None:
-        for key, value in params.items():
-            if key.startswith("user_id") and isinstance(value, str):
-                return value
-        return None
-
     async def execute(self, query):
         assert self.checkouts > 0
         self.statements.append(query)
@@ -195,7 +134,7 @@ class OfflineStore:
             if query.column_descriptions[0]["type"] is db.Session:
                 params = query.compile().params
                 session = self.sessions.get(params["id_1"])
-                if session and (session.project_id, params["user_id_1"]) in self.project_members:
+                if session:
                     return [(session, None)]
                 return []
             assert [col["name"] for col in query.column_descriptions] == ["id", "project_id"]
@@ -217,23 +156,9 @@ class OfflineStore:
         params = compiled.params
         limit = query._limit_clause.value if query._limit_clause is not None else None
         entity = query.column_descriptions[0]["entity"]
-        col_name = query.column_descriptions[0].get("name")
-        if entity is db.ProjectMember and col_name == "project_id":
-            uid = self._member_user_param(params)
-            if uid is None:
-                return []
-            ids = self._member_projects(uid)
-            for key, value in params.items():
-                if key.startswith("project_id") and isinstance(value, (list, tuple, set)):
-                    ids &= set(value)
-                elif key.startswith("project_id") and isinstance(value, UUID):
-                    ids &= {value}
-            return list(ids)
+
         if entity is db.Project:
             rows = sorted(self.projects.values(), key=lambda item: item.id, reverse=True)
-            if "project_members" in sql:
-                allowed = self._member_projects(self._member_user_param(params))
-                rows = [item for item in rows if item.id in allowed]
             if "projects.archived_at IS NULL" in sql:
                 rows = [item for item in rows if item.archived_at is None]
             elif "projects.archived_at IS NOT NULL" in sql:
@@ -260,21 +185,11 @@ class OfflineStore:
         desc = query.column_descriptions[0]
         entity = desc["entity"]
         col_name = desc.get("name")
-        if entity is db.ProjectMember and col_name == "project_id":
-            uid = self._member_user_param(params)
-            pid = params.get("project_id_1")
-            if uid is not None and pid is not None:
-                return pid if (pid, uid) in self.project_members else None
-            return None
         if entity is db.Project:
             pid = params.get("id_1")
             project = self.projects.get(pid) if isinstance(pid, UUID) else None
             if project is None:
                 return None
-            if "project_members" in sql:
-                uid = self._member_user_param(params)
-                if uid is not None and (project.id, uid) not in self.project_members:
-                    return None
             return project
         if entity is db.Session:
             session = self.sessions.get(params.get("id_1"))
@@ -282,10 +197,6 @@ class OfflineStore:
                 return None
             if "sessions.deleting IS false" in sql and session.deleting:
                 return None
-            if "project_members" in sql:
-                uid = self._member_user_param(params)
-                if uid is not None and (session.project_id, uid) not in self.project_members:
-                    return None
             if col_name == "project_id":
                 return session.project_id
             if col_name == "id":
@@ -296,13 +207,6 @@ class OfflineStore:
         if entity is db.File:
             session_id = params.get("session_id_1", self.session_id)
             file = self.files.get((session_id, params["path_1"]))
-            if file and "project_members" in sql:
-                session = self.sessions.get(session_id)
-                uid = self._member_user_param(params)
-                if session is None or (
-                    uid is not None and (session.project_id, uid) not in self.project_members
-                ):
-                    return None
             if file and col_name == "id":
                 return file.id
             return file
@@ -312,9 +216,6 @@ class OfflineStore:
         now = datetime.now(UTC)
         if isinstance(record, db.StoredObject):
             return  # Only its file is ever looked up.
-        if isinstance(record, db.ProjectMember):
-            self.project_members.add((record.project_id, record.user_id))
-            return
         if record.id is None:
             record.id = uuid4()
         if record.created_at is None:
@@ -340,12 +241,10 @@ class OfflineStore:
                 record.approved = False
             self.memories[record.id] = record
 
-    async def get_session(self, _sessionmaker, session_id, *, user_id=None):
+    async def get_session(self, _sessionmaker, session_id):
         async with self() as connection:
             session = await connection.get(db.Session, session_id)
             if session is None or session.deleting:
-                raise db.SessionNotFoundError(session_id)
-            if user_id is not None and (session.project_id, user_id) not in self.project_members:
                 raise db.SessionNotFoundError(session_id)
             return session
 
@@ -376,21 +275,9 @@ class OfflineStore:
                 return sandbox_id, True
             return session.daytona_sandbox_id, False
 
-    async def unlink_foreign_sandbox(self, _sessionmaker, session_id, run_id, *, sandbox_user_id):
+    async def reserve_sandbox(self, _sessionmaker, session_id, run_id, *, expected):
         async with self():
             session = self.sessions[session_id]
-            assert self.active_by_session[session_id] == run_id
-            assert session.sandbox_user_id != sandbox_user_id
-            return db.accounts.unlink_sandbox(session)
-
-    async def reserve_sandbox(
-        self, _sessionmaker, session_id, run_id, *, expected, sandbox_user_id
-    ):
-        async with self():
-            session = self.sessions[session_id]
-            if expected or session.pending_sandbox_name:
-                assert session.sandbox_user_id == sandbox_user_id
-            session.sandbox_user_id = sandbox_user_id
             assert session.daytona_sandbox_id == expected
             assert self.active_by_session[session_id] == run_id
             if session.pending_sandbox_name is not None:
@@ -405,8 +292,6 @@ class OfflineStore:
         _prompt,
         admit=None,
         *,
-        user_id=None,
-        max_concurrent_turns_per_user=0,
         models=None,
         daytona_key=None,
     ):
@@ -414,20 +299,8 @@ class OfflineStore:
             session = self.sessions.get(session_id)
             if session is None:
                 raise db.SessionNotFoundError(session_id)
-            if user_id is not None and (session.project_id, user_id) not in self.project_members:
-                raise db.SessionNotFoundError(session_id)
             if session_id in self.active_by_session:
                 raise db.TurnConflictError
-            if max_concurrent_turns_per_user > 0 and user_id is not None:
-                active = sum(
-                    1
-                    for sid in self.active_by_session
-                    if (self.sessions[sid].project_id, user_id) in self.project_members
-                )
-                if active >= max_concurrent_turns_per_user:
-                    raise db.QuotaExceededError(
-                        429, "Too many concurrent turns active", retry_after=5
-                    )
             project = self.projects[session.project_id]
             policy = policy_snapshot(project)
             if admit is not None:
@@ -566,60 +439,6 @@ async def stage(factory, path, content, *, kind="artifact", storage=None):
     return StagedFile(path, kind, stored)
 
 
-ALICE = Principal(user_id="neon:alice", is_admin=False, auth_kind="neon_jwt", email="a@test")
-
-BOB = Principal(user_id="neon:bob", is_admin=False, auth_kind="neon_jwt", email="b@test")
-
-CAROL = Principal(user_id="neon:carol", is_admin=True, auth_kind="neon_jwt", email="c@test")
-
-ALICE_AUTH = {"Authorization": "Bearer jwt-alice"}
-
-BOB_AUTH = {"Authorization": "Bearer jwt-bob"}
-
-CAROL_AUTH = {"Authorization": "Bearer jwt-carol"}
-
-ADMIN_TOKEN = "break-glass-admin"
-
-ADMIN_TOKEN_AUTH = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
-
-
-class _FakeVerifier:
-    def __init__(self, mapping: dict[str, Principal]) -> None:
-        self._mapping = mapping
-
-    async def verify(self, token: str) -> Principal:
-        if token in self._mapping:
-            return self._mapping[token]
-        raise AuthError(401, "Invalid bearer token")
-
-
-def enable_neon_auth(runtime, *, admin_token: str | None = ADMIN_TOKEN) -> None:
-    neon_settings = runtime.settings.model_copy(
-        update={
-            "api_bearer_token": None,
-            "provider_admin_token": SecretStr(admin_token) if admin_token else None,
-            "neon_auth_base_url": "https://auth.example.neon.tech/neondb/auth",
-            "neon_auth_jwks_url": "https://auth.example.neon.tech/neondb/auth/.well-known/jwks.json",
-            "admin_user_ids": frozenset({CAROL.user_id}),
-        }
-    )
-    updates = {
-        "settings": neon_settings,
-        "auth_verifier": _FakeVerifier(
-            {
-                "jwt-alice": ALICE,
-                "jwt-bob": BOB,
-                "jwt-carol": CAROL,
-            }
-        ),
-    }
-    api.app.state.runtime = (
-        replace(runtime, **updates)
-        if is_dataclass(runtime) and not isinstance(runtime, type)
-        else SimpleNamespace(**(vars(runtime) | updates))
-    )
-
-
 class MemoryProviders:
     """The provider and settings tables, kept in memory."""
 
@@ -639,26 +458,22 @@ class MemoryProviders:
         self.overrides = {name: value for name, value in merged.items() if value is not None}
         return dict(self.overrides)
 
-    async def list(self, _sessionmaker, *, owner) -> list[db.LLMProvider]:
-        rows = (row for row in self.rows.values() if row.owner_user_id == owner)
+    async def list(self, _sessionmaker) -> list[db.LLMProvider]:
+        rows = (row for row in self.rows.values())
         return sorted(rows, key=lambda row: (row.name, row.id))
 
-    async def get(self, _sessionmaker, provider_id, *, owner) -> db.LLMProvider | None:
+    async def get(self, _sessionmaker, provider_id) -> db.LLMProvider | None:
         row = self.rows.get(provider_id)
-        return row if row is not None and row.owner_user_id == owner else None
+        return row
 
-    async def create(self, _sessionmaker, *, owner, **values) -> db.LLMProvider:
+    async def create(self, _sessionmaker, **values) -> db.LLMProvider:
         now = datetime.now(UTC)
-        row = db.LLMProvider(
-            id=uuid4(), owner_user_id=owner, created_at=now, updated_at=now, **values
-        )
+        row = db.LLMProvider(id=uuid4(), created_at=now, updated_at=now, **values)
         self.rows[row.id] = row
         return row
 
-    async def update(
-        self, _sessionmaker, provider_id, *, owner, expected_updated_at=None, **values
-    ):
-        row = await self.get(_sessionmaker, provider_id, owner=owner)
+    async def update(self, _sessionmaker, provider_id, *, expected_updated_at=None, **values):
+        row = await self.get(_sessionmaker, provider_id)
         if row is not None:
             if expected_updated_at not in (None, row.updated_at):
                 raise db.ProviderConflictError("Provider changed during the request; retry")
@@ -667,11 +482,10 @@ class MemoryProviders:
             row.updated_at = datetime.now(UTC)
         return row
 
-    async def delete(self, _sessionmaker, provider_id, *, owner) -> db.LLMProvider | None:
-        if await self.get(_sessionmaker, provider_id, owner=owner) is None:
+    async def delete(self, _sessionmaker, provider_id) -> db.LLMProvider | None:
+        if await self.get(_sessionmaker, provider_id) is None:
             return None
-        if owner is None:
-            db.providers._guard_provider_removal(self.overrides, provider_id)
+        db.providers._guard_workspace_provider_removal(self.overrides, provider_id)
         return self.rows.pop(provider_id, None)
 
 
@@ -680,69 +494,3 @@ def public_address(host: str, port: int, **_kwargs):
     address = "127.0.0.1" if host == "localhost" else host
     address = address if address[0].isdigit() else "93.184.216.34"
     return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
-
-
-class UserDaytona:
-    """The Daytona accounts that users' keys open. Every call notes the key it was made with."""
-
-    permissions = ("write:sandboxes", "delete:sandboxes", "write:images", "delete:images")
-
-    def __init__(self, sandbox) -> None:
-        self.sandbox = sandbox
-        self.calls: list[tuple[str, str]] = []
-        self.open = 0
-        # Keys that Daytona rejects, and the state of the image in every account.
-        self.revoked: set[str] = set()
-        self.image: SimpleNamespace | None = None
-        self.build_error: Exception | None = None
-
-    def made(self, action: str) -> list[str]:
-        """The keys this action was called with."""
-        return [key for name, key in self.calls if name == action]
-
-    @asynccontextmanager
-    async def client(self, settings):
-        key = settings.daytona_api_key.get_secret_value()
-        assert key, "a user's client must never open without their key"
-
-        def call(action, result):
-            async def run(*_args, **_options):
-                self.calls.append((action, key))
-                if key in self.revoked:
-                    raise AuthenticationError("Unauthorized", status_code=401)
-                return result() if callable(result) else result
-
-            return run
-
-        def image():
-            if self.image is None:
-                raise NotFoundError("No such image", status_code=404)
-            return self.image
-
-        def build():
-            if self.build_error is not None:
-                raise self.build_error
-            self.image = SimpleNamespace(id="img_1", status="building", error=None, last_build=None)
-            return self.image
-
-        # The last part of a test key names its Daytona project.
-        info = SimpleNamespace(
-            project_id=key.rsplit("-", 1)[-1], project_permissions=self.permissions
-        )
-        self.open += 1
-        try:
-            yield SimpleNamespace(
-                v2=SimpleNamespace(
-                    current_api_key=call("current_api_key", info),
-                    get=call("get", self.sandbox),
-                    delete=call("delete", None),
-                    find_by_name=call("find_by_name", ()),
-                    images=SimpleNamespace(
-                        get=call("images.get", image),
-                        delete=call("images.delete", None),
-                        build_from_context=call("images.build", build),
-                    ),
-                )
-            )
-        finally:
-            self.open -= 1

@@ -78,7 +78,7 @@ def detach_sandboxes(url, branch_id):
     with checked(url, branch_id) as connection:
         return connection.execute(
             "UPDATE public.sessions SET daytona_sandbox_id = NULL, "
-            "pending_sandbox_name = NULL, sandbox_user_id = NULL, "
+            "pending_sandbox_name = NULL, "
             "sandbox_needs_cleanup = false "
             "WHERE daytona_sandbox_id IS NOT NULL OR pending_sandbox_name IS NOT NULL"
         ).rowcount

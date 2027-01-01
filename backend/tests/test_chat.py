@@ -36,11 +36,9 @@ from support.workspace import PAYLOAD, OfflineStorage
 from fleet_rlm import agent, api, db, interpreter, skills, ui_stream, workspace_files
 from fleet_rlm import memory as memories_api
 from fleet_rlm import tools as tool_api
-from fleet_rlm.accounts import SERVER_ACCOUNT, Account
 from fleet_rlm.config import Settings, scrub_secrets
 from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import dependencies
-from fleet_rlm.http import models as http_models
 from fleet_rlm.http import sessions as session_routes
 from fleet_rlm.http.turn import execution as turns
 from fleet_rlm.http.turn import workspace as turn_workspace
@@ -718,9 +716,7 @@ async def test_chat_rejects_invalid_workspace_settings_without_lm_call_or_strand
     assert offline.store.active_by_session == {}
 
 
-async def test_turn_keeps_pinned_settings_snapshot_and_personal_empty_model_sentinel(
-    offline, monkeypatch, tmp_path
-):
+async def test_turn_keeps_pinned_settings_snapshot(offline, monkeypatch, tmp_path):
     offline.store.workspace_overrides = {"rlm_max_iters": 12}
     original_start = offline.store.start_run
 
@@ -747,33 +743,6 @@ async def test_turn_keeps_pinned_settings_snapshot_and_personal_empty_model_sent
     assert response.status_code == 200 and response.text.endswith("data: [DONE]\n\n")
     assert seen_iters == [12]
 
-    # Personal accounts preserve the "" empty model sentinel in pinned settings_snapshot.
-    personal = Account(
-        owner="neon:user-1",
-        models={
-            "llm_model": "provider/p1/gpt",
-            "sub_llm_model": "provider/p1/gpt",
-            "decision_model": "",
-        },
-        daytona_api_key=None,
-        daytona_key_ciphertext=None,
-        daytona_project_id=None,
-        tavily_api_key=None,
-        image=None,
-    )
-    resolved = await http_models.effective_settings(
-        api.app.state.runtime,
-        personal,
-        snapshot={
-            "rlm_max_iters": 12,
-            "llm_model": "provider/p1/gpt",
-            "sub_llm_model": "provider/p1/gpt",
-            "decision_model": "",
-        },
-    )
-    assert resolved.rlm_max_iters == 12
-    assert resolved.decision_model == ""
-
 
 async def test_cancelled_workspace_probe_keeps_pending_reservation(offline, monkeypatch):
     session = offline.store.session
@@ -790,8 +759,6 @@ async def test_cancelled_workspace_probe_keeps_pending_reservation(offline, monk
             session,
             offline.settings,
             owner_run_id=run_id,
-            account=SERVER_ACCOUNT,
-            daytona=offline.daytona,
         )
     assert session.pending_sandbox_name == f"fleet-{run_id.hex}"
     assert session.daytona_sandbox_id is None
@@ -839,8 +806,6 @@ async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, 
             session,
             offline.settings,
             owner_run_id=first_id,
-            account=SERVER_ACCOUNT,
-            daytona=offline.daytona,
         )
     pending = session.pending_sandbox_name
     replacement_id = offline.store.active_by_session[sid] = uuid4()
@@ -849,8 +814,6 @@ async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, 
         session,
         offline.settings,
         owner_run_id=replacement_id,
-        account=SERVER_ACCOUNT,
-        daytona=offline.daytona,
     )
     assert sandbox is recovered and pending == f"fleet-{first_id.hex}"
     assert session.pending_sandbox_name is None and session.daytona_sandbox_id == recovered.id
@@ -1293,57 +1256,6 @@ async def test_double_cancel_during_grace_wait_still_tracks_orphan_and_defers_lm
     assert active_orphans == 0
 
 
-async def test_quota_exceeded_triggers_user_scoped_stale_reap_once(offline, monkeypatch):
-    from fleet_rlm.config import WORKSPACE_USER_ID
-
-    offline.settings.max_concurrent_turns_per_user = 1
-    other_session = db.Session(
-        id=uuid4(),
-        project_id=offline.store.project_id,
-        title="Stale sibling",
-        daytona_sandbox_id="test-sandbox",
-        deleting=False,
-    )
-    offline.store.add(other_session)
-    offline.store.active_by_session[other_session.id] = uuid4()
-
-    # Case A: reap returns 0 -> 429 with Retry-After: 5.
-    offline.reap.reset_mock()
-    offline.reap.side_effect = None
-    offline.reap.return_value = 0
-    blocked = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
-    assert blocked.status_code == 429
-    assert blocked.headers["Retry-After"] == "5"
-    offline.reap.assert_awaited_once_with(
-        offline.store,
-        offline.settings.stale_run_timeout_seconds,
-        user_id=WORKSPACE_USER_ID,
-    )
-
-    # Case B: reap clears user's stale sibling run -> retry succeeds (200).
-    async def reap_user(_sessionmaker, _timeout, *, user_id=None):
-        assert user_id == WORKSPACE_USER_ID
-        offline.store.active_by_session.pop(other_session.id, None)
-        return 1
-
-    async def quick_turn(workspace):
-        await workspace.emit(workspace.run_id, tool_api.RunStartedEvent("workspace"))
-        await workspace.emit(workspace.run_id, tool_api.RunResultEvent("Quota recovered"))
-        return dspy.Prediction(answer="Quota recovered", history=dspy.History(messages=[]))
-
-    offline.reap.reset_mock()
-    offline.reap.side_effect = reap_user
-    monkeypatch.setattr(agent, "run_workspace_task", quick_turn)
-    admitted = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
-    assert admitted.status_code == 200
-    assert "Quota recovered" in admitted.text
-    offline.reap.assert_awaited_once_with(
-        offline.store,
-        offline.settings.stale_run_timeout_seconds,
-        user_id=WORKSPACE_USER_ID,
-    )
-
-
 @pytest.mark.parametrize("slot_available_at_disconnect", [False, True])
 async def test_queued_client_disconnect_never_admits_root(
     offline, monkeypatch, slot_available_at_disconnect
@@ -1756,7 +1668,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
 
     monkeypatch.setattr(memories_api, "refine_turn", predict)
 
-    async def save(_db, sid, source_id, *, user_id, **fields):
+    async def save(_db, sid, source_id, **fields):
         assert (sid, source_id) == (session_id, run_id)
         record = db.Memory(
             kind="procedure",
@@ -1780,7 +1692,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
 
     assert (await save_procedure(headers={"Authorization": ""})).status_code == 401
     assert (await save_procedure()).status_code == 404
-    lookup.assert_awaited_once_with(offline.store, session_id, run_id, user_id="fleet:workspace")
+    lookup.assert_awaited_once_with(offline.store, session_id, run_id)
     lookup.return_value = run, None
     assert (await save_procedure()).status_code == 409
     run.status = "completed"

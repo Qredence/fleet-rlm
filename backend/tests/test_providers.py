@@ -23,7 +23,6 @@ from pydantic import SecretStr
 from support.workspace import MemoryProviders, public_address
 
 from fleet_rlm import api, db, llm, optimize_runs
-from fleet_rlm.accounts import SERVER_ACCOUNT
 from fleet_rlm.config import (
     Settings,
     normalize_neon_ai_gateway_base_url,
@@ -876,7 +875,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     qualified = f"provider/{provider_id}/gpt-4.1"
     async with http_models.open_chat_model(
-        api.app.state.runtime, SERVER_ACCOUNT, providers.settings, qualified
+        api.app.state.runtime, providers.settings, qualified
     ) as (lm, label):
         assert label == "Primary Gateway · gpt-4.1"
         assert lm.kwargs["api_base"] == "https://gateway.example.com/v1"
@@ -886,11 +885,11 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
         update={"llm_model": qualified, "sub_llm_model": qualified}
     )
     async with (
-        http_models.open_chat_model(api.app.state.runtime, SERVER_ACCOUNT, defaults, None) as (
+        http_models.open_chat_model(api.app.state.runtime, defaults, None) as (
             primary,
             inherited_label,
         ),
-        http_models.open_sub_lm(api.app.state.runtime, SERVER_ACCOUNT, defaults) as sub,
+        http_models.open_sub_lm(api.app.state.runtime, defaults) as sub,
     ):
         assert inherited_label == label
         assert primary.kwargs["api_base"] == sub.kwargs["api_base"] == expected_base
@@ -953,13 +952,11 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     assert len(refreshed["provider"]["cached_models"]) == 2
     assert refreshed["provider"]["last_tested_at"] is not None
     runtime = api.app.state.runtime
-    model = await http_models.primary_chat_model(
-        runtime, SERVER_ACCOUNT, providers.settings, qualified
-    )
+    model = await http_models.primary_chat_model(runtime, providers.settings, qualified)
     assert model.efforts == ("low", "max")
 
     async def rotate_during_fetch(*args, **kwargs):
-        await providers.store.update(None, UUID(provider_id), owner=None, default_model="updated")
+        await providers.store.update(None, UUID(provider_id), default_model="updated")
         return []
 
     with monkeypatch.context() as racing:
@@ -1214,10 +1211,8 @@ async def test_gateway_credentials_and_billing(offline, providers, monkeypatch):
     assert GATEWAY_TOKEN not in echoed.text
 
     # 8. Open decision LM resolves compiled TypeSafe route over gateway host.
-    effective = await http_models.effective_settings(api.app.state.runtime, SERVER_ACCOUNT)
-    async with http_models.open_decision_lm(
-        api.app.state.runtime, SERVER_ACCOUNT, effective
-    ) as dlm:
+    effective = await http_models.effective_settings(api.app.state.runtime)
+    async with http_models.open_decision_lm(api.app.state.runtime, effective) as dlm:
         assert dlm.model == "typesafe:typesafeai-jev-1-14-0"
         assert dlm.kwargs["api_base"] == f"{GATEWAY_HOST}/typesafe"
         assert dlm.kwargs["api_key"] == GATEWAY_TOKEN
@@ -1349,7 +1344,6 @@ async def test_workspace_settings_crud_validation_and_secret_safety(offline, mon
         "mlflow_tracking_uri": None,
         "mlflow_experiment": "fleet-rlm",
         "skills_count": 1,
-        "unclaimed_workspace_projects": 0,
     }
     assert set(data["effective"]) == {
         "llm_model",
@@ -1598,7 +1592,6 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
     chat_provider, gate_provider = [
         await store.create(
             None,
-            owner=None,
             name=name,
             dialect=dialect,
             api_mode="auto",
@@ -1637,7 +1630,6 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
     owned_lms = llm.OwnedLMs()
     async with http_models.open_chat_model(
         runtime,  # type: ignore[arg-type]
-        SERVER_ACCOUNT,
         effective,
         f"provider/{chat_provider.id}/gpt-4.1",
         owned_lms=owned_lms,
@@ -1652,7 +1644,6 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
 
     async with http_models.open_sub_lm(
         runtime,  # type: ignore[arg-type]
-        SERVER_ACCOUNT,
         effective,
     ) as sub_lm:
         assert sub_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
@@ -1663,7 +1654,6 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
 
     async with http_models.open_decision_lm(
         runtime,  # type: ignore[arg-type]
-        SERVER_ACCOUNT,
         effective,
     ) as decision_lm:
         assert decision_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
@@ -1680,14 +1670,12 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
     async with (
         http_models.open_chat_model(
             runtime,  # type: ignore[arg-type]
-            SERVER_ACCOUNT,
             effective,
             f"provider/{chat_provider.id}/gpt-4.1",
             owned_lms=deferred_owned,
         ) as (deferred_chat, _),
         http_models.open_sub_lm(
             runtime,  # type: ignore[arg-type]
-            SERVER_ACCOUNT,
             effective,
             owned_lms=deferred_owned,
         ) as deferred_sub,
@@ -1712,34 +1700,21 @@ def test_turn_failure_message_classifies_all_dspy_lm_errors_and_chains() -> None
         outer.__cause__ = err
         return outer
 
-    # Billing errors survive wrapped causes across BYOK, admin, and non-admin callers.
+    # Billing errors survive wrapped causes for workspace models.
     for bill in (
         dspy.LMBillingError("402"),
         with_arbitrary_cause(dspy.LMBillingError("402")),
         wrapped_outer(dspy.LMBillingError("402")),
     ):
-        assert "billing reasons" in turn_failure_message(bill, "m", own_keys=True)
-        assert "Billing failed while using m." in turn_failure_message(bill, "m", is_admin=True)
-        assert "Contact your administrator" in turn_failure_message(
-            bill, "m", is_admin=False
-        ) or "contact your administrator" in turn_failure_message(bill, "m", is_admin=False)
+        assert "Billing failed while using m." in turn_failure_message(bill, "m")
 
-    # Auth errors across BYOK, admin, and non-admin callers.
     for auth in (
         dspy.LMAuthError("401 sk-secret-token-1234567890"),
         with_arbitrary_cause(dspy.LMAuthError("401")),
     ):
         assert (
-            turn_failure_message(auth, "m", own_keys=True)
-            == "Your model provider rejected your key. Replace it in Settings."
-        )
-        assert (
-            turn_failure_message(auth, "m", is_admin=True)
+            turn_failure_message(auth, "m")
             == "Workspace model authentication failed. Check provider credentials."
-        )
-        assert (
-            turn_failure_message(auth, "m", is_admin=False)
-            == "Workspace model authentication failed. Contact your administrator."
         )
 
     # Rate limit with and without retry_after.
@@ -1794,13 +1769,10 @@ def test_turn_failure_message_classifies_all_dspy_lm_errors_and_chains() -> None
 
     startup_timeout = SandboxStartupError("Daytona startup timed out")
     startup_timeout.__cause__ = TimeoutError("create timed out")
-    assert turn_failure_message(startup_timeout, "m", own_keys=False) == WORKSPACE_STARTUP_HELP
-    assert "Daytona account" in turn_failure_message(startup_timeout, "m", own_keys=True)
+    assert turn_failure_message(startup_timeout, "m") == WORKSPACE_STARTUP_HELP
 
     # Secret scrubbing protects primary_model if it ever contained a token.
-    scrubbed = turn_failure_message(
-        dspy.LMBillingError("402"), "sk-live-secret-1234567890abcdef", is_admin=True
-    )
+    scrubbed = turn_failure_message(dspy.LMBillingError("402"), "sk-live-secret-1234567890abcdef")
     assert "sk-live-secret" not in scrubbed and "[REDACTED]" in scrubbed
 
 
@@ -1826,7 +1798,6 @@ async def test_open_decision_lm_never_closes_borrowed_ambient_lm(monkeypatch) ->
     with dspy.context(lm=ambient):
         async with http_models.open_decision_lm(
             runtime,  # type: ignore[arg-type]
-            SERVER_ACCOUNT,
             effective,
         ) as lm:
             assert lm is ambient
@@ -1835,7 +1806,6 @@ async def test_open_decision_lm_never_closes_borrowed_ambient_lm(monkeypatch) ->
     # Without a matching ambient LM, open_decision_lm owns and closes the new LM.
     async with http_models.open_decision_lm(
         runtime,  # type: ignore[arg-type]
-        SERVER_ACCOUNT,
         effective,
     ) as owned_lm:
         assert owned_lm is not ambient
@@ -1892,8 +1862,6 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     offline, monkeypatch
 ):
     from fleet_rlm import cli
-    from fleet_rlm.accounts import Account
-    from fleet_rlm.http import settings as http_settings
 
     runtime = api.app.state.runtime
     gateway_host = "https://br-env-catalog-api.ai.us-east-2.aws.neon.tech"
@@ -1931,18 +1899,6 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     assert "typesafeai-jev-1-14-0" not in by_id
     assert "text-embedding-3-large" not in by_id
 
-    # Personal accounts never see server environment models in /api/settings/models.
-    personal = Account(
-        owner="neon:personal-1",
-        models={"llm_model": "", "sub_llm_model": "", "decision_model": ""},
-    )
-    personal_catalog = await http_settings.list_models(
-        runtime,
-        SimpleNamespace(headers={}),  # type: ignore[arg-type]
-        personal,
-    )
-    assert personal_catalog.models == []
-
     # Decision alias expires on TTL, while cached gateway chat routes stay until discovery replaces.
     future = llm_gateway.time.monotonic() + llm_gateway._CACHE_TTL_SECONDS + 10.0
     monkeypatch.setattr(llm_gateway.time, "monotonic", lambda: future)
@@ -1974,7 +1930,7 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     with monkeypatch.context() as routing:
         routing.setattr(llm, "settings_lm", settings_lm)
         async with http_models.open_chat_model(
-            runtime, SERVER_ACCOUNT, gateway_settings, session.model_override
+            runtime, gateway_settings, session.model_override
         ) as (model, _):
             assert model.kwargs["api_base"] == f"{gateway_host}/openai/v1"
     assert discover.await_count == 2

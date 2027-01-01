@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -14,9 +14,7 @@ from sqlalchemy.orm import undefer, undefer_group
 
 from fleet_rlm import datasets, llm, optimize_runs
 from fleet_rlm import db as store
-from fleet_rlm.accounts import SERVER_ACCOUNT
 from fleet_rlm.config import Settings
-from fleet_rlm.http.access import require_admin
 from fleet_rlm.http.dependencies import DbDep, DisplayName, RuntimeDep, skill_registry
 from fleet_rlm.http.models import effective_settings, open_decision_lm
 from fleet_rlm.memory import memory_calibration_applies
@@ -24,7 +22,7 @@ from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills import skill_calibration_applies
 from fleet_rlm.tracing import experiment_link
 
-router = APIRouter(prefix="/optimize", tags=["optimize"], dependencies=[Depends(require_admin)])
+router = APIRouter(prefix="/optimize", tags=["optimize"])
 
 _PROGRAMS: tuple[store.ProgramName, ...] = ("agent", "skills", "memory")
 _RUNS = 100
@@ -90,7 +88,7 @@ class VersionChoice(BaseModel):
 
 @router.get("")
 async def overview(runtime: RuntimeDep) -> Overview:
-    effective = await effective_settings(runtime, SERVER_ACCOUNT)
+    effective = await effective_settings(runtime)
     async with runtime.sessionmaker() as db:
         await store.fail_silent_optimizations(db)
         await db.commit()
@@ -140,7 +138,7 @@ async def _ignored(
     if not states:
         return {}
     try:
-        async with open_decision_lm(runtime, SERVER_ACCOUNT, effective) as decision_lm:
+        async with open_decision_lm(runtime, effective) as decision_lm:
             model = decision_lm.model
     except (
         HTTPException,
@@ -192,7 +190,7 @@ async def start(payload: StartRun, runtime: RuntimeDep) -> UUID:
         if saved is None or saved.program != payload.program:
             raise HTTPException(404, "Dataset not found")
         name, rows = saved.name, saved.rows
-    effective = await effective_settings(runtime, SERVER_ACCOUNT)
+    effective = await effective_settings(runtime)
     request = optimize_runs.Request(
         **payload.model_dump(exclude={"dataset_id"}), dataset=name, rows=rows
     )

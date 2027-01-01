@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from contextlib import AsyncExitStack
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,25 +16,16 @@ from fastapi import BackgroundTasks
 from sqlalchemy import delete, func, select, update
 from support.sandbox import MemorySandbox
 from support.workspace import (
-    ALICE,
-    ALICE_AUTH,
-    BOB,
-    BOB_AUTH,
-    CAROL,
-    CAROL_AUTH,
     OfflineStorage,
     call,
-    enable_neon_auth,
     stage,
     stored_object,
 )
 
 from fleet_rlm import db, memory, session_cleanup
-from fleet_rlm.accounts import SERVER_ACCOUNT
 from fleet_rlm.activity import RunActivity
-from fleet_rlm.config import WORKSPACE_USER_ID
 from fleet_rlm.db import projects
-from fleet_rlm.db.models import Project, ProjectFile, ProjectMember
+from fleet_rlm.db.models import Project, ProjectFile
 from fleet_rlm.http import chat
 from fleet_rlm.http.publication import result_path
 from fleet_rlm.http.turn import execution as turn
@@ -108,7 +99,7 @@ async def test_membership_and_archive_race(project):
     t = project
     c = t.client
     url = f"/api/projects/{t.p}"
-    other = await db.create_session(t.db, project_id=UUID(t.q), user_id="fleet:workspace")
+    other = await db.create_session(t.db, project_id=UUID(t.q))
     assert other.project_id == UUID(t.q)
     assert (await c.get(f"/api/sessions?project_id={t.p}&limit=1")).json()[0]["id"] == str(t.a)
     assert (await c.post("/api/sessions", json={})).status_code == 422
@@ -119,15 +110,13 @@ async def test_membership_and_archive_race(project):
     assert missing.status_code == 404
     many = {**message, "selected_project_file_ids": [str(uuid4()) for _ in range(17)]}
     assert (await c.post(t.session + "/chat", json=many)).status_code == 422
-    foreign = await db.create_session(t.db, project_id=UUID(t.q), user_id="fleet:workspace")
+    foreign = await db.create_session(t.db, project_id=UUID(t.q))
     upload = await c.post(f"/api/sessions/{foreign.id}/files", files={"file": ("q.csv", b"1")})
     saved = await c.post(f"/api/projects/{t.q}/files", json=request(upload.json()))
     across = {**message, "selected_project_file_ids": [saved.json()["id"]]}
     assert (await c.post(t.session + "/chat", json=across)).status_code == 404
-    peer = await db.create_session(t.db, project_id=UUID(t.p), user_id="fleet:workspace")
-    roots = await asyncio.gather(
-        *(db.start_run(t.db, sid, "parallel", user_id="fleet:workspace") for sid in (t.a, peer.id))
-    )
+    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    roots = await asyncio.gather(*(db.start_run(t.db, sid, "parallel") for sid in (t.a, peer.id)))
     assert (await c.patch(url, json={"expected_revision": 0, "archive": True})).status_code == 409
     await asyncio.gather(*(db.finish_run(t.db, r.id, status="cancelled") for r in roots))
     rename = await c.patch(url, json={"expected_revision": 0, "name": "Renamed"})
@@ -135,7 +124,7 @@ async def test_membership_and_archive_race(project):
     assert (await c.patch(url, json={"expected_revision": 0, "archive": True})).status_code == 409
     payload = {"expected_revision": 1, "archive": True}
     root, archive = await asyncio.gather(
-        db.start_run(t.db, t.a, "compute", user_id="fleet:workspace"),
+        db.start_run(t.db, t.a, "compute"),
         c.patch(url, json=payload),
         return_exceptions=True,
     )
@@ -150,7 +139,7 @@ async def test_membership_and_archive_race(project):
     assert (await c.post(t.session + "/files", files={"file": ("b.csv", b"x")})).status_code == 409
     assert (await c.post(t.files, json=request(t.file))).status_code == 409
     with pytest.raises(projects.ProjectError, match="archived"):
-        await db.start_run(t.db, t.a, "blocked", user_id="fleet:workspace")
+        await db.start_run(t.db, t.a, "blocked")
 
 
 async def sweep(t):
@@ -169,7 +158,7 @@ async def test_saved_files_share_one_object_and_outlive_their_thread(project):
     payload = request(t.file)
     source = (await c.post(t.files, json=payload)).json()
     assert t.storage.objects == stored  # Saving to a project copies nothing.
-    root = await db.start_run(t.db, t.a, "sum", user_id="fleet:workspace")
+    root = await db.start_run(t.db, t.a, "sum")
     digest = hashlib.sha256(b"30").hexdigest()
     note = {
         "path": "notes/answer.txt",
@@ -287,7 +276,7 @@ async def test_lineage_marks_stale_and_unknown_results(project):
     c = t.client
     source = (await c.post(t.files, json=request(t.file))).json()
     assert source["freshness"] == "source" and source["dependency_ids"] == []
-    root = await db.start_run(t.db, t.a, "sum the source", user_id="fleet:workspace")
+    root = await db.start_run(t.db, t.a, "sum the source")
     digest = hashlib.sha256(b"30").hexdigest()
     staged = [await stage(t.db, "artifacts/total.txt", b"30", storage=t.storage)]
     async with t.db.begin() as conn:
@@ -356,11 +345,11 @@ async def test_latest_turn_status_in_list_and_detail(project):
         assert (await t.client.get(t.session)).json()["last_run_status"] == expected
 
     await check(None)
-    first = await db.start_run(t.db, t.a, "first", user_id=WORKSPACE_USER_ID)
+    first = await db.start_run(t.db, t.a, "first")
     await check("running")
     await db.finish_run(t.db, first.id, status="completed")
     await check("completed")
-    second = await db.start_run(t.db, t.a, "second", user_id=WORKSPACE_USER_ID)
+    second = await db.start_run(t.db, t.a, "second")
     await check("running")
     await db.finish_run(t.db, second.id, status="failed", error="boom")
     await check("failed")
@@ -369,8 +358,8 @@ async def test_latest_turn_status_in_list_and_detail(project):
 async def test_pinned_file_integrity_and_lineage(project):
     t = project
     v1 = (await t.client.post(t.files, json=request(t.file))).json()
-    peer = await db.create_session(t.db, project_id=UUID(t.p), user_id=WORKSPACE_USER_ID)
-    root = await db.start_run(t.db, peer.id, "read the rows", user_id=WORKSPACE_USER_ID)
+    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    root = await db.start_run(t.db, peer.id, "read the rows")
     changed = await t.client.post(t.session + "/files", files={"file": ("rows.csv", b"10,25")})
     v2 = (await t.client.post(t.files, json=request(changed.json(), base=v1["id"]))).json()
     assert root.project_revision == 1 and v2["revision"] == 2
@@ -434,7 +423,7 @@ async def test_project_policy_gates_skills(project):
         runs = select(func.count()).where(db.Run.session_id == t.a)
         assert await conn.scalar(runs) == 0
     seen = []
-    root = await db.start_run(t.db, t.a, "Sum it", seen.append, user_id="fleet:workspace")
+    root = await db.start_run(t.db, t.a, "Sum it", seen.append)
     await db.finish_run(t.db, root.id, status="cancelled")
     frozen = {"version": 1, **{k: saved[k] for k in policy if k != "expected_version"}}
     assert seen == [root.project_policy] == [frozen]
@@ -446,7 +435,7 @@ async def test_project_reads_are_bounded(project, monkeypatch):
     saved = []
     for name in ("sources/a.csv", "sources/b.csv", "notes/c.txt"):
         saved.append((await c.post(t.files, json=request(t.file, name))).json())
-    root = await db.start_run(t.db, t.a, "bounded", user_id="fleet:workspace")
+    root = await db.start_run(t.db, t.a, "bounded")
     _, view = _view(t, root)
     monkeypatch.setattr(project_files, "PROJECT_PAGE_SIZE", 2)
     async with AsyncExitStack() as stack:
@@ -493,7 +482,6 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
         prompt=marker,
         run_id=uuid4(),
         settings_snapshot=None,
-        account=SERVER_ACCOUNT,
     )
     try:
         assert [
@@ -556,19 +544,18 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
 async def test_project_procedures_are_shared_by_review(project):
     t = project
     c = t.client
-    peer = await db.create_session(t.db, project_id=UUID(t.p), user_id="fleet:workspace")
-    outsider = await db.create_session(t.db, project_id=UUID(t.q), user_id="fleet:workspace")
+    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    outsider = await db.create_session(t.db, project_id=UUID(t.q))
     query = f"Reconcile currency columns {uuid4().hex}"
     procedures = {}
     for sid in (t.a, outsider.id):
-        run = await db.start_run(t.db, sid, query, user_id="fleet:workspace")
+        run = await db.start_run(t.db, sid, query)
         await db.finish_run(t.db, run.id, status="completed", answer="ok")
         procedures[sid] = await call(
             t.db,
             db.save_turn_memory,
             sid,
             run.id,
-            user_id="fleet:workspace",
             content=f"{query} first.",
             skill_name=None,
         )
@@ -620,8 +607,8 @@ async def test_project_procedures_are_shared_by_review(project):
 async def test_sibling_context_and_retention(project):
     t = project
     pid = UUID(t.p)
-    peer = await db.create_session(t.db, project_id=pid, user_id="fleet:workspace")
-    run = await db.start_run(t.db, t.a, "What is the total?", user_id="fleet:workspace")
+    peer = await db.create_session(t.db, project_id=pid)
+    run = await db.start_run(t.db, t.a, "What is the total?")
     await db.finish_run(t.db, run.id, status="completed", answer="Neptune total 30")
     fact = await call(
         t.db,
@@ -636,7 +623,6 @@ async def test_sibling_context_and_retention(project):
         db.save_turn_memory,
         t.a,
         run.id,
-        user_id="fleet:workspace",
         content="Neptune total by sum",
         skill_name=None,
     )
@@ -702,8 +688,8 @@ async def test_sibling_context_and_retention(project):
 
 async def test_chosen_threads_belong_to_the_project(project, monkeypatch):
     t = project
-    peer = await db.create_session(t.db, project_id=UUID(t.p), user_id="fleet:workspace")
-    foreign = await db.create_session(t.db, project_id=UUID(t.q), user_id="fleet:workspace")
+    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    foreign = await db.create_session(t.db, project_id=UUID(t.q))
     message = {"messages": [{"role": "user", "parts": [{"type": "text", "text": "compare"}]}]}
     seen = []
 
@@ -734,14 +720,6 @@ async def test_project_skill_survives_source_thread(project):
     await call(t.db, db.install_skill, name, content, UUID(t.p))
     with pytest.raises(db.SkillConflictError):
         await call(t.db, db.install_skill, name, content + b"Other.\n", UUID(t.p))
-    # A different global Skill does not turn an identical project retry into a conflict.
-    try:
-        await call(t.db, db.install_skill, name, content + b"Global.\n")
-        await call(t.db, db.install_skill, name, content, UUID(t.p))
-        with pytest.raises(db.SkillConflictError):
-            await call(t.db, db.install_skill, name, content, UUID(t.q))
-    finally:
-        await call(t.db, db.delete_global_skill, name)
     async with t.db.begin() as conn:
         await conn.execute(delete(db.Session).where(db.Session.id == t.a))
     path = f"/api/projects/{t.p}/skills"
@@ -783,7 +761,7 @@ async def test_project_memory_locks_the_project_before_its_thread(project):
 async def _finish_artifact(t, path, content, *, session_id=None, share=True, inputs=None):
     """End a turn with one file, shared with the project as a turn shares its results."""
     sid = session_id or t.a
-    root = await db.start_run(t.db, sid, "generate", user_id="fleet:workspace")
+    root = await db.start_run(t.db, sid, "generate")
     assert await db.finish_run(
         t.db,
         root.id,
@@ -815,7 +793,7 @@ async def test_turn_execution_shares_only_declared_results(project, monkeypatch)
     t = project
     source = (await t.client.post(t.files, json=request(t.file))).json()
     monkeypatch.setattr(turn, "consolidate_turn", AsyncMock())
-    root = await db.start_run(t.db, t.a, "total", user_id="fleet:workspace")
+    root = await db.start_run(t.db, t.a, "total")
     permit = turn_state.TurnPermit(asyncio.Semaphore(1))
     await permit.semaphore.acquire()
     current_turn = turn_state.Turn(
@@ -1053,9 +1031,7 @@ async def test_a_turn_that_starts_during_an_upload_wins(project):
     started = []
 
     async def start_a_turn(*args, **expected):
-        started.append(
-            await db.start_run(t.db, t.a, "during the upload", user_id="fleet:workspace")
-        )
+        started.append(await db.start_run(t.db, t.a, "during the upload"))
         await put(*args, **expected)
 
     t.storage.put = start_a_turn
@@ -1153,412 +1129,13 @@ async def test_edit_routes_multipart_body_limits(project):
     assert project_over.json()["detail"] == "File exceeds 20 MiB"
 
 
-async def _make_user_project_and_session(postgres, user_id: str, name: str) -> tuple[UUID, UUID]:
-    project = db.Project(name=name)
-    async with postgres.begin() as conn:
-        conn.add(project)
-        await conn.flush()
-        conn.add(db.ProjectMember(project_id=project.id, user_id=user_id, role="owner"))
-    session = await db.create_session(postgres, project_id=project.id, user_id=user_id)
-    return project.id, session.id
-
-
-async def test_pg_cross_tenant_isolation_matrix(postgres, workspace_api, monkeypatch):
-    client, runtime = workspace_api
-    enable_neon_auth(runtime)
-
-    alice_pid, alice_sid = await _make_user_project_and_session(postgres, ALICE.user_id, "Alice P")
-    bob_pid, bob_sid = await _make_user_project_and_session(postgres, BOB.user_id, "Bob P")
-    carol_pid, _ = await _make_user_project_and_session(postgres, CAROL.user_id, "Carol P")
-    unclaimed_pid, _ = await _make_user_project_and_session(
-        postgres, "fleet:workspace", "Legacy Unclaimed"
-    )
-    extra_pids = [alice_pid, bob_pid, carol_pid, unclaimed_pid]
-    try:
-        # Cross-tenant project/session/skills/files routes return 404 (even for non-member admin).
-        for headers in (BOB_AUTH, CAROL_AUTH):
-            assert (
-                await client.post(
-                    "/api/sessions", headers=headers, json={"project_id": str(alice_pid)}
-                )
-            ).status_code == 404
-            assert (
-                await client.patch(
-                    f"/api/sessions/{alice_sid}", headers=headers, json={"title": "Hijacked"}
-                )
-            ).status_code == 404
-            assert (
-                await client.post(
-                    f"/api/sessions/{alice_sid}/files",
-                    headers=headers,
-                    files={"file": ("note.txt", b"hijack", "text/plain")},
-                )
-            ).status_code == 404
-            assert (
-                await client.get(f"/api/projects/{alice_pid}", headers=headers)
-            ).status_code == 404
-            assert (
-                await client.get(f"/api/projects/{alice_pid}/skills", headers=headers)
-            ).status_code == 404
-            assert (
-                await client.delete(f"/api/projects/{alice_pid}/skills/x", headers=headers)
-            ).status_code == 404
-            assert (
-                await client.get(f"/api/sessions/{alice_sid}", headers=headers)
-            ).status_code == 404
-            assert (
-                await client.get(f"/api/sessions/{alice_sid}/chat-model", headers=headers)
-            ).status_code == 404
-            assert (
-                await client.delete(f"/api/sessions/{alice_sid}", headers=headers)
-            ).status_code == 404
-            assert (
-                await client.get(f"/api/sessions/{alice_sid}/files", headers=headers)
-            ).status_code == 404
-            assert (
-                await client.get(f"/api/sessions/{alice_sid}/workspace", headers=headers)
-            ).status_code == 404
-            assert (
-                await client.get(
-                    f"/api/sessions/{alice_sid}/workspace/files/a.txt", headers=headers
-                )
-            ).status_code == 404
-
-        # Publication pre-auth ordering: Bob cannot publish Alice's answer into Bob's project,
-        # and no bytes are uploaded to S3.
-        alice_run = await db.start_run(postgres, alice_sid, "Secret prompt", user_id=ALICE.user_id)
-        await db.finish_run(postgres, alice_run.id, status="completed", answer="Secret answer")
-        put_spy = AsyncMock(wraps=runtime.storage.put)
-        monkeypatch.setattr(runtime.storage, "put", put_spy)
-        pub = await client.post(
-            f"/api/projects/{bob_pid}/files",
-            headers=BOB_AUTH,
-            json={
-                "path": "notes/stolen.md",
-                "expected_file_id": None,
-                "source": {
-                    "kind": "answer",
-                    "session_id": str(alice_sid),
-                    "run_id": str(alice_run.id),
-                    "sha256": hashlib.sha256(b"Secret answer").hexdigest(),
-                },
-            },
-        )
-        assert pub.status_code == 404
-        put_spy.assert_not_awaited()
-
-        # Publication save_edit pre-auth ordering: Bob cannot edit Alice's project file version.
-        edit_resp = await client.post(
-            f"/api/projects/{alice_pid}/files/{uuid4()}/versions",
-            headers=BOB_AUTH,
-            files={"file": ("notes.md", b"hijack-edit", "text/markdown")},
-        )
-        assert edit_resp.status_code == 404
-        put_spy.assert_not_awaited()
-
-        # Cross-tenant POST /api/memories (refine_turn) returns 404.
-        assert (
-            await client.post(
-                "/api/memories",
-                headers=BOB_AUTH,
-                json={"session_id": str(alice_sid), "run_id": str(alice_run.id)},
-            )
-        ).status_code == 404
-
-        # Admin GET /api/settings reports unclaimed_workspace_projects >= 1 in neon_auth mode.
-        carol_settings = await client.get("/api/settings", headers=CAROL_AUTH)
-        assert carol_settings.status_code == 200
-        assert carol_settings.json()["status"]["unclaimed_workspace_projects"] >= 1
-
-        # Memories: session-scoped procedure (project_id IS NULL), global 3-field redaction,
-        # PATCH/DELETE oracle ordering, archived-project promotion vs demotion 403/404/409.
-        token = f"iso{uuid4().hex[:8]}"
-        alice_proc = db.Memory(
-            kind="procedure",
-            scope="session",
-            session_id=alice_sid,
-            origin_session_id=alice_sid,
-            origin_project_id=alice_pid,
-            origin_run_id=alice_run.id,
-            content=f"{token} alice local procedure",
-            approved=False,
-        )
-        approved_global = db.Memory(
-            kind="fact",
-            scope="global",
-            origin_session_id=alice_sid,
-            origin_project_id=alice_pid,
-            content=f"{token} shared global fact",
-            approved=True,
-        )
-        unapproved_global = db.Memory(
-            kind="fact",
-            scope="global",
-            origin_session_id=alice_sid,
-            origin_project_id=alice_pid,
-            content=f"{token} draft global fact",
-            approved=False,
-        )
-        async with postgres.begin() as conn:
-            conn.add_all([alice_proc, approved_global, unapproved_global])
-            await conn.flush()
-            proc_id, app_glob_id, unapp_glob_id = (
-                alice_proc.id,
-                approved_global.id,
-                unapproved_global.id,
-            )
-
-        # Bob sees ONLY approved global, with origin_session_id/origin_run_id/project_id redacted.
-        bob_list = (await client.get("/api/memories", params={"q": token}, headers=BOB_AUTH)).json()
-        assert [row["id"] for row in bob_list] == [str(app_glob_id)]
-        assert bob_list[0]["origin_session_id"] is None
-        assert bob_list[0]["origin_run_id"] is None
-        assert bob_list[0]["project_id"] is None
-
-        # Alice sees her session procedure + approved global (with origin intact on her project).
-        alice_list = (
-            await client.get("/api/memories", params={"q": token}, headers=ALICE_AUTH)
-        ).json()
-        assert {row["id"] for row in alice_list} == {str(proc_id), str(app_glob_id)}
-        alice_glob = next(row for row in alice_list if row["id"] == str(app_glob_id))
-        assert alice_glob["origin_session_id"] == str(alice_sid)
-        assert alice_glob["project_id"] == str(alice_pid)
-
-        # Admin Carol sees both globals (still redacted for Alice's project).
-        carol_list = (
-            await client.get("/api/memories", params={"q": token}, headers=CAROL_AUTH)
-        ).json()
-        assert {row["id"] for row in carol_list} == {str(app_glob_id), str(unapp_glob_id)}
-
-        # PATCH/DELETE oracle ordering:
-        assert (
-            await client.delete(f"/api/memories/{proc_id}", headers=BOB_AUTH)
-        ).status_code == 404
-        assert (
-            await client.delete(f"/api/memories/{unapp_glob_id}", headers=BOB_AUTH)
-        ).status_code == 404
-        assert (
-            await client.delete(f"/api/memories/{app_glob_id}", headers=BOB_AUTH)
-        ).status_code == 403
-        # Demotion by non-admin -> 403 on approved global, 404 on unapproved global.
-        assert (
-            await client.patch(
-                f"/api/memories/{app_glob_id}",
-                headers=BOB_AUTH,
-                json={"scope": "project", "approved": True},
-            )
-        ).status_code == 403
-        assert (
-            await client.patch(
-                f"/api/memories/{unapp_glob_id}",
-                headers=BOB_AUTH,
-                json={"scope": "project", "approved": True},
-            )
-        ).status_code == 404
-        # Demotion by admin Carol to Alice's project (Carol is not member) -> 404.
-        assert (
-            await client.patch(
-                f"/api/memories/{app_glob_id}",
-                headers=CAROL_AUTH,
-                json={"scope": "project", "approved": True},
-            )
-        ).status_code == 404
-
-        # Deleting-session GET ?session_id= succeeds for owner, 404 for non-member.
-        async with postgres.begin() as conn:
-            sess = await conn.get(db.Session, bob_sid)
-            assert sess is not None
-            sess.deleting = True
-        assert (
-            await client.get("/api/memories", params={"session_id": str(bob_sid)}, headers=BOB_AUTH)
-        ).status_code == 200
-        assert (
-            await client.get(
-                "/api/memories", params={"session_id": str(bob_sid)}, headers=ALICE_AUTH
-            )
-        ).status_code == 404
-
-        # Single-row provider delete ignores Bob's session model_override.
-        provider = await db.create_llm_provider(
-            postgres, owner=None, name=f"P-{uuid4().hex[:8]}", dialect="openai"
-        )
-        try:
-            async with postgres.begin() as conn:
-                bob_sess = await conn.get(db.Session, bob_sid)
-                assert bob_sess is not None
-                bob_sess.model_override = f"provider/{provider.id}/gpt-4.1"
-            assert await db.delete_llm_provider(postgres, provider.id, owner=None) is not None
-        finally:
-            await db.delete_llm_provider(postgres, provider.id, owner=None)
-
-        # Non-admin self-promotion to global -> 403; non-member promotion -> 404.
-        assert (
-            await client.patch(
-                f"/api/memories/{proc_id}",
-                headers=ALICE_AUTH,
-                json={
-                    "approved": True,
-                    "scope": "global",
-                    "expected_content": f"{token} alice local procedure",
-                },
-            )
-        ).status_code == 403
-        assert (
-            await client.patch(
-                f"/api/memories/{proc_id}",
-                headers=BOB_AUTH,
-                json={
-                    "approved": True,
-                    "scope": "global",
-                    "expected_content": f"{token} alice local procedure",
-                },
-            )
-        ).status_code == 404
-
-        # Deleted-origin global demotion to session: 422 for member admin Carol, 404 for non-member.
-        carol_del_sid = (
-            await db.create_session(postgres, project_id=carol_pid, user_id=CAROL.user_id)
-        ).id
-        carol_del_mem_id = uuid4()
-        async with postgres.begin() as conn:
-            conn.add(
-                db.Memory(
-                    id=carol_del_mem_id,
-                    kind="procedure",
-                    scope="global",
-                    origin_session_id=carol_del_sid,
-                    origin_project_id=carol_pid,
-                    content=f"{token} carol deleted origin",
-                    approved=True,
-                )
-            )
-        async with postgres.begin() as conn:
-            from sqlalchemy import delete as sql_delete
-
-            await conn.execute(sql_delete(db.Session).where(db.Session.id == carol_del_sid))
-        assert (
-            await client.patch(
-                f"/api/memories/{carol_del_mem_id}",
-                headers=CAROL_AUTH,
-                json={"approved": True, "scope": "session"},
-            )
-        ).status_code == 422
-        assert (
-            await client.patch(
-                f"/api/memories/{app_glob_id}",
-                headers=CAROL_AUTH,
-                json={"approved": True, "scope": "session"},
-            )
-        ).status_code == 404
-
-        # Archived-project edits/promotions succeed for scope in (None, global), 409 for project.
-        carol_arch_mem_id = uuid4()
-        async with postgres.begin() as conn:
-            carol_proj = await conn.get(db.Project, carol_pid)
-            assert carol_proj is not None
-            carol_proj.archived_at = datetime.now(UTC)
-            conn.add(
-                db.Memory(
-                    id=carol_arch_mem_id,
-                    kind="fact",
-                    scope="project",
-                    project_id=carol_pid,
-                    origin_project_id=carol_pid,
-                    content=f"{token} archived fact",
-                    approved=True,
-                )
-            )
-        assert (
-            await client.patch(
-                f"/api/memories/{carol_arch_mem_id}",
-                headers=CAROL_AUTH,
-                json={"content": f"{token} archived edited"},
-            )
-        ).status_code == 200
-        assert (
-            await client.patch(
-                f"/api/memories/{carol_arch_mem_id}",
-                headers=CAROL_AUTH,
-                json={
-                    "approved": True,
-                    "scope": "global",
-                    "expected_content": f"{token} archived edited",
-                },
-            )
-        ).status_code == 200
-        assert (
-            await client.patch(
-                f"/api/memories/{carol_arch_mem_id}",
-                headers=CAROL_AUTH,
-                json={"approved": True, "scope": "project"},
-            )
-        ).status_code == 409
-
-        # Per-user turn cap via pg_advisory_xact_lock: same-session 409 precedes user-cap 429.
-        s2 = await db.create_session(postgres, project_id=alice_pid, user_id=ALICE.user_id)
-        r1 = await db.start_run(
-            postgres,
-            alice_sid,
-            "first",
-            user_id=ALICE.user_id,
-            max_concurrent_turns_per_user=1,
-        )
-        with pytest.raises(db.TurnConflictError):
-            await db.start_run(
-                postgres,
-                alice_sid,
-                "same-session-retry",
-                user_id=ALICE.user_id,
-                max_concurrent_turns_per_user=1,
-            )
-        with pytest.raises(db.QuotaExceededError) as exc:
-            await db.start_run(
-                postgres,
-                s2.id,
-                "second",
-                user_id=ALICE.user_id,
-                max_concurrent_turns_per_user=1,
-            )
-        assert exc.value.status == 429 and exc.value.retry_after == 5
-
-        # Real-Postgres user-scoped reap_stale_runs reaps only Alice's stale run, preserving Bob's.
-        bob_live_sid = (
-            await db.create_session(postgres, project_id=bob_pid, user_id=BOB.user_id)
-        ).id
-        bob_run = await db.start_run(postgres, bob_live_sid, "bob stale", user_id=BOB.user_id)
-        async with postgres.begin() as conn:
-            from datetime import timedelta
-
-            old_ts = datetime.now(UTC) - timedelta(hours=2)
-            for rid in (r1.id, bob_run.id):
-                row = await conn.get(db.Run, rid)
-                assert row is not None
-                row.created_at = old_ts
-        reaped = await db.reap_stale_runs(postgres, 60, user_id=ALICE.user_id)
-        assert reaped >= 1
-        async with postgres() as conn:
-            alice_after = await conn.get(db.Run, r1.id)
-            bob_after = await conn.get(db.Run, bob_run.id)
-            assert alice_after is not None and alice_after.status == "failed"
-            assert bob_after is not None and bob_after.status == "running"
-        await db.finish_run(postgres, bob_run.id, status="cancelled")
-    finally:
-        from sqlalchemy import delete
-
-        async with postgres.begin() as conn:
-            await conn.execute(delete(db.Memory).where(db.Memory.project_id.in_(extra_pids)))
-            await conn.execute(delete(db.Memory).where(db.Memory.origin_project_id.in_(extra_pids)))
-            await conn.execute(delete(db.Session).where(db.Session.project_id.in_(extra_pids)))
-            await conn.execute(delete(db.Project).where(db.Project.id.in_(extra_pids)))
-
-
 async def test_two_project_sessions(postgres, workspace_api):
     client, runtime = workspace_api
     p1 = (await client.post("/api/projects", json={"name": "Smoke P1"})).json()
     p2 = (await client.post("/api/projects", json={"name": "Smoke P2"})).json()
     p1_id, p2_id = UUID(p1["id"]), UUID(p2["id"])
-    a = await db.create_session(postgres, project_id=p1_id, user_id="fleet:workspace")
-    b = await db.create_session(postgres, project_id=p2_id, user_id="fleet:workspace")
+    a = await db.create_session(postgres, project_id=p1_id)
+    b = await db.create_session(postgres, project_id=p2_id)
     marker = f"fleetcurrency{uuid4().hex}"
     shared_id: UUID | None = None
     try:
@@ -1567,7 +1144,7 @@ async def test_two_project_sessions(postgres, workspace_api):
         )
         assert response.status_code == 201
         prompt = "private " * 3000
-        root = await db.start_run(postgres, a.id, prompt, user_id="fleet:workspace")
+        root = await db.start_run(postgres, a.id, prompt)
         await turn_workspace.retain_inline_documents(
             runtime, SimpleNamespace(session_id=a.id, run_id=root.id, prompt=prompt)
         )
@@ -1656,8 +1233,7 @@ async def files(postgres):
     async with postgres.begin() as connection:
         connection.add(owner)
         await connection.flush()
-        connection.add(ProjectMember(project_id=owner.id, user_id=WORKSPACE_USER_ID, role="owner"))
-    session = await db.create_session(postgres, project_id=owner.id, user_id=WORKSPACE_USER_ID)
+    session = await db.create_session(postgres, project_id=owner.id)
     created = []
 
     async def old_object(content=b"old"):

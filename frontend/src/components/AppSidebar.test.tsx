@@ -6,7 +6,6 @@ import { MemoryRouter, useNavigate } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import type { Project, Session } from '@/lib/api'
-import type { AuthMode, MeResponse } from '@/lib/auth'
 import { AppSidebar } from './AppSidebar'
 
 const project = (id: string, name: string): Project => ({ id, name, revision: 0, archived_at: null, created_at: '2026-12-15T00:00:00Z', instructions: '', skill_allowlist: null, default_pins: [], policy_version: 0 })
@@ -23,32 +22,16 @@ function GoTo({ to }: { to: string }) {
   return <button type="button" onClick={() => navigate(to)}>Go to {to}</button>
 }
 
-const adminPrincipal: MeResponse = {
-  user_id: 'fleet:workspace',
-  auth_mode: 'local',
-  auth_kind: 'local',
-  is_admin: true,
-  email: null,
-  name: null,
-}
-
-function renderSidebar(
-  projectRows = projects,
-  options: { principal?: MeResponse; authMode?: AuthMode; onSignOut?: () => void } = {},
-) {
+function renderSidebar(projectRows = projects) {
   const user = userEvent.setup()
   const onCreateInProject = vi.fn()
   const onNewThread = vi.fn()
   const onSettings = vi.fn()
   const onThemeChange = vi.fn()
-  const onSignOut = options.onSignOut ?? vi.fn()
   render(
     <MemoryRouter>
       <SidebarProvider>
         <AppSidebar
-          principal={options.principal ?? adminPrincipal}
-          authMode={options.authMode ?? 'local'}
-          onSignOut={onSignOut}
           sessions={sessions} changing={false} error="" running={null} theme="system"
           onThemeChange={onThemeChange} onSettings={onSettings} onNewThread={onNewThread}
           projects={projectRows} onCreateProject={vi.fn()} onRenameProject={vi.fn()} onArchiveProject={vi.fn()}
@@ -58,7 +41,7 @@ function renderSidebar(
       </SidebarProvider>
     </MemoryRouter>,
   )
-  return { user, onCreateInProject, onNewThread, onSettings, onThemeChange, onSignOut }
+  return { user, onCreateInProject, onNewThread, onSettings, onThemeChange }
 }
 
 const projectsNav = () => screen.getByRole('navigation', { name: 'Projects' })
@@ -125,57 +108,10 @@ describe('AppSidebar projects', () => {
     expect(onNewThread).toHaveBeenCalledOnce()
   })
 
-  it('hides Optimization for non-admins and exposes Settings, Theme, and Log out from the user dropdown in neon_auth mode', async () => {
-    const { user, onSignOut, onSettings } = renderSidebar(projects, {
-      authMode: 'neon_auth',
-      principal: {
-        user_id: 'neon:usr_1',
-        auth_mode: 'neon_auth',
-        auth_kind: 'neon_jwt',
-        is_admin: false,
-        email: 'alice@example.com',
-        name: 'Alice',
-      },
-    })
-
-    expect(screen.queryByRole('link', { name: 'Optimization' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
-    expect(screen.getByText('Alice')).toBeTruthy()
-    expect(screen.getByText('alice@example.com')).toBeTruthy()
-
-    const accountTrigger = screen.getByRole('button', { name: /Alice/ })
-    await user.click(accountTrigger)
-    expect(await screen.findByRole('menuitem', { name: 'Settings' })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /Theme/ })).toBeTruthy()
-    await user.click(screen.getByRole('menuitem', { name: 'Log out' }))
-    expect(onSignOut).toHaveBeenCalledOnce()
-    expect(onSettings).not.toHaveBeenCalled()
-  })
-
-  it('shows Optimization for admins, switches Theme from the submenu, and hides Log out in local mode', async () => {
-    const { user, onThemeChange } = renderSidebar(projects, {
-      authMode: 'local',
-      principal: {
-        user_id: 'fleet:workspace',
-        auth_mode: 'local',
-        auth_kind: 'local',
-        is_admin: true,
-        email: null,
-        name: null,
-      },
-    })
+  it('opens Settings and shows Optimization', async () => {
+    const { user, onSettings } = renderSidebar()
     expect(screen.getByRole('link', { name: 'Optimization' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
-
-    await user.click(screen.getByRole('button', { name: 'Preferences' }))
-    expect(await screen.findByRole('menuitem', { name: 'Settings' })).toBeTruthy()
-    const themeTrigger = screen.getByRole('menuitem', { name: /Theme/ })
-    expect(screen.queryByRole('menuitem', { name: 'Log out' })).toBeNull()
-    themeTrigger.focus()
-    await user.keyboard('{ArrowRight}')
-    const darkOption = await screen.findByRole('menuitemradio', { name: 'Dark' })
-    darkOption.focus()
-    await user.keyboard('{Enter}')
-    expect(onThemeChange).toHaveBeenCalledWith('dark')
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(onSettings).toHaveBeenCalledOnce()
   })
 })

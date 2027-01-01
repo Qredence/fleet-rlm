@@ -12,13 +12,12 @@ from pydantic import SecretStr
 from support.workspace import MemoryProviders, public_address
 
 from fleet_rlm import db, llm, optimize_runs
-from fleet_rlm.accounts import SERVER_ACCOUNT, Account
 from fleet_rlm.config import Settings
 from fleet_rlm.http import models as http_models
 from fleet_rlm.optimize import programs
 
 GATEWAY = "https://br-branch-123-api.ai.us-east-2.aws.neon.tech"
-USER = "neon:user-1"
+
 NOWHERE = "postgresql://primary-host/neondb"
 CIPHER = SecretStr(Fernet.generate_key().decode("ascii"))
 ROLES = ("llm_model", "sub_llm_model", "decision_model")
@@ -94,11 +93,10 @@ def saved(monkeypatch):
     return store
 
 
-async def _save(store, settings, name, owner=None) -> str:
+async def _save(store, settings, name) -> str:
     dialect, model, key, source = SAVED[name]
     row = await store.create(
         None,
-        owner=owner,
         name=name,
         dialect=dialect,
         api_mode="auto",
@@ -118,8 +116,10 @@ def _database(rows):
 
     class Session:
         async def scalar(self, query):
-            wanted = set(query.compile().params.values())
-            return next((row for row in rows.values() if row.id in wanted), None)
+            return None  # No optimized version selected.
+
+        async def get(self, model, provider_id):
+            return rows.get(provider_id)
 
     class Factory:
         @asynccontextmanager
@@ -133,21 +133,21 @@ def _database(rows):
     return Factory()
 
 
-async def _chat_models(settings, account, startup) -> dict:
+async def _chat_models(settings, startup) -> dict:
     """What chats build, with settings that differ from the ones the server started on."""
     runtime = SimpleNamespace(
         settings=startup, sessionmaker=None, lm=None, sub_lm=None, decision_lm=None
     )
-    effective = account.scope(settings)
-    async with http_models.open_chat_model(runtime, account, effective, None) as (lm, label):
+    effective = settings
+    async with http_models.open_chat_model(runtime, effective, None) as (lm, label):
         chat = [label, _built(lm)]
-    async with http_models.open_sub_lm(runtime, account, effective) as sub_lm:
+    async with http_models.open_sub_lm(runtime, effective) as sub_lm:
         sub = _built(sub_lm)
-    async with http_models.open_decision_lm(runtime, account, effective) as decision_lm:
+    async with http_models.open_decision_lm(runtime, effective) as decision_lm:
         decision = _built(decision_lm)
-    listed = await http_models.primary_chat_model(runtime, account, effective, None)
+    listed = await http_models.primary_chat_model(runtime, effective, None)
     preference = {"model": listed.id, "effort": "low"}
-    async with http_models.open_chat_model(runtime, account, effective, None, preference) as (
+    async with http_models.open_chat_model(runtime, effective, None, preference) as (
         lm,
         _,
     ):
@@ -198,7 +198,7 @@ async def test_every_source_builds_the_same_models(saved, golden, monkeypatch):
                 settings = settings.model_copy(update={"llm_api_key": None})
             built[name] = {
                 "startup": _startup_models(settings),
-                "changed": await _chat_models(settings, SERVER_ACCOUNT, other),
+                "changed": await _chat_models(settings, other),
             }
             # Optimizer runs spend the server's keys, so they never meet an empty one.
             if name != "env-without-key":
@@ -214,19 +214,9 @@ async def test_every_source_builds_the_same_models(saved, golden, monkeypatch):
                 update={"llm_model": chosen, "sub_llm_model": chosen, "decision_model": gate}
             )
             built[f"saved-{name}"] = {
-                "chats": await _chat_models(settings, SERVER_ACCOUNT, base),
+                "chats": await _chat_models(settings, base),
                 "optimizer": await _optimizer_models(settings, saved),
             }
-
-        monkeypatch.setenv("OPENAI_BASE_URL", "https://elsewhere.example/v1")
-        chosen = await _save(saved, base, "openai", USER)
-        gate = await _save(saved, base, "typesafe", USER)
-        models = {"llm_model": chosen, "sub_llm_model": chosen, "decision_model": gate}
-        built["user"] = {
-            "chats": await _chat_models(
-                base.model_copy(update=models), Account(owner=USER, models=models), base
-            )
-        }
 
     golden("model_builds", built)
 
@@ -256,7 +246,6 @@ async def test_environment_model_builds_cover_keyless_ambient_keys_stale_effort_
     # Chat and evaluation must build identical wire model, host, key, timeout, cache, and retries.
     async with http_models.open_chat_model(
         runtime,
-        SERVER_ACCOUNT,
         keyless,
         "openai/deepseek/deepseek-v4.1-flash",
         preference={"model": "openai/other-stale-model", "effort": "high"},

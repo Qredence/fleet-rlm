@@ -1,4 +1,3 @@
-import type { AuthFetch, MeResponse } from './auth'
 import type { FleetMessage, WorkspaceFileEntry } from './messages'
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -183,7 +182,6 @@ export interface WorkspaceSettingsStatus {
   neon_ai_gateway_configured?: boolean
   neon_ai_gateway_host?: string | null
   bearer_auth_enabled: boolean
-  unclaimed_workspace_projects?: number
   max_concurrent_turns_per_worker: number
   mlflow_tracking_uri: string | null
   mlflow_experiment: string
@@ -322,21 +320,6 @@ export function providerFormMode(
   }
 }
 
-/** The keys and models of a user who brings their own. Keys are never returned, only their hints. */
-export interface AccountView {
-  /** False for administrators and shared workspaces, which use the server's keys. */
-  uses_own_keys: boolean
-  can_store_keys: boolean
-  models: AccountModels
-  tavily_key_hint: string | null
-  daytona_key_hint: string | null
-  sandbox_image: { status: 'outdated' | 'building' | 'ready' | 'failed'; error: string | null } | null
-  /** What to add before Fleet can answer, in the order to do it. */
-  missing: ('provider' | 'primary_model' | 'daytona_key' | 'sandbox_image')[]
-}
-
-export type AccountModels = Record<'llm_model' | 'sub_llm_model' | 'decision_model', string | null>
-
 export interface LLMProviderListResponse {
   dialects: ProviderDialectView[]
   providers: LLMProviderView[]
@@ -406,7 +389,6 @@ export function bearerHeaders(token?: string) {
 
 export const sessionsPath = '/api/sessions'
 export const settingsPath = '/api/settings'
-const accountPath = '/api/account'
 export const optimizePath = '/api/optimize'
 export const sessionPath = (id: string) => `${sessionsPath}/${encodeURIComponent(id)}`
 export const chatPath = (id: string) => `${sessionPath(id)}/chat`
@@ -440,22 +422,14 @@ async function saveResponse(response: Response, path: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function createBearerApi(token?: string) {
+export function createApi(token?: string) {
   const auth = bearerHeaders(token)
-  const authFetch: AuthFetch = (input, init) => {
-    if (!auth?.Authorization && !init?.headers) return fetch(input, init)
-    const headers = new Headers(init?.headers)
-    if (auth?.Authorization && !headers.has('Authorization')) {
-      headers.set('Authorization', auth.Authorization)
-    }
-    return fetch(input, { ...init, headers: auth?.Authorization && !init?.headers ? auth : headers })
-  }
-  return createApi(authFetch)
-}
 
-export function createApi(authFetch: AuthFetch) {
   async function request(path: string, init?: RequestInit, authenticated = true) {
-    const response = authenticated ? await authFetch(path, init) : await fetch(path, init)
+    const response = await fetch(path, {
+      ...init,
+      headers: { ...(authenticated ? auth : undefined), ...init?.headers },
+    })
     if (!response.ok) throw await responseError(response)
     return response
   }
@@ -495,7 +469,6 @@ export function createApi(authFetch: AuthFetch) {
   return {
     health: (signal?: AbortSignal) => json<{ status: 'ok' }>('/healthz', { signal }, false),
     readiness: (signal?: AbortSignal) => json<{ status: 'ok' }>('/readyz', { signal }, false),
-    getMe: (signal?: AbortSignal) => json<MeResponse>('/api/auth/me', { signal }),
     listSessions: (signal?: AbortSignal) => allPages<Session>(sessionsPath, 500, signal),
     getSession: (id: string, signal?: AbortSignal) => json<Session>(sessionPath(id), { signal }),
     previewChatModel: (model: string | null, signal?: AbortSignal) =>
@@ -634,14 +607,6 @@ export function createApi(authFetch: AuthFetch) {
     async deleteDataset(id: string) {
       await request(`${optimizePath}/datasets/${encodeURIComponent(id)}`, { method: 'DELETE' })
     },
-    getAccount: (signal?: AbortSignal) => json<AccountView>(accountPath, { signal }),
-    chooseModels: (models: Partial<AccountModels>) =>
-      json<AccountView>(`${accountPath}/models`, writeJson('PATCH', models)),
-    saveAccountKey: (service: 'daytona' | 'tavily', key: string) =>
-      json<AccountView>(`${accountPath}/${service}-key`, writeJson('PUT', { api_key: key })),
-    deleteAccountKey: (service: 'daytona' | 'tavily') =>
-      json<AccountView>(`${accountPath}/${service}-key`, { method: 'DELETE' }),
-    buildSandboxImage: () => json<AccountView>(`${accountPath}/sandbox-image`, { method: 'POST' }),
     listProviders: (signal?: AbortSignal) =>
       json<LLMProviderListResponse>('/api/providers', { signal }),
     createProvider: (payload: LLMProviderCreateRequest) =>

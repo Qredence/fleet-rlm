@@ -635,7 +635,7 @@ async def test_refine_turn_uses_redacted_mlflow_trace_and_disables_history(
     lookup = AsyncMock(return_value=(run, None))
     monkeypatch.setattr(db, "get_turn_for_refinement", lookup)
 
-    async def save(_db, sid, source_id, *, user_id, **fields):
+    async def save(_db, sid, source_id, **fields):
         record = db.Memory(
             id=uuid4(),
             kind="procedure",
@@ -948,11 +948,8 @@ def test_saved_turns_hide_trace_links_and_the_threads_of_global_memories():
     child = {"type": "tool-subagent", "output": {"id": "child", "parts": [details("https://t")]}}
     message = {"role": "assistant", "parts": [*saved, child]}
 
-    member = public_transcript([message], is_admin=False)[0]["parts"]
-    assert member[:2] == [details(None), memory(shared, local)]
-    assert member[2]["output"]["parts"] == [details(None)]
-    admin = public_transcript([message], is_admin=True)[0]["parts"]
-    assert admin == [details("https://trace"), memory(shared, local), child]
+    visible = public_transcript([message])[0]["parts"]
+    assert visible == [details("https://trace"), memory(shared, local), child]
     # The stored parts stay as they were.
     assert saved[1]["data"]["evidence"]["outputs"]["Supplied sources"][0]["origin_session_id"]
 

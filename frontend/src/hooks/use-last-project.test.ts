@@ -2,7 +2,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project } from '@/lib/api'
-import { clearBrowserAuthStorage } from '@/lib/auth'
 import { LAST_PROJECT_STORAGE_KEY, useLastProject } from './use-last-project'
 
 const project = (id: string, name: string, archived_at: string | null = null): Project => ({
@@ -37,7 +36,7 @@ describe('useLastProject', () => {
     expect(localStorage.getItem(LAST_PROJECT_STORAGE_KEY)).toBeNull()
   })
 
-  it('syncs across tabs via storage events and clears on auth logout', () => {
+  it('syncs across tabs via storage events', () => {
     const p1 = project('p1', 'Alpha')
     const p2 = project('p2', 'Beta')
     const { result } = renderHook(() => useLastProject([p1, p2], undefined))
@@ -49,8 +48,7 @@ describe('useLastProject', () => {
     })
     expect(result.current?.id).toBe('p2')
 
-    clearBrowserAuthStorage()
-    expect(localStorage.getItem(LAST_PROJECT_STORAGE_KEY)).toBeNull()
+
   })
 
   it('returns undefined when no active projects exist', () => {

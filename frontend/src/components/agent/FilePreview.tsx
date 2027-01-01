@@ -155,7 +155,6 @@ export function FilePreview({
   actions,
   notice,
   canEdit = false,
-  canInstallGlobal = false,
   editDisabledReason,
   isProjectFile = false,
   expectedSha256,
@@ -176,7 +175,6 @@ export function FilePreview({
   heading?: string
   actions?: ReactNode
   notice?: ReactNode
-  canInstallGlobal?: boolean
 }) {
   const [preview, setPreview] = useState<Preview>()
   const [downloadError, setDownloadError] = useState('')
@@ -429,11 +427,9 @@ export function FilePreview({
               <Button size="xs" disabled={installing !== null} onClick={() => void install(skillDigest, 'project')}>
                 <PackagePlus data-icon="inline-start" /> {installing === 'project' ? 'Installing…' : 'Install in project'}
               </Button>
-              {canInstallGlobal && (
-                <Button size="xs" variant="outline" disabled={installing !== null} onClick={() => void install(skillDigest, 'global')}>
-                  {installing === 'global' ? 'Installing…' : 'Install globally'}
-                </Button>
-              )}
+              <Button size="xs" variant="outline" disabled={installing !== null} onClick={() => void install(skillDigest, 'global')}>
+                {installing === 'global' ? 'Installing…' : 'Install globally'}
+              </Button>
             </>
           )}
           {editing ? (

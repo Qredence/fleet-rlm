@@ -179,7 +179,7 @@ describe('OptimizationPage', () => {
       ],
     }))
     const { api, user } = renderPage({}, '/optimization', { listModels })
-    await user.click(await screen.findByRole('combobox', { name: 'Model: Default model' }))
+    await user.click(await screen.findByRole('combobox', { name: 'Model: Workspace default' }))
     await user.click(await screen.findByText('GPT-5-nano'))
     await user.click(screen.getByRole('button', { name: 'Evaluate' }))
     expect(api.startOptimization).toHaveBeenLastCalledWith({

@@ -3,7 +3,7 @@ import '@/test/dom'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import { createBearerApi } from '@/lib/api'
+import { createApi } from '@/lib/api'
 import { ModelPicker } from './ModelPicker'
 
 describe('ModelPicker', () => {
@@ -39,7 +39,7 @@ describe('ModelPicker', () => {
     try {
       render(
         <ModelPicker
-          api={createBearerApi('token')}
+          api={createApi('token')}
           model={null}
           disabled={false}
           saving={false}
@@ -89,7 +89,7 @@ describe('ModelPicker', () => {
     try {
       render(
         <ModelPicker
-          api={createBearerApi('token')}
+          api={createApi('token')}
           model={null}
           disabled={false}
           saving={false}
@@ -144,7 +144,7 @@ describe('ModelPicker', () => {
     try {
       render(
         <ModelPicker
-          api={createBearerApi('token')}
+          api={createApi('token')}
           model={null}
           disabled={false}
           saving={false}
@@ -176,7 +176,7 @@ describe('ModelPicker', () => {
     try {
       const pin = { id: 'openai/gpt-4.1-mini', label: 'GPT-4.1-mini', efforts: [], effort: null }
       render(
-        <ModelPicker api={createBearerApi()} model={pin.id} disabled={false} saving={false}
+        <ModelPicker api={createApi()} model={pin.id} disabled={false} saving={false}
           onChange={vi.fn()} effort={{ model: pin, onChange: vi.fn() }} trigger={<button type="button" />}>
           Choose model
         </ModelPicker>,
@@ -223,7 +223,7 @@ describe('ModelPicker', () => {
     try {
       render(
         <ModelPicker
-          api={createBearerApi('token')}
+          api={createApi('token')}
           model="openai/gpt-retired"
           disabled={false}
           saving={false}

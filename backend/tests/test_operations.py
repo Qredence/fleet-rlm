@@ -1,4 +1,4 @@
-"""Operator flows for setup, serving, upgrades and account administration."""
+"""Operator flows for setup, serving, upgrades and maintenance."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -23,7 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from support.workspace import OfflineStore
 from typer.testing import CliRunner
 
-from fleet_rlm import cli, interpreter, maintenance, onboarding, sandbox_image
+from fleet_rlm import cli, interpreter, maintenance, onboarding
 from fleet_rlm import db as store
 from fleet_rlm.config import Settings, image_name
 from fleet_rlm.maintenance import resume_session_deletes
@@ -35,9 +35,7 @@ from fleet_rlm.storage import StorageError
 def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.chdir(tmp_path)
     for key in list(os.environ):
-        if key.startswith(
-            ("FLEET_", "DAYTONA_", "TAVILY_", "TYPESAFE_", "NEON_AI_GATEWAY_", "NEON_AUTH_")
-        ):
+        if key.startswith(("FLEET_", "DAYTONA_", "TAVILY_", "TYPESAFE_", "NEON_AI_GATEWAY_")):
             monkeypatch.delenv(key)
     # `serve` loads ./.env into os.environ, which monkeypatch does not track.
     saved = dict(os.environ)
@@ -165,8 +163,8 @@ def test_serve_starts_uvicorn_when_no_update_is_taken(
 
 
 def test_image_context_matches_the_dockerfile_paths(tmp_path: Path) -> None:
-    root = sandbox_image.image_context(tmp_path / "context")
-    dockerfile = (root / sandbox_image.IMAGE_DOCKERFILE).read_text()
+    root = cli.image_context(tmp_path / "context")
+    dockerfile = (root / cli.IMAGE_DOCKERFILE).read_text()
     assert "COPY backend/snapshot/requirements.lock" in dockerfile
     assert "COPY backend/skills/" in dockerfile
     assert (root / "backend/snapshot/requirements.lock").is_file()
@@ -302,150 +300,6 @@ def test_optimize_shows_the_score_and_the_cases_that_matter(
     assert result.exit_code == 0, result.output
     assert headline in result.output and "Improving: 3 cases" in result.output
     assert "'wrong': Expected insert" in result.output and "right" not in result.output
-
-
-def _fake_db(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    matched_ids: list[UUID],
-    active_run: UUID | None = None,
-) -> dict[str, object]:
-    state: dict[str, object] = {
-        "disposed": False,
-        "checked": False,
-        "begins": 0,
-        "statements": [],
-        "executions": [],
-    }
-
-    class Engine:
-        async def dispose(self) -> None:
-            state["disposed"] = True
-
-    class Connection:
-        async def scalars(self, statement: object) -> list[UUID]:
-            statements: list[object] = state["statements"]  # type: ignore[assignment]
-            statements.append(statement)
-            return list(matched_ids)
-
-        async def scalar(self, statement: object) -> UUID | None:
-            statements: list[object] = state["statements"]  # type: ignore[assignment]
-            statements.append(statement)
-            return active_run
-
-        async def execute(self, statement: object) -> None:
-            executions: list[object] = state["executions"]  # type: ignore[assignment]
-            executions.append(statement)
-
-    class DB:
-        @asynccontextmanager
-        async def begin(self):
-            state["begins"] = int(state["begins"]) + 1  # type: ignore[arg-type]
-            yield Connection()
-
-    async def check_revision(_engine: object) -> None:
-        state["checked"] = True
-
-    monkeypatch.setattr(store, "create_db", lambda _settings: (Engine(), DB()))
-    monkeypatch.setattr(store, "check_schema_revision", check_revision)
-    return state
-
-
-def test_auth_transfer_projects_normalizes_and_runs_one_transaction_including_archived(
-    workdir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _configure()
-    p1, p2 = uuid4(), uuid4()
-    state = _fake_db(monkeypatch, matched_ids=[p1, p2])
-
-    result = runner.invoke(
-        cli.app,
-        ["auth", "transfer-projects", "--from", "fleet:workspace", "--to", "alice_123"],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert result.output.strip() == "Transferred 2 project(s)"
-    assert state["checked"] is True
-    assert state["disposed"] is True
-    assert state["begins"] == 1
-    statements: list[object] = state["statements"]  # type: ignore[assignment]
-    select_sql = str(statements[0])
-    assert "archived_at" not in select_sql
-    executions: list[object] = state["executions"]  # type: ignore[assignment]
-    assert len(executions) == 2
-    insert_stmt, delete_stmt = executions
-    assert "INSERT INTO project_members" in str(insert_stmt)
-    assert "ON CONFLICT" in str(insert_stmt)
-    assert "DELETE FROM project_members" in str(delete_stmt)
-    params = insert_stmt.compile().params  # type: ignore[attr-defined]
-    assert params["user_id_m0"] == "neon:alice_123"
-    assert params["user_id_m1"] == "neon:alice_123"
-    assert delete_stmt.compile().params["user_id_1"] == "fleet:workspace"  # type: ignore[attr-defined]
-
-
-@pytest.mark.parametrize(
-    ("from_user", "to_user"),
-    [
-        ("fleet:workspace", "fleet:workspace"),
-        ("alice", "neon:alice"),
-        ("fleet:admin-token", "alice"),
-        ("alice", "fleet:other"),
-        ("bad/id", "alice"),
-    ],
-)
-def test_auth_transfer_projects_rejects_invalid_or_equal_ids(
-    workdir: Path, monkeypatch: pytest.MonkeyPatch, from_user: str, to_user: str
-) -> None:
-    def fail_create_db(_settings: object) -> None:
-        raise AssertionError("Database must not be opened for invalid or equal user IDs")
-
-    monkeypatch.setattr(store, "create_db", fail_create_db)
-    result = runner.invoke(
-        cli.app,
-        ["auth", "transfer-projects", "--from", from_user, "--to", to_user],
-    )
-    assert result.exit_code == 1
-
-
-def test_auth_transfer_projects_active_run_refusal_exits_one(
-    workdir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _configure()
-    state = _fake_db(monkeypatch, matched_ids=[uuid4()], active_run=uuid4())
-
-    result = runner.invoke(
-        cli.app,
-        ["auth", "transfer-projects", "--from", "fleet:workspace", "--to", "alice"],
-    )
-
-    assert result.exit_code == 1
-    assert "Project still has active work" in result.output
-    assert state["executions"] == []
-    assert state["disposed"] is True
-
-
-def test_auth_delete_keys_reports_what_it_erased_or_why_not(
-    workdir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from fleet_rlm import maintenance
-
-    _configure()
-    erased: list[str] = []
-
-    async def erase(_settings: Settings, user_id: str) -> int:
-        if erased:
-            raise store.AccountConflictError("Wait for the running turn to finish, then try again.")
-        erased.append(user_id)
-        return 2
-
-    monkeypatch.setattr(maintenance, "erase_keys_command", erase)
-    first = runner.invoke(cli.app, ["auth", "delete-keys", "--user", "alice"])
-    assert first.exit_code == 0, first.output
-    assert erased == ["neon:alice"] and "2 model provider(s)" in first.output
-    busy = runner.invoke(cli.app, ["auth", "delete-keys", "--user", "alice"])
-    assert busy.exit_code == 1 and "running turn" in busy.output
-    shared = runner.invoke(cli.app, ["auth", "delete-keys", "--user", "fleet:workspace"])
-    assert shared.exit_code == 1
 
 
 async def test_resuming_session_deletes_sweeps_once_after_the_pass(settings, monkeypatch):

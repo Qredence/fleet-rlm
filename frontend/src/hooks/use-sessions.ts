@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, errorMessage, type FleetApi, type Session, type SessionUpdate } from '@/lib/api'
-import { LEGACY_SESSION_KEY } from '@/lib/auth'
 import { STOP_RETRY_WINDOW_MS } from '@/lib/chat-fetch'
 
-const sessionKey = LEGACY_SESSION_KEY
+const sessionKey = 'fleet-rlm.session'
 const STOP_RECONCILE_DELAYS_MS = [350, 750, 1500, 2500, 5000] as const
 
 type SessionLookup = {

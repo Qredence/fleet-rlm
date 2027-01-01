@@ -17,10 +17,9 @@ from fleet_rlm.llm import is_timeout_error
 from fleet_rlm.tracing import ModelCallUsage, payload
 
 
-def public_transcript(messages: list[dict], *, is_admin: bool) -> list[dict]:
+def public_transcript(messages: list[dict]) -> list[dict]:
     return [
-        {**message, "parts": list(_public_parts(message.get("parts", []), is_admin=is_admin))}
-        for message in messages
+        {**message, "parts": list(_public_parts(message.get("parts", [])))} for message in messages
     ]
 
 
@@ -41,7 +40,7 @@ def _without_global_origins(evidence: dict) -> dict:
     return {**evidence, "outputs": {**outputs, "Supplied sources": kept}}
 
 
-def _public_parts(parts: list[dict], *, is_admin: bool) -> Iterator[dict]:
+def _public_parts(parts: list[dict]) -> Iterator[dict]:
     """Leave out what older turns saved: thinking text, and copies of what other parts show.
 
     Trace links are for current administrators, whoever ran the turn.
@@ -54,10 +53,8 @@ def _public_parts(parts: list[dict], *, is_admin: bool) -> Iterator[dict]:
             part = {**part, "data": {k: v for k, v in part["data"].items() if k != "evidence"}}
         elif kind == "memory" and isinstance(evidence := part["data"].get("evidence"), dict):
             part = {**part, "data": {**part["data"], "evidence": _without_global_origins(evidence)}}
-        elif part.get("type") == "data-turn-details" and not is_admin:
-            part = {**part, "data": {**part["data"], "trace_url": None}}
         elif part.get("type") == "tool-subagent" and isinstance(output := part.get("output"), dict):
-            part = {**part, "output": public_transcript([output], is_admin=is_admin)[0]}
+            part = {**part, "output": public_transcript([output])[0]}
         yield part
 
 

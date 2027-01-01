@@ -39,16 +39,6 @@ def no_decision_model_key(monkeypatch: pytest.MonkeyPatch) -> None:
     from fleet_rlm import llm
 
     llm.invalidate_gateway_cache()
-    for env_key in (
-        "NEON_AUTH_BASE_URL",
-        "NEON_AUTH_JWKS_URL",
-        "FLEET_NEON_AUTH_BASE_URL",
-        "FLEET_NEON_AUTH_JWKS_URL",
-        "FLEET_NEON_AUTH_REQUIRE_EMAIL_VERIFICATION",
-        "FLEET_ADMIN_USER_IDS",
-        "FLEET_MAX_CONCURRENT_TURNS_PER_USER",
-    ):
-        monkeypatch.delenv(env_key, raising=False)
     if os.getenv("FLEET_RUN_PHASE2_LIVE") != "1":
         for env_key in (
             "TYPESAFE_API_KEY",
@@ -293,15 +283,6 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(repo, "publish_turn_inputs", store.publish_turn_inputs)
     monkeypatch.setattr(repo, "delete_unused_objects", AsyncMock(return_value=[]))
     monkeypatch.setattr(repo, "start_run", store.start_run)
-    for name in (
-        "get_user_account",
-        "update_user_models",
-        "set_tavily_key",
-        "set_daytona_key",
-        "save_image",
-        "unlink_foreign_sandbox",
-    ):
-        monkeypatch.setattr(repo, name, getattr(store, name))
     monkeypatch.setattr(repo, "finish_run", finish)
     monkeypatch.setattr(repo, "list_session_files", list_files)
     monkeypatch.setattr(repo, "get_session_ui_message_page", ui_messages)
@@ -386,7 +367,6 @@ async def workspace_api(postgres, monkeypatch, settings):
         skills=SkillRegistry(()),
         turn_semaphore=asyncio.Semaphore(2),
         mlflow_experiment_id=None,
-        auth_verifier=None,
     )
     monkeypatch.setattr(api.app.state, "runtime", runtime, raising=False)
     async with httpx.AsyncClient(

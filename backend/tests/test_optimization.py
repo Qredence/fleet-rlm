@@ -1214,7 +1214,7 @@ async def test_ignored_handles_provider_errors_and_floating_models(
 
     async def resolve_model(model: str):
         @asynccontextmanager
-        async def fake(_runtime, _account, _effective):
+        async def fake(_runtime, _effective):
             yield dspy.LM(model)
 
         monkeypatch.setattr(http_optimize, "open_decision_lm", fake)
@@ -1277,7 +1277,7 @@ async def test_ignored_handles_provider_errors_and_floating_models(
     ):
 
         @asynccontextmanager
-        async def fail(_runtime, _account, _effective, err=error):
+        async def fail(_runtime, _effective, err=error):
             raise err
             yield  # pragma: no cover
 

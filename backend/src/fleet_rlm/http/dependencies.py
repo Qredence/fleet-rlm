@@ -17,8 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
 from fleet_rlm import db as store
-from fleet_rlm import llm
-from fleet_rlm.config import Settings
 from fleet_rlm.interpreter import safe_workspace_component
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills import SkillRegistry
@@ -47,21 +45,6 @@ async def skill_registry(runtime: Runtime, project_id: UUID | None = None) -> Sk
     async with runtime.sessionmaker() as db:
         documents = await store.list_installed_skills(db, project_id)
     return await asyncio.to_thread(runtime.skills.with_installed, documents)
-
-
-def protect_key(settings: Settings, key: str) -> tuple[str, str]:
-    """Encrypt a key and return it with the hint that Settings shows."""
-    if not llm.encryption_configured(settings):
-        raise HTTPException(
-            400,
-            "FLEET_CREDENTIALS_ENCRYPTION_KEY must be configured on the server to save API "
-            "keys (keyless local endpoints like Ollama/vLLM work without an API key).",
-        )
-    try:
-        ciphertext = llm.encrypt_secret(key, settings)
-    except llm.CredentialEncryptionError as error:
-        raise HTTPException(400, str(error)) from error
-    return ciphertext, llm.mask_secret_hint(key)
 
 
 def display_endpoint_url(value: str | None) -> str | None:
@@ -115,13 +98,10 @@ WORKSPACE_STARTUP_HELP = (
 )
 
 
-async def require_session(db: AsyncSession, session_id: UUID, user_id: str) -> store.Session:
+async def require_session(db: AsyncSession, session_id: UUID) -> store.Session:
     session = await db.scalar(
-        select(store.Session)
-        .join(store.ProjectMember, store.ProjectMember.project_id == store.Session.project_id)
-        .where(
+        select(store.Session).where(
             store.Session.id == session_id,
-            store.ProjectMember.user_id == user_id,
             store.Session.deleting.is_(False),
         )
     )

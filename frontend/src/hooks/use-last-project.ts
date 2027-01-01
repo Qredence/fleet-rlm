@@ -1,8 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import type { Project } from '@/lib/api'
-import { LAST_PROJECT_STORAGE_KEY } from '@/lib/auth'
-
-export { LAST_PROJECT_STORAGE_KEY }
+export const LAST_PROJECT_STORAGE_KEY = 'fleet-rlm.last-project'
 
 let fallbackProjectId = ''
 let writeFailed = false

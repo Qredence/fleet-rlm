@@ -8,11 +8,10 @@ from uuid import UUID
 
 from fastapi import HTTPException, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fleet_rlm.db import projects as catalog
-from fleet_rlm.db.models import ProjectFile, ProjectMember, Session
+from fleet_rlm.db.models import ProjectFile
 from fleet_rlm.http.dependencies import safe_component
 from fleet_rlm.http.stored_files import store_bytes
 from fleet_rlm.runtime import Runtime
@@ -66,51 +65,24 @@ async def _saved(db: AsyncSession, row: ProjectFile) -> Version:
     return version_of(row, verdicts[row.id])
 
 
-async def save_to_project(
-    project_id: UUID, payload: catalog.Save, runtime: Runtime, *, user_id: str
-) -> Version:
-    source = payload.source
-    async with runtime.sessionmaker() as db:
-        await catalog.assert_project_member(db, project_id, user_id)
-        session = await db.scalar(
-            select(Session)
-            .join(ProjectMember, ProjectMember.project_id == Session.project_id)
-            .where(
-                Session.id == source.session_id,
-                ProjectMember.user_id == user_id,
-                Session.deleting.is_(False),
-            )
-        )
-        if session is None or session.project_id != project_id:
-            raise catalog.ProjectError("Source not found", 404)
-        content = (
-            await catalog.reviewed_answer(db, source)
-            if isinstance(source, catalog.AnswerSource)
-            else None
-        )
-    answer = await store_bytes(runtime, content, payload.path) if content is not None else None
+async def save_to_project(project_id: UUID, payload: catalog.Save, runtime: Runtime) -> Version:
+    answer = None
+    if isinstance(payload.source, catalog.AnswerSource):
+        async with runtime.sessionmaker() as db:
+            content = await catalog.reviewed_answer(db, payload.source)
+        answer = await store_bytes(runtime, content, payload.path)
     async with runtime.sessionmaker.begin() as db:
-        return await _saved(
-            db, await catalog.save_file(db, project_id, payload, answer, user_id=user_id)
-        )
+        return await _saved(db, await catalog.save_file(db, project_id, payload, answer))
 
 
 async def save_edit(
-    project_id: UUID,
-    file_id: UUID,
-    upload: UploadFile,
-    runtime: Runtime,
-    *,
-    user_id: str,
+    project_id: UUID, file_id: UUID, upload: UploadFile, runtime: Runtime
 ) -> Version:
-    async with runtime.sessionmaker() as db:
-        await catalog.assert_project_member(db, project_id, user_id)
-        path = (await catalog.get_file(db, project_id, file_id, user_id=user_id)).path
     content = await upload.read()  # The route bounds the body.
     if len(content) > catalog.MAX_EDIT_BYTES:
         raise HTTPException(413, "File exceeds 20 MiB")
+    async with runtime.sessionmaker() as db:
+        path = (await catalog.get_file(db, project_id, file_id)).path
     stored = await store_bytes(runtime, content, path)
     async with runtime.sessionmaker.begin() as db:
-        return await _saved(
-            db, await catalog.save_edit(db, project_id, file_id, stored, user_id=user_id)
-        )
+        return await _saved(db, await catalog.save_edit(db, project_id, file_id, stored))

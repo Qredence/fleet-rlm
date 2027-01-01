@@ -7,8 +7,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from fleet_rlm import db as store
-from fleet_rlm.db.projects import assert_project_member, lock_member
-from fleet_rlm.http.access import AccountDep, AdminDep, PrincipalDep
+from fleet_rlm.db.projects import lock_member
 from fleet_rlm.http.dependencies import RuntimeDep, skill_registry
 from fleet_rlm.http.stored_files import read_workspace_file, workspace_file
 from fleet_rlm.skills import MAX_SKILL_BYTES
@@ -36,49 +35,27 @@ class SkillInstall(BaseModel, extra="forbid"):
 
 
 @router.get("")
-async def list_skills(
-    runtime: RuntimeDep,
-    principal: PrincipalDep,
-    account: AccountDep,
-    project_id: UUID | None = None,
-) -> list[SkillView]:
-    if project_id is not None:
-        async with runtime.sessionmaker() as db:
-            await assert_project_member(db, project_id, principal.user_id)
+async def list_skills(runtime: RuntimeDep, project_id: UUID | None = None) -> list[SkillView]:
     registry = await skill_registry(runtime, project_id)
-    settings = account.scope(runtime.settings)
-    return [SkillView.model_validate(skill) for skill in registry.available_skills(settings)]
+    return [
+        SkillView.model_validate(skill) for skill in registry.available_skills(runtime.settings)
+    ]
 
 
 @router.get("/{name}")
-async def get_skill(
-    name: str,
-    runtime: RuntimeDep,
-    principal: PrincipalDep,
-    account: AccountDep,
-    project_id: UUID | None = None,
-) -> SkillDetail:
-    if project_id is not None:
-        async with runtime.sessionmaker() as db:
-            await assert_project_member(db, project_id, principal.user_id)
+async def get_skill(name: str, runtime: RuntimeDep, project_id: UUID | None = None) -> SkillDetail:
     registry = await skill_registry(runtime, project_id)
     skill = registry.pin_names().get(name)
-    if skill and not skill.unavailable_reason(account.scope(runtime.settings)):
+    if skill and not skill.unavailable_reason(runtime.settings):
         return SkillDetail.model_validate(skill)
     raise HTTPException(404, "Skill not found")
 
 
 @router.post("", status_code=201)
-async def install_skill(
-    payload: SkillInstall, runtime: RuntimeDep, principal: PrincipalDep
-) -> SkillView:
-    if payload.scope == "global" and not principal.is_admin:
-        raise HTTPException(403, "Administrator access required")
+async def install_skill(payload: SkillInstall, runtime: RuntimeDep) -> SkillView:
     if not payload.path.startswith("artifacts/") or not payload.path.endswith("/SKILL.md"):
         raise HTTPException(400, "Only generated SKILL.md artifacts can be installed")
-    file = await workspace_file(
-        runtime, payload.session_id, payload.path, user_id=principal.user_id
-    )
+    file = await workspace_file(runtime, payload.session_id, payload.path)
     if file.kind != "artifact":
         raise HTTPException(400, "Only generated SKILL.md artifacts can be installed")
     if file.size_bytes > MAX_SKILL_BYTES:
@@ -87,11 +64,7 @@ async def install_skill(
         raise HTTPException(409, "The artifact changed. Reopen its preview and try again.")
     try:
         content = await read_workspace_file(
-            runtime,
-            file,
-            user_id=principal.user_id,
-            max_bytes=MAX_SKILL_BYTES,
-            expected_sha=payload.sha256,
+            runtime, file, max_bytes=MAX_SKILL_BYTES, expected_sha=payload.sha256
         )
     except StorageIntegrityError as error:
         raise HTTPException(
@@ -105,7 +78,7 @@ async def install_skill(
         raise HTTPException(422, str(error)) from error
     try:
         async with runtime.sessionmaker.begin() as db:
-            member = await lock_member(db, payload.session_id, user_id=principal.user_id)
+            member = await lock_member(db, payload.session_id)
             target_project_id = member.project_id if payload.scope == "project" else None
             await store.install_skill(db, skill.name, content, target_project_id)
     except store.SkillConflictError as error:
@@ -114,8 +87,11 @@ async def install_skill(
 
 
 @router.delete("/{name}", status_code=204)
-async def remove_global_skill(name: str, runtime: RuntimeDep, _admin: AdminDep) -> None:
-    async with runtime.sessionmaker.begin() as db:
-        deleted = await store.delete_global_skill(db, name)
+async def remove_global_skill(name: str, runtime: RuntimeDep) -> None:
+    try:
+        async with runtime.sessionmaker.begin() as db:
+            deleted = await store.delete_global_skill(db, name)
+    except store.SkillConflictError as error:
+        raise HTTPException(409, str(error)) from error
     if not deleted:
         raise HTTPException(404, "Global Skill not found")
