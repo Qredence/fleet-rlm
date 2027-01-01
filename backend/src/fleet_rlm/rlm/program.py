@@ -7,14 +7,40 @@ from typing import Any, cast
 
 import dspy
 from dspy import CodeExecutionError
+from dspy_dsml_adapter import DSMLAdapter
 
 from fleet_rlm import llm
 from fleet_rlm.config import DAYTONA_EXECUTION_INSTRUCTIONS, Settings
 
 
+def _speaks_dsml(lm: dspy.BaseLM) -> bool:
+    return any(name in lm.model.lower() for name in ("deepseek-4", "deepseek-v4"))
+
+
+class _AgentAdapter(dspy.XMLAdapter):
+    """Fleet's XML adapter, handing calls to a DeepSeek 4 model to `DSMLAdapter`.
+
+    A DeepSeek 4 reply often arrives in its own DSML markup, whatever format is asked for. The
+    choice is made per call, because sandbox sub-agents share this adapter on the sub-model.
+    """
+
+    def __init__(self):
+        super().__init__(use_native_function_calling=True)
+        # Retry an unreadable reply once as JSON, as the XML adapter does.
+        self._dsml = DSMLAdapter(use_json_adapter_fallback=True)
+
+    def __call__(self, lm, lm_kwargs, signature, demos, inputs):
+        call = self._dsml if _speaks_dsml(lm) else super().__call__
+        return call(lm, lm_kwargs, signature, demos, inputs)
+
+    async def acall(self, lm, lm_kwargs, signature, demos, inputs):
+        call = self._dsml.acall if _speaks_dsml(lm) else super().acall
+        return await call(lm, lm_kwargs, signature, demos, inputs)
+
+
 def default_agent_adapter() -> dspy.XMLAdapter:
-    """Return Fleet's production XML adapter with native function calling enabled."""
-    return dspy.XMLAdapter(use_native_function_calling=True)
+    """Return Fleet's production adapter: XML, or DSML for a DeepSeek 4 model."""
+    return _AgentAdapter()
 
 
 class _DefaultExecutionRules:

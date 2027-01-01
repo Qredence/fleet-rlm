@@ -36,6 +36,7 @@ dependencies = [
     "python-multipart>=0.0.34,<0.1",
     "httpx>=0.28.0,<1",
     "dspy==3.5.1",
+    "dspy-dsml-adapter==0.2.1",
     "gepa>=0.1.4,<0.2",
     "pillow>=13.0.0,<14",
     "daytona[otel]==2.20.0",

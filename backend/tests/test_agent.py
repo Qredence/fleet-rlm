@@ -612,6 +612,51 @@ async def test_non_reasoning_lm_xml_adapter_parses_plan_and_code_in_one_call(set
     assert default_agent_adapter().use_native_function_calling is True
 
 
+async def test_only_deepseek_4_models_are_asked_for_dsml(settings, tmp_path):
+    dsml = "\uff5cDSML\uff5c"
+    root, sub = "openai/deepseek/deepseek-v4.1-flash", "openai/gpt-4o-mini"
+    prompts = {}
+
+    def model(name, reply):
+        class Engine:
+            def complete(self, request):
+                prompts[name] = request.system or ""
+                return Response(
+                    id=None,
+                    model=request.model,
+                    message=Message.assistant(reply),
+                    finish_reason="stop",
+                    usage=Usage(input_tokens=10, output_tokens=12, total_tokens=22),
+                )
+
+        return dspy.BaseLM(model=name, model_type="chat", cache=False, engine=Engine())
+
+    # A sandbox sub-agent shares the run's adapter but is answered by the sub-model.
+    code = (
+        "import dspy\n"
+        "answer = dspy.Predict('question -> answer')(question='3 + 4').answer\n"
+        "SUBMIT(answer, [])"
+    )
+    result = await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Add 3 and 4", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+            ),
+            run_id="deepseek-dsml",
+            emit=AsyncMock(),
+            root_lm=model(
+                root, f'<{dsml}parameter name="code" string="true">\n{code}\n</{dsml}parameter>'
+            ),
+            sub_lm=model(sub, "<answer>\n7\n</answer>"),
+        )
+    )
+    assert result.answer == "7"
+    assert f"{dsml}parameter" in prompts[root]
+    assert "DSML" not in prompts[sub] and "<answer>" in prompts[sub]
+
+
 async def test_concurrent_nested_rlms_timeout_reset_never_replays_actions(settings, tmp_path):
     sandbox = LocalSandbox(tmp_path)
     configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 2})

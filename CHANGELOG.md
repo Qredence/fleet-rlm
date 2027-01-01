@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file.
 - Fleet now serves one owner per installation. The multi-user sign-in, personal keys, membership and quota features from 0.20.0 have been removed. Use a fresh database. There is no upgrade path from the multi-user revisions.
 - A run now continues when the browser disconnects, and reconnecting replays it. Stop ends it. The agent can read other completed threads of its project, including their steps and original files.
 - Fleet no longer extracts memories automatically after a turn. Set `FLEET_AUTOMATIC_MEMORY=true` to turn it back on.
+- DeepSeek 4 models are now asked for replies in their own DSML markup, through [dspy-dsml-adapter](https://github.com/cmpnd-ai/dspy-dsml-adapter), so far fewer turns fail on an unreadable reply.
 
 - The backend, CLI, and optimization workers now require Python 3.14. For a tool installation, run `uv tool install --python 3.14 fleet-rlm` when upgrading from Python 3.13. Include `--with "mlflow<3.20"` if you previously installed Fleet with full MLflow.
 

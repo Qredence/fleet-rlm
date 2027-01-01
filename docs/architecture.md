@@ -65,8 +65,13 @@ requests and GEPA metric calls have separate limits. Evaluation scopes tools per
 while restoring predictor signatures for GEPA trace matching. Serving owns session history,
 cancellation and publication.
 
-The workspace uses DSPy’s stock `dspy.XMLAdapter(use_native_function_calling=True)` for every
-model, with DSPy’s built-in JSON fallback as the only retry. Python execution stays in Daytona.
+The workspace uses DSPy’s `dspy.XMLAdapter(use_native_function_calling=True)`, except that calls
+to a DeepSeek 4 model go to `DSMLAdapter` from
+[dspy-dsml-adapter](https://github.com/cmpnd-ai/dspy-dsml-adapter), because their replies often
+arrive in DeepSeek's own DSML markup whatever format is asked for. The choice is made per call,
+by the model called, since sandbox sub-agents run on the sub-model. DSPy’s built-in JSON fallback
+is the only retry. The DSML package imports DSPy internals, so its version is pinned beside
+DSPy’s. Upgrade them together. Python execution stays in Daytona.
 Explicit adapters take precedence. Offline evaluation retains the failed predictor identity for
 GEPA. Keep the interpreter bridge because
 [DSPy 3.5.1](https://github.com/stanfordnlp/dspy/blob/3.5.1/dspy/predict/rlm.py)
