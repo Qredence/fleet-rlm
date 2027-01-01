@@ -46,7 +46,7 @@
     "docx-preview": "^0.4.1",
     "glimm": "0.5.0",
     "jszip": "^3.10.2",
-    "katex": "^0.19.1",
+    "katex": "^0.19.2",
     "lowlight": "^3.3.0",
     "lucide-react": "^1.93.0",
     "motion": "^15.0.3",
