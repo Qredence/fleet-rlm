@@ -24,12 +24,12 @@ from fleet_rlm import api, memory, resources, rlm, skills, tools, ui_stream
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.evals import judge
-from fleet_rlm.http.turn.project_files import ProjectFiles
-from fleet_rlm.http.turn.workspace import session_tools
 from fleet_rlm.interpreter import make_interpreter_factory
 from fleet_rlm.optimize.cases import AgentCases
 from fleet_rlm.resources import PACKAGE_ROOT
 from fleet_rlm.rlm import build_program, scoped_program
+from fleet_rlm.turn.project_files import ProjectFiles
+from fleet_rlm.turn.workspace import session_tools
 
 LABELS = frozenset({"title", "description"})
 

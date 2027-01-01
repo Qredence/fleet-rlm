@@ -41,9 +41,6 @@ from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
 from fleet_rlm.evals import rlm_metric
-from fleet_rlm.http.turn import execution as turns
-from fleet_rlm.http.turn import routing as turn_routing
-from fleet_rlm.http.turn.state import Turn, TurnPermit
 from fleet_rlm.interpreter import (
     SandboxStartupError,
     ephemeral_sandbox,
@@ -60,6 +57,9 @@ from fleet_rlm.skills import (
     skill_calibration_applies,
     skill_read_tools,
 )
+from fleet_rlm.turn import routing as turn_routing
+from fleet_rlm.turn import runner as turns
+from fleet_rlm.turn.state import Turn, TurnPermit
 
 
 async def test_skill_read_tools_only_expose_admitted_instructions(settings, tmp_path):
@@ -443,8 +443,8 @@ async def test_route_turn_skills_disables_history_and_cancels_cooperatively(
 ):
     from dspy.clients.base_lm import GLOBAL_HISTORY
 
-    from fleet_rlm.http.turn.routing import route_turn_skills
-    from fleet_rlm.http.turn.state import Turn, TurnPermit
+    from fleet_rlm.turn.routing import route_turn_skills
+    from fleet_rlm.turn.state import Turn, TurnPermit
 
     write_skill(tmp_path, "data-analysis", "Inspect tabular CSV datasets")
     registry = SkillRegistry.load(tmp_path)

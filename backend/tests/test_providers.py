@@ -28,7 +28,6 @@ from fleet_rlm.config import (
     normalize_neon_ai_gateway_base_url,
 )
 from fleet_rlm.http import models as http_models
-from fleet_rlm.http.turn.state import is_timeout_error, turn_failure_message
 from fleet_rlm.llm import (
     KEYLESS_API_KEY,
     PROVIDER_DIALECTS,
@@ -45,6 +44,7 @@ from fleet_rlm.llm import (
 )
 from fleet_rlm.llm import gateway as llm_gateway
 from fleet_rlm.optimize import programs as optimize_programs
+from fleet_rlm.turn.state import is_timeout_error, turn_failure_message
 
 
 def build_lm(dialect, api_mode, model, api_key=None, base_url=None, *, settings=None, **choice):

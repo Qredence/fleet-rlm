@@ -17,6 +17,7 @@ from fleet_rlm.db.models import (
     File,
     ProjectFile,
     Run,
+    RunFile,
     StagedFile,
     StoredObject,
 )
@@ -110,10 +111,23 @@ async def publish_turn_inputs(
     await publish_files(db, session_id, files, run_id=run_id)
 
 
+async def retain_run_files(db: AsyncSession, session_id: UUID, run_id: UUID) -> None:
+    """Keep the thread's files as the run left them. The caller holds the session's row lock."""
+    await db.execute(
+        insert(RunFile).from_select(
+            ["run_id", "path", "object_key", "role"],
+            select(literal(run_id), File.path, File.object_key, File.kind).where(
+                File.session_id == session_id
+            ),
+        )
+    )
+
+
 async def delete_unused_objects(db: AsyncSession, limit: int) -> list[str]:
     """Delete the records of up to `limit` objects that no file points at. Return their keys."""
     unused = [
-        ~exists().where(model.object_key == StoredObject.key) for model in (File, ProjectFile)
+        ~exists().where(model.object_key == StoredObject.key)
+        for model in (File, ProjectFile, RunFile)
     ]
     keys = await db.scalars(
         select(StoredObject.key)

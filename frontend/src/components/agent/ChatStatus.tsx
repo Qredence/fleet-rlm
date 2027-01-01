@@ -43,8 +43,9 @@ function showsActivity(message?: FleetMessage) {
     || (part.type === 'text' && part.text.trim()))
 }
 
-function runLabel({ preparing, waitingForStop, status }: SessionChat, latestMessage?: FleetMessage) {
+function runLabel({ preparing, stopping, waitingForStop, status }: SessionChat, latestMessage?: FleetMessage) {
   if (preparing) return 'Loading chat client…'
+  if (stopping) return 'Stopping…'
   if (waitingForStop) return 'Stopping previous run…'
   if (status === 'submitted') return 'Starting run…'
   if (status === 'streaming' && !showsActivity(latestMessage)) return 'Request accepted. Waiting for first activity…'

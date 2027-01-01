@@ -2125,6 +2125,54 @@
       "422": null
     }
   },
+  "GET /api/sessions/{session_id}/runs/active": {
+    "authenticated": true,
+    "parameters": {
+      "path session_id": "string:uuid"
+    },
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "any": [
+            {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "null"
+          ]
+        }
+      },
+      "422": null
+    }
+  },
+  "POST /api/sessions/{session_id}/runs/{run_id}/cancel": {
+    "authenticated": true,
+    "parameters": {
+      "path session_id": "string:uuid",
+      "path run_id": "string:uuid"
+    },
+    "body": {},
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
+  "GET /api/sessions/{session_id}/runs/{run_id}/stream": {
+    "authenticated": true,
+    "parameters": {
+      "path session_id": "string:uuid",
+      "path run_id": "string:uuid"
+    },
+    "body": {},
+    "responses": {
+      "200": {
+        "text/event-stream": "any"
+      },
+      "204": {},
+      "422": null
+    }
+  },
   "GET /api/sessions/{session_id}/workspace": {
     "authenticated": true,
     "parameters": {

@@ -1099,9 +1099,9 @@ async def test_tracing_defaults_bounded_parses_colon_providers_and_tags_memory_t
     from mlflow.tracing.constant import SpanAttributeKey
     from pydantic import BaseModel
 
-    from fleet_rlm.http.turn import memories as turn_memories
-    from fleet_rlm.http.turn.state import Turn, TurnPermit
     from fleet_rlm.skills import SkillRegistry
+    from fleet_rlm.turn import memories as turn_memories
+    from fleet_rlm.turn.state import Turn, TurnPermit
 
     # Capture defaults closed (bounded=True) outside capture().
     assert tracing.bounded_capture() is True

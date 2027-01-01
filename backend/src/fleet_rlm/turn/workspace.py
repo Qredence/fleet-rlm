@@ -10,9 +10,6 @@ import dspy
 
 from fleet_rlm import db as store
 from fleet_rlm.config import Settings
-from fleet_rlm.http.dependencies import valid_file_path
-from fleet_rlm.http.stored_files import store_bytes, store_file
-from fleet_rlm.http.turn.state import ToolGuidanceError, Turn, guided, parse_tool_uuid
 from fleet_rlm.interpreter import (
     WORKSPACE,
     AsyncSandbox,
@@ -29,6 +26,7 @@ from fleet_rlm.runtime import Runtime
 from fleet_rlm.storage import StorageError
 from fleet_rlm.tracing import record
 from fleet_rlm.tracing import span as workspace_span
+from fleet_rlm.turn.state import ToolGuidanceError, Turn, guided, parse_tool_uuid
 from fleet_rlm.workspace_files import (
     ArtifactSizeMismatch,
     download_workspace_file,
@@ -39,6 +37,8 @@ from fleet_rlm.workspace_files import (
     stage_prior_prompt,
     verify_staged_files,
 )
+from fleet_rlm.workspace_files.objects import store_bytes, store_file
+from fleet_rlm.workspace_files.paths import valid_file_path
 
 
 async def chat_sandbox(
@@ -244,9 +244,9 @@ async def stage_turn_artifacts(
             )
             if local.stat().st_size != expected_size:
                 raise ArtifactSizeMismatch
-            stored = await store_file(runtime, local, searchable_as=path)
-            if stored.sha256 != expected_digest:
-                raise StorageError("Artifact changed during publication")
+            stored = await store_file(
+                runtime, local, searchable_as=path, expected_digest=expected_digest
+            )
             artifacts.append(store.StagedFile(path, "artifact", stored))
         if publication is not None:
             record(publication.set_attribute, "fleet.file_count", len(artifacts))

@@ -48,7 +48,6 @@ from fleet_rlm import (
 from fleet_rlm.config import Settings
 from fleet_rlm.evals import judge
 from fleet_rlm.http import optimize as http_optimize
-from fleet_rlm.http.turn import memories, routing
 from fleet_rlm.memory import (
     DistillMemory,
     MemoryCalibration,
@@ -62,6 +61,7 @@ from fleet_rlm.optimize import cases, programs, worker
 from fleet_rlm.optimize_runs import Job
 from fleet_rlm.resources import BACKEND_ROOT
 from fleet_rlm.skills import SkillRegistry, build_skill_selector, unavailable_skill_selection
+from fleet_rlm.turn import memories, routing
 
 
 def test_a_lineage_stays_together_and_kinds_are_spread():

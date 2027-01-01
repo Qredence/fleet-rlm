@@ -22,7 +22,8 @@ function wait(ms: number, signal?: AbortSignal | null) {
 export function chatFetch(
   canRetryAfterStop: () => boolean,
   setWaiting: (waiting: boolean) => void,
-  onAccepted?: () => void,
+  onAccepted?: (response: Response) => void,
+  stopRequested?: () => boolean,
 ): typeof fetch {
   return async (input, options) => {
     const canRetry = options?.method === 'POST' && canRetryAfterStop()
@@ -35,12 +36,14 @@ export function chatFetch(
         for (const delay of delays) {
           await response.body?.cancel()
           await wait(delay, options.signal)
+          // Nothing is admitted yet, so a Stop only has to end the retries.
+          if (stopRequested?.()) throw new DOMException('Stopped before the run started', 'AbortError')
           response = await fetch(input, options)
           if (response.status !== 409) break
         }
       }
       if (!response.ok) throw await responseError(response)
-      if (options?.method === 'POST') onAccepted?.()
+      if (options?.method === 'POST') onAccepted?.(response)
       return response
     } finally {
       if (waiting) setWaiting(false)

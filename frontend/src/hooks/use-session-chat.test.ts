@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@/test/dom'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STOP_RETRY_WINDOW_MS } from '@/lib/chat-fetch'
 import type { createStreamingChat } from '@/lib/chat-stream'
 import type { FleetMessage } from '@/lib/messages'
@@ -21,8 +21,9 @@ function fakeChat() {
   const chat = {
     messages: [] as FleetMessage[],
     status: 'ready' as string,
-    error: undefined,
+    error: undefined as Error | undefined,
     stop: vi.fn(async () => {}),
+    resumeStream: vi.fn(async () => {}),
     sendMessage: vi.fn(() => {
       chat.status = 'submitted'
       return new Promise<void>((resolve, reject) => {
@@ -39,19 +40,29 @@ const history: FleetMessage[] = [{ id: 'm1', role: 'user', parts: [{ type: 'text
 function renderChat(
   initialMessages: FleetMessage[] | null = history,
   onStopped = vi.fn(),
+  recover?: () => void,
 ) {
   const recentStops = { current: new Map<string, number>() }
-  const view = renderHook(() => useSessionChat({ id: 's1', token: 'secret', initialMessages, recentStops, onAccepted: vi.fn(), onComplete: vi.fn(), onStopped }))
+  const view = renderHook(() => useSessionChat({ id: 's1', token: 'secret', recover, initialMessages, recentStops, onAccepted: vi.fn(), onComplete: vi.fn(), onStopped }))
   return { ...view, recentStops, onStopped }
 }
 
 describe('useSessionChat', () => {
   let current: ReturnType<typeof fakeChat>
 
+  const fetch = vi.fn()
+
   beforeEach(() => {
     current = fakeChat()
     stream.createStreamingChat.mockImplementation(() => current.chat)
+    fetch.mockReset().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetch)
   })
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  const options = () => stream.createStreamingChat.mock.calls[0][0] as ChatOptions
+  const cancelled = () => fetch.mock.calls.filter(([path]) => String(path).endsWith('/cancel')).map(([path]) => path)
 
   async function startTurn(result: ReturnType<typeof renderChat>['result']) {
     act(() => {
@@ -146,20 +157,82 @@ describe('useSessionChat', () => {
     expect(result.current.active).toBe(false)
   })
 
-  it('stops a streaming turn and records the stop for retry', async () => {
+  it('keeps a Stop pressed before the run id arrives and cancels that run', async () => {
     const { result, recentStops, onStopped } = renderChat()
 
     await startTurn(result)
     act(() => result.current.stop())
 
-    expect(current.chat.stop).toHaveBeenCalledOnce()
-    expect(onStopped).toHaveBeenCalledOnce()
-    expect(recentStops.current.has('s1')).toBe(true)
+    // Aborting the request would leave the run going on the server.
+    expect(current.chat.stop).not.toHaveBeenCalled()
+    expect(cancelled()).toEqual([])
+    expect(result.current.stopping).toBe(true)
 
-    const { consumeRecentStop } = stream.createStreamingChat.mock.calls[0][0] as ChatOptions
+    act(() => options().onRun!('run-1'))
+    expect(cancelled()).toEqual(['/api/sessions/s1/runs/run-1/cancel'])
+    expect(onStopped).not.toHaveBeenCalled()
+
+    const { consumeRecentStop } = options()
+    expect(recentStops.current.has('s1')).toBe(true)
     expect(consumeRecentStop()).toBe(true)
-    expect(recentStops.current.has('s1')).toBe(false)
     expect(consumeRecentStop()).toBe(false)
+  })
+
+  it('shows Stopping until the run ends, then reports it stopped without an error', async () => {
+    const { result, onStopped } = renderChat()
+
+    await startTurn(result)
+    act(() => options().onRun!('run-1'))
+    await act(async () => result.current.stop())
+    expect(cancelled()).toEqual(['/api/sessions/s1/runs/run-1/cancel'])
+    expect(result.current.stopping).toBe(true)
+    expect(onStopped).not.toHaveBeenCalled()
+
+    await act(async () => {
+      current.chat.status = 'error'
+      current.chat.error = new Error('Stopped')
+      result.current.setSnapshot({ messages: history, status: 'error', error: current.chat.error })
+      current.finish()
+    })
+    expect(onStopped).toHaveBeenCalledOnce()
+    expect(result.current.stopping).toBe(false)
+    expect(result.current.error).toBeUndefined()
+  })
+
+  it('does not report a run as stopped when it finished anyway', async () => {
+    const { result, onStopped } = renderChat()
+
+    await startTurn(result)
+    act(() => options().onRun!('run-1'))
+    await act(async () => result.current.stop())
+    await act(async () => current.finish())
+
+    expect(onStopped).not.toHaveBeenCalled()
+    expect(result.current.stopping).toBe(false)
+  })
+
+  it('reattaches to the run that is still going', async () => {
+    fetch.mockResolvedValue(Response.json({ run_id: 'run-1', prompt: 'Still going' }))
+    renderChat(history, vi.fn(), vi.fn())
+
+    await waitFor(() => expect(current.chat.resumeStream).toHaveBeenCalledOnce())
+    expect(options().resumeRun).toBe('run-1')
+    expect(options().messages.at(-1)).toEqual({ id: 'run-1:user', role: 'user', parts: [{ type: 'text', text: 'Still going' }] })
+  })
+
+  it('accepts the next message on a chat it reattached', async () => {
+    fetch.mockResolvedValue(Response.json({ run_id: 'run-1', prompt: 'Still going' }))
+    const { result } = renderChat(history, vi.fn(), vi.fn())
+    await waitFor(() => expect(current.chat.resumeStream).toHaveBeenCalledOnce())
+
+    const onStart = vi.fn()
+    act(() => {
+      void result.current.send('Next', [], onStart)
+    })
+    await waitFor(() => expect(current.chat.sendMessage).toHaveBeenCalled())
+    act(() => options().onRequestAccepted!())
+
+    expect(onStart).toHaveBeenCalledOnce()
   })
 
   it('ignores a recorded stop that is older than the retry window', async () => {
@@ -172,37 +245,28 @@ describe('useSessionChat', () => {
     expect(consumeRecentStop()).toBe(false)
   })
 
-  it('stops the pending turn on unmount and notifies onStopped', async () => {
-    const { result, unmount, recentStops, onStopped } = renderChat()
-
-    await startTurn(result)
-    unmount()
-
-    expect(current.chat.stop).toHaveBeenCalledOnce()
-    expect(onStopped).toHaveBeenCalledOnce()
-    expect(recentStops.current.has('s1')).toBe(true)
-  })
-
-  it('stops an active stream chat on unmount even after pending send settled', async () => {
+  it('only detaches when the thread is closed', async () => {
     const { result, unmount, onStopped } = renderChat()
 
-    let sending!: Promise<void>
-    act(() => {
-      sending = result.current.send('Hello', [], vi.fn())
-    })
-    await waitFor(() => expect(current.chat.sendMessage).toHaveBeenCalled())
-    await act(async () => {
-      current.finish()
-      await sending
-    })
-    act(() => {
-      result.current.setSnapshot({ messages: history, status: 'streaming', error: undefined })
-    })
-    expect(result.current.active).toBe(true)
-
+    await startTurn(result)
+    act(() => options().onRun!('run-1'))
     unmount()
+
     expect(current.chat.stop).toHaveBeenCalledOnce()
-    expect(onStopped).toHaveBeenCalledOnce()
+    expect(cancelled()).toEqual([])
+    expect(onStopped).not.toHaveBeenCalled()
+  })
+
+  it('still cancels after the thread is closed when Stop is waiting for the run id', async () => {
+    const { result, unmount } = renderChat()
+
+    await startTurn(result)
+    act(() => result.current.stop())
+    unmount()
+    expect(current.chat.stop).not.toHaveBeenCalled()
+
+    act(() => options().onRun!('run-1'))
+    expect(cancelled()).toEqual(['/api/sessions/s1/runs/run-1/cancel'])
   })
 
   it('reports a send failure and accepts the next send', async () => {

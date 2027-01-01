@@ -577,20 +577,28 @@ async def search_context(
             SELECT 'file',id,path,translate(path,'/._-','    ')||' '||coalesce(search_text,''),
                 NULL::uuid FROM heads
             UNION ALL
-            SELECT 'exchange',r.id,s.title,left(r.prompt,8192)||chr(10)||left(r.answer,65536),s.id
+            SELECT 'exchange',r.id,s.title,r.prompt||chr(10)||r.answer,s.id
             FROM runs r JOIN sessions s ON r.session_id=s.id
             WHERE s.project_id=:project AND NOT s.deleting AND s.id IS DISTINCT FROM :session
             AND r.status='completed' AND r.answer IS NOT NULL
             UNION ALL
             SELECT 'memory',id,kind,content,NULL FROM memories
             WHERE project_id=:project AND approved
+        ), chunks AS (
+            -- One text search vector holds at most 1 MiB, less than a turn can store.
+            -- Chunks overlap so that a phrase on a boundary still matches.
+            SELECT kind,id,title,thread,part,substr(body,part,65536) AS body
+            FROM items CROSS JOIN LATERAL generate_series(1,length(body),64512) AS part
         ), matches AS (
             SELECT *,to_tsvector('simple',title||' '||body) AS doc,
-            websearch_to_tsquery('simple',:query) AS terms FROM items
+            websearch_to_tsquery('simple',:query) AS terms FROM chunks
+        ), best AS (
+            SELECT DISTINCT ON (kind,id) * FROM matches WHERE doc @@ terms OR :query=''
+            ORDER BY kind,id,ts_rank(doc,terms) DESC,part
         )
-        SELECT kind,id,title,thread,ts_headline('simple',left(body,65536),terms,
+        SELECT kind,id,title,thread,ts_headline('simple',body,terms,
             'MaxWords=35,MinWords=8,StartSel="",StopSel=""') AS snippet
-        FROM matches WHERE doc @@ terms OR :query=''
+        FROM best
         ORDER BY ts_rank(doc,terms) DESC,id DESC LIMIT 20 OFFSET :offset
     """)
     rows = await db.execute(

@@ -1,7 +1,7 @@
 import { Chat, useChat } from '@ai-sdk/react'
 import { DefaultChatTransport, type ChatStatus } from 'ai'
 import { useLayoutEffect } from 'react'
-import { bearerHeaders, chatPath } from './api'
+import { bearerHeaders, chatPath, sessionPath } from './api'
 import { chatFetch } from './chat-fetch'
 import type { FleetMessage } from './messages'
 
@@ -11,12 +11,15 @@ export type ChatSnapshot = {
   error: Error | undefined
 }
 
-export function createStreamingChat({ id, token, messages, consumeRecentStop, onWaitingForStop, onRequestAccepted, onAccepted, onComplete }: {
+export function createStreamingChat({ id, token, messages, onRun, resumeRun, consumeRecentStop, onWaitingForStop, stopRequested, onRequestAccepted, onAccepted, onComplete }: {
   id: string
+  onRun?: (id: string | null) => void
+  resumeRun?: string
   token: string
   messages: FleetMessage[]
   consumeRecentStop: () => boolean
   onWaitingForStop: (waiting: boolean) => void
+  stopRequested?: () => boolean
   onRequestAccepted: () => void
   onAccepted: () => void
   onComplete: () => void
@@ -27,6 +30,8 @@ export function createStreamingChat({ id, token, messages, consumeRecentStop, on
     transport: new DefaultChatTransport<FleetMessage>({
       api: chatPath(id),
       headers: bearerHeaders(token),
+      resumeStreamIsReplay: true,
+      prepareReconnectToStreamRequest: () => ({ api: `${sessionPath(id)}/runs/${resumeRun}/stream` }),
       prepareSendMessagesRequest: ({ messages: outgoing, body }) => {
         const latest = outgoing.findLast((message) => message.role === 'user')
         return {
@@ -39,10 +44,11 @@ export function createStreamingChat({ id, token, messages, consumeRecentStop, on
           },
         }
       },
-      fetch: chatFetch(consumeRecentStop, onWaitingForStop, () => {
+      fetch: chatFetch(consumeRecentStop, onWaitingForStop, response => {
+        onRun?.(response.headers.get('x-fleet-run'))
         onRequestAccepted()
         onAccepted()
-      }),
+      }, stopRequested),
     }),
     onFinish: onComplete,
   })

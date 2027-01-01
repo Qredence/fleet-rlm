@@ -90,6 +90,7 @@ class WebCallEvent:
     used: int | None = None
     limit: int | None = None
     requested: bool | None = None
+    result: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +150,7 @@ def _web_outcome(call: WebCallEvent, started: float, value: Any) -> WebCallEvent
         call,
         outcome=outcome,
         elapsed_ms=elapsed,
+        result=value,
         used=budget.get("used"),
         limit=budget.get("limit"),
         requested=budget.get("requested"),

@@ -43,8 +43,6 @@ from support.sandbox import LocalSandbox
 from fleet_rlm import llm
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
-from fleet_rlm.http.turn import execution as turn_execution
-from fleet_rlm.http.turn import workspace as turn_workspace
 from fleet_rlm.interpreter import (
     ClientTimeoutError,
     DaytonaConnectionError,
@@ -85,6 +83,8 @@ from fleet_rlm.tools import (
     SubagentStartedEvent,
 )
 from fleet_rlm.tracing import redact_data_uris as _redact_data_uris
+from fleet_rlm.turn import runner as turn_execution
+from fleet_rlm.turn import workspace as turn_workspace
 from fleet_rlm.ui_stream import UiStream
 from fleet_rlm.workspace_files import (
     ArtifactScanLimit,

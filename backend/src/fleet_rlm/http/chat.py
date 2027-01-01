@@ -3,7 +3,6 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
-from contextlib import suppress
 from contextvars import Context
 from itertools import count
 from typing import Annotated
@@ -20,10 +19,11 @@ from fleet_rlm.config import Settings
 from fleet_rlm.db import projects as project_store
 from fleet_rlm.http.dependencies import RuntimeDep, skill_registry
 from fleet_rlm.http.models import ensure_usable_env_override
-from fleet_rlm.http.turn import Turn, TurnExecution, TurnPermit, finish_turn
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills import SkillRegistry, explicit_skill_pins
 from fleet_rlm.tracing import record, root_trace
+from fleet_rlm.turn import Turn, TurnExecution, TurnPermit, finish_turn
+from fleet_rlm.turn.live import LiveRun
 
 router = APIRouter(prefix="/sessions", tags=["chat"])
 _LOG = logging.getLogger(__name__)
@@ -97,65 +97,95 @@ async def _acquire_turn_permit(request: Request, semaphore: asyncio.Semaphore) -
             await asyncio.gather(slot, disconnect, return_exceptions=True)
 
 
-async def _prepare_turn(
+async def _admit_turn(
+    request: Request,
+    runtime: Runtime,
+    session_id: UUID,
+    payload: ChatPayload,
+    prompt: str,
+    permit: TurnPermit,
+) -> Turn:
+    """Check the request and take the thread's one running turn."""
+    member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
+    if member.model_override and not member.model_override.startswith("provider/"):
+        await ensure_usable_env_override(runtime.settings, member.model_override)
+    registry = await skill_registry(runtime, member.project_id)
+    skills_by_name = registry.pin_names()
+    pinned = list(explicit_skill_pins(registry, prompt, payload.pinned_skills))
+    if set(pinned) - skills_by_name.keys():
+        raise HTTPException(422, "Unknown pinned Skill")
+    for name in pinned:
+        if reason := skills_by_name[name].unavailable_reason(runtime.settings):
+            raise HTTPException(422, reason)
+
+    admitted = (registry, pinned)
+
+    def admit(policy: dict) -> None:
+        # Checked against the project's settings snapshot while admission holds its lock.
+        nonlocal admitted
+        admitted = _project_skills(registry, pinned, policy, runtime.settings)
+
+    margin = max(5.0, runtime.settings.turn_cancel_grace_seconds + 2.0)
+    deadline = (
+        asyncio.get_running_loop().time() + runtime.settings.stale_run_timeout_seconds - margin
+    )
+    selected = tuple(dict.fromkeys(payload.selected_project_file_ids))
+    threads = tuple(dict.fromkeys(payload.selected_project_thread_ids))
+    run = await _admit_root(request, runtime, member, prompt, selected, threads, admit)
+    skills, pins = admitted
+    return Turn(
+        run.id,
+        session_id,
+        prompt,
+        pins,
+        skills,
+        deadline,
+        permit,
+        project_id=member.project_id,
+        project_revision=run.project_revision,
+        project_policy=run.project_policy,
+        settings_snapshot=run.settings_snapshot,
+        selected_project_files=selected,
+        selected_project_threads=threads,
+    )
+
+
+Viewer = tuple[UUID, AsyncIterator[dict]]
+
+
+def _stream_headers(response: Response, run_id: UUID) -> None:
+    response.headers["x-vercel-ai-ui-message-stream"] = "v1"
+    response.headers["x-fleet-run"] = str(run_id)
+
+
+async def _start_run(
     session_id: UUID,
     payload: ChatPayload,
     request: Request,
     response: Response,
     runtime: RuntimeDep,
-) -> AsyncIterator[Turn]:
+) -> Viewer:
+    """Admit a turn and start it. The app owns the run, and the response only watches it."""
     prompt = payload.latest_prompt()
     permit = await _acquire_turn_permit(request, runtime.turn_semaphore)
     try:
-        member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
-        if member.model_override and not member.model_override.startswith("provider/"):
-            await ensure_usable_env_override(runtime.settings, member.model_override)
-        registry = await skill_registry(runtime, member.project_id)
-        skills_by_name = registry.pin_names()
-        pinned = list(explicit_skill_pins(registry, prompt, payload.pinned_skills))
-        if set(pinned) - skills_by_name.keys():
-            raise HTTPException(422, "Unknown pinned Skill")
-        for name in pinned:
-            if reason := skills_by_name[name].unavailable_reason(runtime.settings):
-                raise HTTPException(422, reason)
-
-        admitted = (registry, pinned)
-
-        def admit(policy: dict) -> None:
-            # Checked against the project's settings snapshot while admission holds its lock.
-            nonlocal admitted
-            admitted = _project_skills(registry, pinned, policy, runtime.settings)
-
-        margin = max(5.0, runtime.settings.turn_cancel_grace_seconds + 2.0)
-        deadline = (
-            asyncio.get_running_loop().time() + runtime.settings.stale_run_timeout_seconds - margin
-        )
-        selected = tuple(dict.fromkeys(payload.selected_project_file_ids))
-        threads = tuple(dict.fromkeys(payload.selected_project_thread_ids))
-        run = await _admit_root(request, runtime, member, prompt, selected, threads, admit)
-        skills, pins = admitted
-        turn = Turn(
-            run.id,
-            session_id,
-            prompt,
-            pins,
-            skills,
-            deadline,
-            permit,
-            project_id=member.project_id,
-            project_revision=run.project_revision,
-            project_policy=run.project_policy,
-            settings_snapshot=run.settings_snapshot,
-            selected_project_files=selected,
-            selected_project_threads=threads,
-        )
-        response.headers["x-vercel-ai-ui-message-stream"] = "v1"
-        try:
-            yield turn
-        finally:
-            await _close_turn(runtime.sessionmaker, turn)
-    finally:
+        turn = await _admit_turn(request, runtime, session_id, payload, prompt, permit)
+    except BaseException:
         permit.release()
+        raise
+    live = LiveRun(turn)
+    runtime.active_runs[turn.run_id] = live
+    # Attach before the worker starts, so the first viewer misses no frame.
+    frames = live.follow()
+    after = BackgroundTasks()
+    # The worker exists before the client learns the run id, so an early Stop reaches it.
+    # It owns its trace through finalization, independently of the HTTP span.
+    turn.worker = asyncio.create_task(_run_turn(runtime, turn, live, after), context=Context())
+    task = asyncio.create_task(_own_run(runtime, live, turn.worker, after), context=Context())
+    runtime.run_tasks.add(task)
+    task.add_done_callback(runtime.run_tasks.discard)
+    _stream_headers(response, turn.run_id)
+    return turn.run_id, frames
 
 
 def _project_skills(
@@ -222,22 +252,10 @@ async def _acquire_root(
             raise
 
 
-async def _close_turn(sessionmaker: store.SessionFactory, turn: Turn) -> None:
-    try:
-        if turn.worker is not None:
-            if not turn.finalizing and not turn.worker.done():
-                turn.worker.cancel()
-            with suppress(asyncio.CancelledError):
-                await turn.worker
-    finally:
-        if not turn.finalized:
-            await finish_turn(sessionmaker, turn, "cancelled")
-
-
 async def _run_turn(
     runtime: Runtime,
     turn: Turn,
-    queue: asyncio.Queue[dict],
+    live: LiveRun,
     background: BackgroundTasks,
 ) -> list[dict]:
     with root_trace(
@@ -252,7 +270,7 @@ async def _run_turn(
         if trace is not None:
             _LOG.info("Turn %s MLflow trace %s", turn.run_id, trace.trace_id)
         try:
-            return await TurnExecution(runtime, turn, queue, background, trace=trace).execute()
+            return await TurnExecution(runtime, turn, live, background, trace=trace).execute()
         except Exception:
             if trace is not None:
                 record(
@@ -261,6 +279,40 @@ async def _run_turn(
                     response_preview="failed during turn.finalize",
                 )
             raise
+
+
+async def _own_run(
+    runtime: Runtime,
+    live: LiveRun,
+    worker: asyncio.Task[list[dict]],
+    after: BackgroundTasks,
+) -> None:
+    turn = live.turn
+    try:
+        for frame in await worker:
+            await live.put(frame)
+    except asyncio.CancelledError:
+        await live.put({"type": "error", "errorText": "Stopped"})
+    except Exception:
+        _LOG.exception("Run %s could not finish", turn.run_id)
+        await live.put({"type": "error", "errorText": "Run failed"})
+    finally:
+        try:
+            if not turn.finalized:
+                await finish_turn(runtime.sessionmaker, turn, "cancelled")
+        finally:
+            live.close()
+            runtime.active_runs.pop(turn.run_id, None)
+            turn.permit.release()
+    await after()
+
+
+async def _events(viewer: Viewer) -> AsyncIterator[ServerSentEvent]:
+    run_id, frames = viewer
+    ids = (f"{run_id}:{number}" for number in count())
+    async for frame in frames:
+        yield ServerSentEvent(id=next(ids), data=frame)
+    yield ServerSentEvent(raw_data="[DONE]")
 
 
 @router.post(
@@ -272,24 +324,55 @@ async def _run_turn(
         503: {"description": "Turn admission timed out"},
     },
 )
-async def chat(
-    runtime: RuntimeDep,
-    turn: Annotated[Turn, Depends(_prepare_turn)],
-    background: BackgroundTasks,
+async def chat(viewer: Annotated[Viewer, Depends(_start_run)]) -> AsyncIterator[ServerSentEvent]:
+    """Start a run and stream it. The run continues when the browser leaves."""
+    async for event in _events(viewer):
+        yield event
+
+
+@router.get("/{session_id}/runs/active")
+async def active_run(session_id: UUID, runtime: RuntimeDep) -> dict | None:
+    await store.get_session_or_raise(runtime.sessionmaker, session_id)
+    for live in runtime.active_runs.values():
+        if live.turn.session_id == session_id:
+            return {"run_id": str(live.turn.run_id), "prompt": live.turn.prompt}
+    return None
+
+
+async def _lookup(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> LiveRun | None:
+    await store.get_session_or_raise(runtime.sessionmaker, session_id)
+    live = runtime.active_runs.get(run_id)
+    return live if live and live.turn.session_id == session_id else None
+
+
+async def _watch_run(
+    session_id: UUID, run_id: UUID, response: Response, runtime: RuntimeDep
+) -> Viewer:
+    live = await _lookup(session_id, run_id, runtime)
+    if live is None:
+        raise HTTPException(204)
+    _stream_headers(response, run_id)
+    return run_id, live.follow()
+
+
+@router.get(
+    "/{session_id}/runs/{run_id}/stream",
+    response_class=EventSourceResponse,
+    responses={204: {"description": "The run has ended"}},
+)
+async def reconnect(
+    viewer: Annotated[Viewer, Depends(_watch_run)],
 ) -> AsyncIterator[ServerSentEvent]:
-    """Stream the turn. FastAPI stops this generator when the browser leaves."""
-    queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=1)
-    # The worker owns its trace through finalization, independently of the HTTP span.
-    turn.worker = asyncio.create_task(
-        _run_turn(runtime, turn, queue, background), context=Context()
-    )
-    turn.worker.add_done_callback(lambda _: queue.shutdown())
-    ids = (f"{turn.run_id}:{number}" for number in count())
-    with suppress(asyncio.QueueShutDown):
-        while True:
-            frame = await queue.get()
-            yield ServerSentEvent(id=next(ids), data=frame)
-    if not turn.worker.cancelled():
-        for frame in turn.worker.result():
-            yield ServerSentEvent(id=next(ids), data=frame)
-        yield ServerSentEvent(raw_data="[DONE]")
+    """Replay a live run and follow it."""
+    async for event in _events(viewer):
+        yield event
+
+
+@router.post("/{session_id}/runs/{run_id}/cancel", status_code=204)
+async def stop(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> Response:
+    live = await _lookup(session_id, run_id, runtime)
+    if live and not live.turn.finalizing:
+        task = live.turn.worker
+        if task and not task.cancelling():
+            task.cancel()
+    return Response(status_code=204)

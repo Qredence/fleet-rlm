@@ -2,32 +2,44 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Protocol
 
 import dspy
 import mlflow
-from fastapi import BackgroundTasks
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
 from fleet_rlm import agent, llm, memory, rlm, tools, ui_stream, workspace_files
 from fleet_rlm import db as store
 from fleet_rlm.activity import RunActivity
-from fleet_rlm.config import Settings
-from fleet_rlm.http.models import effective_settings, open_chat_model, open_sub_lm
-from fleet_rlm.http.publication import result_path
-from fleet_rlm.http.turn.memories import (
+from fleet_rlm.config import Settings, scrub_secrets
+from fleet_rlm.interpreter import (
+    WORKSPACE,
+    AsyncSandbox,
+    discard_sandbox,
+    make_interpreter_factory,
+    sandbox_cleanup_failed,
+)
+from fleet_rlm.model_access import effective_settings, open_chat_model, open_sub_lm
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.session_cleanup import sweep_objects
+from fleet_rlm.skills import SkillSelection, load_host_tools, skill_read_tools
+from fleet_rlm.tracing import model_option_secrets, preview, record
+from fleet_rlm.tracing import span as workspace_span
+from fleet_rlm.turn.live import LiveRun
+from fleet_rlm.turn.memories import (
     consolidate_turn,
     memory_context,
     record_memory_evidence,
     retrieve_turn_memories,
 )
-from fleet_rlm.http.turn.project_files import ProjectFiles
-from fleet_rlm.http.turn.routing import record_skill_route, route_turn_skills
-from fleet_rlm.http.turn.state import Turn, finish_turn, trace_link, turn_failure_message
-from fleet_rlm.http.turn.workspace import (
+from fleet_rlm.turn.project_files import ProjectFiles
+from fleet_rlm.turn.routing import record_skill_route, route_turn_skills
+from fleet_rlm.turn.state import Turn, finish_turn, trace_link, turn_failure_message
+from fleet_rlm.turn.workspace import (
     chat_sandbox,
     file_manifest,
     hydrate_workspace,
@@ -36,18 +48,7 @@ from fleet_rlm.http.turn.workspace import (
     session_tools,
     stage_turn_artifacts,
 )
-from fleet_rlm.interpreter import (
-    WORKSPACE,
-    AsyncSandbox,
-    discard_sandbox,
-    make_interpreter_factory,
-    sandbox_cleanup_failed,
-)
-from fleet_rlm.runtime import Runtime
-from fleet_rlm.session_cleanup import sweep_objects
-from fleet_rlm.skills import SkillSelection, load_host_tools, skill_read_tools
-from fleet_rlm.tracing import model_option_secrets, preview, record
-from fleet_rlm.tracing import span as workspace_span
+from fleet_rlm.workspace_files.paths import result_path
 
 _LOG = logging.getLogger(__name__)
 
@@ -120,12 +121,16 @@ def _being_cancelled() -> bool:
     return task is not None and task.cancelling() > 0
 
 
+class BackgroundTasks(Protocol):
+    def add_task(self, func: Callable, /, *args: Any) -> None: ...
+
+
 class TurnExecution:
     def __init__(
         self,
         runtime: Runtime,
         turn: Turn,
-        queue: asyncio.Queue[dict],
+        queue: LiveRun,
         background: BackgroundTasks,
         *,
         trace: LiveSpan | None,
@@ -269,11 +274,13 @@ class TurnExecution:
 
     def emitter(self, manifest: list[dict], selection: SkillSelection) -> tools.EventSink:
         async def emit(run_id: str, event: tools.RunEvent) -> None:
-            # The turn's result waits for artifact commit. A Python preview forwards a
-            # single frame without suspending before the queue put.
-            if (run_id == self.root_id and isinstance(event, tools.RunResultEvent)) or (
-                isinstance(event, tools.PythonExecProgressEvent) and self.queue.full()
-            ):
+            if isinstance(event, tools.WebCallEvent) and event.result is not None:
+                event = replace(
+                    event,
+                    result=scrub_secrets(event.result, self.runtime.settings.secrets()),
+                )
+            # The turn's result waits for artifact commit.
+            if run_id == self.root_id and isinstance(event, tools.RunResultEvent):
                 return
             await self.stream.publish(run_id, event)
             if isinstance(event, tools.RunStartedEvent) and event.kind == "workspace":
@@ -568,9 +575,16 @@ class TurnExecution:
         record(mlflow.update_current_trace, tags=tags, response_preview=response_preview)
 
     def follow_up(self, answer: _Answer) -> None:
-        self.background.add_task(
-            consolidate_turn, self.runtime, self.turn, answer.text, answer.memories, self.trace_id
-        )
+        settings = self.runtime.settings
+        if settings.automatic_memory:
+            self.background.add_task(
+                consolidate_turn,
+                self.runtime,
+                self.turn,
+                answer.text,
+                answer.memories,
+                self.trace_id,
+            )
         self.background.add_task(sweep_objects, self.runtime)
 
     async def execute(self) -> list[dict]:

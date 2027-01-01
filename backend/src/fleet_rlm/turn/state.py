@@ -22,8 +22,7 @@ from dspy.lm15 import (
 
 from fleet_rlm import db as store
 from fleet_rlm import llm
-from fleet_rlm.config import scrub_secrets
-from fleet_rlm.http.dependencies import WORKSPACE_STARTUP_HELP
+from fleet_rlm.config import WORKSPACE_STARTUP_HELP, scrub_secrets
 from fleet_rlm.interpreter import SandboxStartupError
 from fleet_rlm.llm import is_timeout_error, iter_error_chain
 from fleet_rlm.runtime import Runtime
