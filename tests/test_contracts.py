@@ -512,3 +512,58 @@ def test_ui_frames_and_lossless_nested_snapshots():
     assert json.loads(json.dumps(snapshot)) == expected
     snapshot[2]["output"]["parts"][0]["output"]["parts"].clear()
     assert root.snapshot() == expected
+
+
+def _imports(path):
+    """Every module a source file names in an import, including lazy ones."""
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            yield from (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            yield from (f"{node.module}.{alias.name}" for alias in node.names)
+
+
+def _under(name, prefixes):
+    return any(name == prefix or name.startswith(f"{prefix}.") for prefix in prefixes)
+
+
+# Sources (relative to the package) -> the imports they must not have.
+PURE = ("fastapi", "sqlalchemy", "fleet_rlm.db", "fleet_rlm.api")
+WORKER = ("fleet_rlm.db", "fleet_rlm.storage", "fleet_rlm.api")
+FORBIDDEN = {
+    ("rlm", "skills"): PURE,
+    (
+        "optimize/worker.py",
+        "optimize/programs.py",
+        "optimize/cases.py",
+        "optimize/recorded_web.py",
+    ): WORKER,
+}
+# Imports -> the only sources that may have them.
+ONLY = {
+    ("fleet_rlm.api",): ("api", "cli.py"),
+    ("daytona",): ("interpreter",),
+    ("boto3", "botocore"): ("storage.py",),
+}
+
+
+def test_module_boundaries() -> None:
+    broken = []
+    for path in sorted(PACKAGE_ROOT.rglob("*.py")):
+        source = path.relative_to(PACKAGE_ROOT).as_posix()
+
+        def within(entries, source=source):
+            return any(source == entry or source.startswith(f"{entry}/") for entry in entries)
+
+        for name in _imports(path):
+            broken += [
+                f"{source}: {name}"
+                for sources, names in FORBIDDEN.items()
+                if within(sources) and _under(name, names)
+            ]
+            broken += [
+                f"{source}: {name}"
+                for names, sources in ONLY.items()
+                if _under(name, names) and not within(sources)
+            ]
+    assert not broken
