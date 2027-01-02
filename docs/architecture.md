@@ -6,7 +6,7 @@ One installation serves one owner. Use loopback locally or HTTPS and bearer prot
 
 The [application entry point](../src/fleet_rlm/api/application.py) assembles routers, starts the runtime, and serves health probes and the built web app from one address. API routes win over the app's files, and unknown paths return 404. The [API package](../src/fleet_rlm/api/) owns request access and has one router per resource: sessions, files, memories, Skills, projects, settings, providers, optimization and chat. The workspace bearer check runs before request bodies are read. Provider administration uses the separate administrator bearer.
 
-The [runtime](../src/fleet_rlm/runtime.py) holds the clients and shared state built at startup. [HTTP access](../src/fleet_rlm/api/deps.py) checks bearers and direct local requests. [HTTP dependencies](../src/fleet_rlm/api/deps.py) give routes the runtime, a database session and shared validation. The [model settings helpers](../src/fleet_rlm/api/deps.py) validate API selections. [Model access](../src/fleet_rlm/llm/access.py) resolves those choices and closes request-owned models. Routers remain independent. [Session cleanup](../src/fleet_rlm/turn/cleanup.py) serves the API and the operator commands.
+The [runtime](../src/fleet_rlm/runtime.py) holds the clients and shared state built at startup. The [shared route helpers](../src/fleet_rlm/api/deps.py) check bearers and direct local requests, give routes the runtime and a database session, and validate model selections. [Model access](../src/fleet_rlm/llm/access.py) resolves those choices and closes request-owned models. Routers remain independent. [Session cleanup](../src/fleet_rlm/turn/cleanup.py) serves the API and the operator commands.
 
 ## Project storage
 
