@@ -12,12 +12,13 @@ from uuid import UUID
 import dspy
 from pydantic import BaseModel
 
-from fleet_rlm import db as store
 from fleet_rlm.config import (
     ProviderDialect,
     ReasoningEffort,
     Settings,
 )
+from fleet_rlm.db import models as db_models
+from fleet_rlm.db import providers
 from fleet_rlm.llm import catalog, factory, gateway, resolution
 from fleet_rlm.llm.resolution import merge_settings
 from fleet_rlm.runtime import Runtime
@@ -25,7 +26,7 @@ from fleet_rlm.runtime import Runtime
 
 async def effective_settings(runtime: Runtime, snapshot: object = None) -> Settings:
     overrides = (
-        await store.get_workspace_settings_overrides(runtime.sessionmaker)
+        await providers.get_workspace_settings_overrides(runtime.sessionmaker)
         if snapshot is None
         else resolution.settings_object(snapshot)
     )
@@ -37,7 +38,7 @@ class UnavailableThreadModelError(resolution.InvalidWorkspaceSettings):
 
 
 type ChatModelRole = Literal["llm_model", "sub_llm_model"]
-type _RegisteredModel = tuple[store.LLMProvider, str]
+type _RegisteredModel = tuple[db_models.LLMProvider, str]
 
 
 async def _gateway_chat_models(settings: Settings, role: ChatModelRole) -> tuple[str, ...] | None:
@@ -91,7 +92,7 @@ async def _usable_override(
         await ensure_usable_env_override(runtime.settings, override)
         return override, None
     provider_id, name = registered_model_reference(override)
-    if (provider := await store.get_llm_provider(runtime.sessionmaker, provider_id)) is None:
+    if (provider := await providers.get_llm_provider(runtime.sessionmaker, provider_id)) is None:
         return None, None
     return override, (provider, name)
 
@@ -122,7 +123,7 @@ def registered_model_reference(selected: str) -> tuple[UUID, str]:
 
 async def _registered_model(runtime: Runtime, selected: str) -> _RegisteredModel:
     provider_id, name = registered_model_reference(selected)
-    provider = await store.get_llm_provider(runtime.sessionmaker, provider_id)
+    provider = await providers.get_llm_provider(runtime.sessionmaker, provider_id)
     if provider is None:
         raise ValueError("Selected provider or model is unavailable")
     return provider, name
@@ -130,7 +131,7 @@ async def _registered_model(runtime: Runtime, selected: str) -> _RegisteredModel
 
 async def _provider_config(
     effective: Settings,
-    provider: store.LLMProvider,
+    provider: db_models.LLMProvider,
     name: str,
     *,
     include_secret: bool = True,
@@ -301,7 +302,7 @@ def _supports_reasoning(lm: dspy.LM) -> bool:
         return False
 
 
-def _cached_efforts(provider: store.LLMProvider, name: str) -> tuple[str, ...]:
+def _cached_efforts(provider: db_models.LLMProvider, name: str) -> tuple[str, ...]:
     return next(
         (model.efforts for model in resolution.cached_models(provider) if model.id == name), ()
     )

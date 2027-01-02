@@ -35,8 +35,9 @@ from support.models import PromptCapture, skill_decisions, write_skill
 from support.sandbox import LocalSandbox
 from support.workspace import OfflineStore
 
-from fleet_rlm import api, db
+from fleet_rlm import api
 from fleet_rlm.config import Settings
+from fleet_rlm.db import sessions
 from fleet_rlm.llm import resolution
 from fleet_rlm.memory import module as memories_api
 from fleet_rlm.optimize.metrics import rlm_metric
@@ -1716,7 +1717,7 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
                 [] if max_turns <= 0 else [{"user": "Prior turn sentinel", "assistant": "Earlier"}]
             )
         )
-        monkeypatch.setattr(db, "get_session_prior_turns", prior_spy)
+        monkeypatch.setattr(sessions, "get_session_prior_turns", prior_spy)
     sandbox = LocalSandbox(tmp_path)
     sandbox.upload_file = AsyncMock()  # The next turn restores this one's files.
     monkeypatch.setattr(sandbox, "download_file", offline.pull)

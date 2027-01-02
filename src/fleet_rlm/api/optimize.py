@@ -12,9 +12,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import undefer, undefer_group
 
-from fleet_rlm import db as store
 from fleet_rlm.api.deps import DbDep, DisplayName, RuntimeDep, skill_registry
 from fleet_rlm.config import Settings
+from fleet_rlm.db import models as db_models
+from fleet_rlm.db import optimize
 from fleet_rlm.llm import catalog, credentials, factory
 from fleet_rlm.llm.access import effective_settings, open_decision_lm
 from fleet_rlm.memory.module import memory_calibration_applies
@@ -26,7 +27,7 @@ from fleet_rlm.tracing import experiment_link
 
 router = APIRouter(prefix="/optimize", tags=["optimize"])
 
-_PROGRAMS: tuple[store.ProgramName, ...] = ("agent", "skills", "memory")
+_PROGRAMS: tuple[db_models.ProgramName, ...] = ("agent", "skills", "memory")
 _RUNS = 100
 
 
@@ -34,7 +35,7 @@ class DatasetView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    program: store.ProgramName
+    program: db_models.ProgramName
     name: str
 
 
@@ -42,11 +43,11 @@ class RunView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    program: store.ProgramName
-    kind: store.OptimizationKind
+    program: db_models.ProgramName
+    kind: db_models.OptimizationKind
     dataset: str
     settings: dict[str, Any]
-    status: store.RunStatus
+    status: db_models.RunStatus
     progress: dict[str, Any]
     scores: dict[str, float]
     active: bool
@@ -65,9 +66,9 @@ type IgnoreReason = Literal["model_mismatch", "invalid_calibration", "model_unav
 
 
 class Overview(BaseModel):
-    models: dict[store.ProgramName, str]  # What chats run each program on.
-    ignored: list[store.ProgramName]  # Versions in use that chats do not apply.
-    ignored_reasons: dict[store.ProgramName, IgnoreReason]
+    models: dict[db_models.ProgramName, str]  # What chats run each program on.
+    ignored: list[db_models.ProgramName]  # Versions in use that chats do not apply.
+    ignored_reasons: dict[db_models.ProgramName, IgnoreReason]
     datasets: list[DatasetView]
     runs: list[RunView]
 
@@ -75,8 +76,8 @@ class Overview(BaseModel):
 class StartRun(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    program: store.ProgramName
-    kind: store.OptimizationKind
+    program: db_models.ProgramName
+    kind: db_models.OptimizationKind
     budget: optimize_runs.Budget = "light"
     dataset_id: UUID | None = None  # Without one, the cases that ship with Fleet.
     model: str | None = None
@@ -92,18 +93,18 @@ class VersionChoice(BaseModel):
 async def overview(runtime: RuntimeDep) -> Overview:
     effective = await effective_settings(runtime)
     async with runtime.sessionmaker() as db:
-        await store.fail_silent_optimizations(db)
+        await optimize.fail_silent_optimizations(db)
         await db.commit()
-        run = store.OptimizationRun
+        run = db_models.OptimizationRun
         recent = await db.scalars(
             select(run).order_by(run.active.desc(), run.created_at.desc()).limit(_RUNS)
         )
         runs = sorted(map(RunView.model_validate, recent), key=lambda row: row.id, reverse=True)
         datasets_list = [
             DatasetView.model_validate(row)
-            for row in await db.scalars(select(store.Dataset).order_by(store.Dataset.name))
+            for row in await db.scalars(select(db_models.Dataset).order_by(db_models.Dataset.name))
         ]
-        states = await store.active_versions(db, "skills", "memory")
+        states = await optimize.active_versions(db, "skills", "memory")
     # Connection is returned before `_ignored` opens its own sessions.
     reasons = await _ignored(runtime, effective, states)
     return Overview(
@@ -120,8 +121,8 @@ async def overview(runtime: RuntimeDep) -> Overview:
 async def _calibration_applies(
     runtime: Runtime,
     effective: Settings,
-    program: store.ProgramName,
-    state: store.JsonObject | None,
+    program: db_models.ProgramName,
+    state: db_models.JsonObject | None,
     model: str,
 ) -> bool:
     if program == "memory":
@@ -135,8 +136,8 @@ async def _calibration_applies(
 async def _ignored(
     runtime: Runtime,
     effective: Settings,
-    states: Mapping[store.ProgramName, store.JsonObject | None],
-) -> dict[store.ProgramName, IgnoreReason]:
+    states: Mapping[db_models.ProgramName, db_models.JsonObject | None],
+) -> dict[db_models.ProgramName, IgnoreReason]:
     if not states:
         return {}
     try:
@@ -151,7 +152,7 @@ async def _ignored(
         model = None
     if model is None or factory.is_floating_decision_model(model):
         return dict.fromkeys(states, "model_unavailable")
-    reasons: dict[store.ProgramName, IgnoreReason] = {}
+    reasons: dict[db_models.ProgramName, IgnoreReason] = {}
     for program, state in states.items():
         tuned_model = state.get("decision_model") if state else None
         if isinstance(tuned_model, str) and tuned_model and tuned_model != model:
@@ -163,7 +164,7 @@ async def _ignored(
 
 @router.get("/runs/{run_id}")
 async def report(run_id: UUID, runtime: RuntimeDep, db: DbDep) -> RunReport:
-    run = await db.get(store.OptimizationRun, run_id, options=[undefer_group("report")])
+    run = await db.get(db_models.OptimizationRun, run_id, options=[undefer_group("report")])
     if run is None:
         raise HTTPException(404, "Optimization not found")
     return RunReport(
@@ -187,7 +188,7 @@ async def start(payload: StartRun, runtime: RuntimeDep) -> UUID:
     else:
         async with runtime.sessionmaker() as db:
             saved = await db.get(
-                store.Dataset, payload.dataset_id, options=[undefer(store.Dataset.rows)]
+                db_models.Dataset, payload.dataset_id, options=[undefer(db_models.Dataset.rows)]
             )
         if saved is None or saved.program != payload.program:
             raise HTTPException(404, "Dataset not found")
@@ -200,7 +201,7 @@ async def start(payload: StartRun, runtime: RuntimeDep) -> UUID:
         run_id, job = await optimize_runs.start(
             runtime.sessionmaker, effective, request, base_settings=runtime.settings
         )
-    except store.OptimizationBusyError as error:
+    except db_models.OptimizationBusyError as error:
         raise HTTPException(409, str(error)) from error
     except (ValueError, credentials.CredentialEncryptionError) as error:
         raise HTTPException(422, str(error)) from error
@@ -215,14 +216,14 @@ async def start(payload: StartRun, runtime: RuntimeDep) -> UUID:
 @router.post("/runs/{run_id}/cancel", status_code=204)
 async def cancel(run_id: UUID, db: DbDep) -> None:
     """Close the run. Its process notices within seconds and stops."""
-    if not await store.finish_optimization(db, run_id, "cancelled"):
+    if not await optimize.finish_optimization(db, run_id, "cancelled"):
         raise HTTPException(409, "This optimization is not running")
     await db.commit()
 
 
 @router.put("/versions/{program}", status_code=204)
-async def choose_version(program: store.ProgramName, payload: VersionChoice, db: DbDep) -> None:
-    if not await store.use_version(db, program, payload.run_id):
+async def choose_version(program: db_models.ProgramName, payload: VersionChoice, db: DbDep) -> None:
+    if not await optimize.use_version(db, program, payload.run_id):
         raise HTTPException(409, "This run has no version to use")
     await db.commit()
 
@@ -235,7 +236,7 @@ async def choose_version(program: store.ProgramName, payload: VersionChoice, db:
 )
 async def upload(
     file: Annotated[UploadFile, File()],
-    program: Annotated[store.ProgramName, Form()],
+    program: Annotated[db_models.ProgramName, Form()],
     name: Annotated[DisplayName, Form()],
     runtime: RuntimeDep,
 ) -> DatasetView:
@@ -243,7 +244,7 @@ async def upload(
         rows = await asyncio.to_thread(optimize_datasets.read_dataset, await file.read(), program)
     except optimize_datasets.DatasetValidationError as error:
         raise HTTPException(422, str(error)) from error
-    saved = store.Dataset(program=program, name=name, rows=rows)
+    saved = db_models.Dataset(program=program, name=name, rows=rows)
     try:
         async with runtime.sessionmaker.begin() as db:
             db.add(saved)
@@ -254,7 +255,7 @@ async def upload(
 
 @router.delete("/datasets/{dataset_id}", status_code=204)
 async def remove_dataset(dataset_id: UUID, db: DbDep) -> None:
-    saved = await db.get(store.Dataset, dataset_id)
+    saved = await db.get(db_models.Dataset, dataset_id)
     if saved is None:
         raise HTTPException(404, "Dataset not found")
     await db.delete(saved)

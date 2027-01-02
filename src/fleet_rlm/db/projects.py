@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from fleet_rlm.db.core import lock_session
+from fleet_rlm.db.knowledge import lock_skill_name
 from fleet_rlm.db.models import (
     INLINE_DOCUMENT_PREFIX,
     File,
@@ -26,7 +27,6 @@ from fleet_rlm.db.models import (
     Skill,
     StoredObject,
 )
-from fleet_rlm.db.skills import lock_skill_name
 
 MAX_EDIT_BYTES = 20 * 1024 * 1024
 

@@ -20,10 +20,11 @@ import pytest
 from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr
 
-from fleet_rlm import db as repo
 from fleet_rlm.api import application as api
 from fleet_rlm.config import Settings
-from fleet_rlm.db import SessionFactory, create_db
+from fleet_rlm.db import core, knowledge, optimize, providers, sessions
+from fleet_rlm.db.core import create_db
+from fleet_rlm.db.models import SessionFactory
 from fleet_rlm.llm import gateway, resolution
 from fleet_rlm.memory import module as memories_api
 from fleet_rlm.sandbox import daytona as daytona_host
@@ -224,7 +225,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
         automatic_memory=True,
         skills_dir=tmp_path,
     )
-    monkeypatch.setattr(repo, "list_llm_providers", AsyncMock(return_value=[]))
+    monkeypatch.setattr(providers, "list_llm_providers", AsyncMock(return_value=[]))
     store = OfflineStore()
     engine = SimpleNamespace(dispose=AsyncMock())
     reap = AsyncMock(return_value=0)
@@ -276,32 +277,36 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(turn_workspace, "verify_staged_files", AsyncMock())
     monkeypatch.setattr(sandbox_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
     monkeypatch.setattr(resolution, "settings_lm", lambda *_args, **_kwargs: model)
-    monkeypatch.setattr(repo, "create_db", lambda _settings: (engine, store))
-    monkeypatch.setattr(repo, "check_schema_revision", AsyncMock())
-    monkeypatch.setattr(repo, "reap_stale_runs", reap)
-    monkeypatch.setattr(repo, "active_versions", AsyncMock(return_value={}))
-    monkeypatch.setattr(repo, "get_session_or_raise", store.get_session)
-    monkeypatch.setattr(repo, "rebind_session_sandbox", bind_sandbox)
-    monkeypatch.setattr(repo, "reserve_session_sandbox", store.reserve_sandbox)
-    monkeypatch.setattr(repo, "publish_files", store.publish_files)
-    monkeypatch.setattr(repo, "publish_turn_inputs", store.publish_turn_inputs)
-    monkeypatch.setattr(repo, "delete_unused_objects", AsyncMock(return_value=[]))
-    monkeypatch.setattr(repo, "start_run", store.start_run)
-    monkeypatch.setattr(repo, "finish_run", finish)
-    monkeypatch.setattr(repo, "list_session_files", list_files)
-    monkeypatch.setattr(repo, "get_session_ui_message_page", ui_messages)
-    monkeypatch.setattr(repo, "get_session_prior_turns", AsyncMock(return_value=[]))
-    monkeypatch.setattr(repo, "list_unpublished_inline_documents", AsyncMock(return_value=[]))
-    monkeypatch.setattr(repo, "search_memories", AsyncMock(return_value=[]))
-    monkeypatch.setattr(repo, "recall_procedures", AsyncMock(return_value=[]))
-    monkeypatch.setattr(repo, "list_installed_skills", store.list_installed_skills)
-    monkeypatch.setattr(repo, "install_skill", store.install_skill)
-    monkeypatch.setattr(repo, "delete_global_skill", store.delete_global_skill)
-    monkeypatch.setattr(repo, "get_workspace_settings_overrides", store.get_workspace_overrides)
+    monkeypatch.setattr(core, "create_db", lambda _settings: (engine, store))
+    monkeypatch.setattr(core, "check_schema_revision", AsyncMock())
+    monkeypatch.setattr(sessions, "reap_stale_runs", reap)
+    monkeypatch.setattr(optimize, "active_versions", AsyncMock(return_value={}))
+    monkeypatch.setattr(sessions, "get_session_or_raise", store.get_session)
+    monkeypatch.setattr(sessions, "rebind_session_sandbox", bind_sandbox)
+    monkeypatch.setattr(sessions, "reserve_session_sandbox", store.reserve_sandbox)
+    monkeypatch.setattr(sessions, "publish_files", store.publish_files)
+    monkeypatch.setattr(sessions, "publish_turn_inputs", store.publish_turn_inputs)
+    monkeypatch.setattr(sessions, "delete_unused_objects", AsyncMock(return_value=[]))
+    monkeypatch.setattr(sessions, "start_run", store.start_run)
+    monkeypatch.setattr(sessions, "finish_run", finish)
+    monkeypatch.setattr(sessions, "list_session_files", list_files)
+    monkeypatch.setattr(sessions, "get_session_ui_message_page", ui_messages)
+    monkeypatch.setattr(sessions, "get_session_prior_turns", AsyncMock(return_value=[]))
+    monkeypatch.setattr(sessions, "list_unpublished_inline_documents", AsyncMock(return_value=[]))
+    monkeypatch.setattr(knowledge, "search_memories", AsyncMock(return_value=[]))
+    monkeypatch.setattr(knowledge, "recall_procedures", AsyncMock(return_value=[]))
+    monkeypatch.setattr(knowledge, "list_installed_skills", store.list_installed_skills)
+    monkeypatch.setattr(knowledge, "install_skill", store.install_skill)
+    monkeypatch.setattr(knowledge, "delete_global_skill", store.delete_global_skill)
     monkeypatch.setattr(
-        repo, "update_workspace_settings_overrides", store.update_workspace_overrides
+        providers, "get_workspace_settings_overrides", store.get_workspace_overrides
     )
-    monkeypatch.setattr(repo, "reset_workspace_settings_overrides", store.reset_workspace_overrides)
+    monkeypatch.setattr(
+        providers, "update_workspace_settings_overrides", store.update_workspace_overrides
+    )
+    monkeypatch.setattr(
+        providers, "reset_workspace_settings_overrides", store.reset_workspace_overrides
+    )
     monkeypatch.setattr(turn_workspace, "list_new_artifacts", AsyncMock(return_value=[artifact]))
     memory = AsyncMock(side_effect=RuntimeError("Optional memory gate failed"))
     monkeypatch.setattr(memories_api, "consolidate_memory", memory)

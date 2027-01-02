@@ -8,7 +8,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
-from fleet_rlm import db as store
 from fleet_rlm.api.deps import (
     DisplayName,
     OptionalText,
@@ -36,6 +35,8 @@ from fleet_rlm.config import (
     normalize_neon_ai_gateway_base_url,
     scrub_secrets,
 )
+from fleet_rlm.db import models as db_models
+from fleet_rlm.db import providers as db_providers
 from fleet_rlm.llm import catalog, credentials, factory, gateway, resolution
 from fleet_rlm.llm.access import (
     CatalogModel,
@@ -153,7 +154,7 @@ async def list_models(
             runtime.settings, effective, role
         )
     )
-    for provider in await store.list_llm_providers(runtime.sessionmaker):
+    for provider in await db_providers.list_llm_providers(runtime.sessionmaker):
         roles: dict[str, catalog.ModelRoleKind] = {
             model.id: ("decision" if provider.dialect == "typesafe" else model.role)
             for model in resolution.cached_models(provider)
@@ -198,7 +199,7 @@ async def preview_chat_model(
 
 @settings_router.get("")
 async def get_settings(request: Request, runtime: RuntimeDep) -> WorkspaceSettingsView:
-    overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
+    overrides = await db_providers.get_workspace_settings_overrides(runtime.sessionmaker)
     return await _workspace_settings_view(
         runtime, overrides, include_status=can_manage_settings(request, runtime)
     )
@@ -219,15 +220,17 @@ async def patch_settings(
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     if changes:
-        overrides = await store.update_workspace_settings_overrides(runtime.sessionmaker, changes)
+        overrides = await db_providers.update_workspace_settings_overrides(
+            runtime.sessionmaker, changes
+        )
     else:
-        overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
+        overrides = await db_providers.get_workspace_settings_overrides(runtime.sessionmaker)
     return await _workspace_settings_view(runtime, overrides)
 
 
 @settings_router.delete("", dependencies=[Depends(require_settings_access)])
 async def reset_settings(runtime: RuntimeDep) -> WorkspaceSettingsView:
-    overrides = await store.reset_workspace_settings_overrides(runtime.sessionmaker)
+    overrides = await db_providers.reset_workspace_settings_overrides(runtime.sessionmaker)
     return await _workspace_settings_view(runtime, overrides)
 
 
@@ -325,7 +328,7 @@ class LLMProviderModelsResponse(BaseModel):
     count: int
 
 
-def _provider_view(provider: store.LLMProvider) -> LLMProviderView:
+def _provider_view(provider: db_models.LLMProvider) -> LLMProviderView:
     return LLMProviderView(
         id=provider.id,
         name=provider.name,
@@ -345,7 +348,7 @@ def _provider_view(provider: store.LLMProvider) -> LLMProviderView:
 
 @router.get("")
 async def list_providers(runtime: RuntimeDep) -> LLMProviderListResponse:
-    providers = await store.list_llm_providers(runtime.sessionmaker)
+    providers = await db_providers.list_llm_providers(runtime.sessionmaker)
     base = runtime.settings
     return LLMProviderListResponse(
         providers=[_provider_view(provider) for provider in providers],
@@ -360,8 +363,8 @@ async def list_providers(runtime: RuntimeDep) -> LLMProviderListResponse:
     )
 
 
-async def _get_provider(runtime: Runtime, provider_id: UUID) -> store.LLMProvider:
-    provider = await store.get_llm_provider(runtime.sessionmaker, provider_id)
+async def _get_provider(runtime: Runtime, provider_id: UUID) -> db_models.LLMProvider:
+    provider = await db_providers.get_llm_provider(runtime.sessionmaker, provider_id)
     if provider is None:
         raise HTTPException(404, "LLM provider not found")
     return provider
@@ -450,7 +453,7 @@ async def create_provider(
         base_url = await _validated_base(runtime, payload.dialect, payload.base_url)
         _require_gateway_key(payload.dialect, payload.submitted_key)
         ciphertext, hint = _protected_key(runtime, payload.submitted_key)
-    created = await store.create_llm_provider(
+    created = await db_providers.create_llm_provider(
         runtime.sessionmaker,
         name=payload.name,
         dialect=payload.dialect,
@@ -465,7 +468,7 @@ async def create_provider(
 
 
 def _provider_endpoint_changed(
-    provider: store.LLMProvider, dialect: ProviderDialect, base_url: str | None
+    provider: db_models.LLMProvider, dialect: ProviderDialect, base_url: str | None
 ) -> bool:
     if provider.dialect != dialect:
         return True
@@ -474,7 +477,7 @@ def _provider_endpoint_changed(
 
 
 def _apply_branch_env_update(
-    existing: store.LLMProvider,
+    existing: db_models.LLMProvider,
     payload: LLMProviderUpdate,
     dialect: ProviderDialect,
     changes: dict,
@@ -493,7 +496,7 @@ def _apply_branch_env_update(
 
 async def _apply_explicit_update(
     runtime: Runtime,
-    existing: store.LLMProvider,
+    existing: db_models.LLMProvider,
     payload: LLMProviderUpdate,
     dialect: ProviderDialect,
     changes: dict,
@@ -536,7 +539,7 @@ async def update_provider(
         )
     if endpoint_changed or "api_key_ciphertext" in changes:
         changes |= {"cached_models_json": [], "last_tested_at": None}
-    updated = await store.update_llm_provider(
+    updated = await db_providers.update_llm_provider(
         runtime.sessionmaker, provider_id, expected_updated_at=existing.updated_at, **changes
     )
     if updated is None:
@@ -546,7 +549,7 @@ async def update_provider(
 
 @router.delete("/{provider_id}", status_code=204)
 async def delete_provider(provider_id: UUID, runtime: RuntimeDep) -> None:
-    deleted = await store.delete_llm_provider(runtime.sessionmaker, provider_id)
+    deleted = await db_providers.delete_llm_provider(runtime.sessionmaker, provider_id)
     if deleted is None:
         raise HTTPException(404, "LLM provider not found")
 
@@ -569,7 +572,7 @@ async def _list_models(
 def _resolve_probe_credentials(
     runtime: Runtime,
     payload: LLMProviderProbeRequest,
-    stored: store.LLMProvider | None,
+    stored: db_models.LLMProvider | None,
     dialect: ProviderDialect,
 ) -> tuple[str | None, str | None]:
     source = payload.credential_source or (
@@ -622,7 +625,7 @@ async def probe_provider(
 
 
 def _resolve_stored_credentials(
-    runtime: Runtime, provider: store.LLMProvider
+    runtime: Runtime, provider: db_models.LLMProvider
 ) -> tuple[str | None, str | None]:
     if provider.credential_source == "branch_env":
         return resolution.resolve_branch_gateway_credentials(runtime.settings)
@@ -650,7 +653,7 @@ async def refresh_provider_models(
     except (catalog.EndpointValidationError, catalog.ProviderProbeError, ValueError) as error:
         status = 422 if isinstance(error, (catalog.EndpointValidationError, ValueError)) else 502
         raise HTTPException(status, scrub_secrets(str(error), [key or ""])) from error
-    updated = await store.update_llm_provider(
+    updated = await db_providers.update_llm_provider(
         runtime.sessionmaker,
         provider_id,
         expected_updated_at=version,

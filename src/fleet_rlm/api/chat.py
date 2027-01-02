@@ -14,9 +14,9 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from fleet_rlm import db as store
 from fleet_rlm.api.deps import RuntimeDep, skill_registry
 from fleet_rlm.config import Settings
+from fleet_rlm.db import models, sessions
 from fleet_rlm.db import projects as project_store
 from fleet_rlm.llm.access import ensure_usable_env_override
 from fleet_rlm.runtime import Runtime
@@ -107,7 +107,7 @@ async def _admit_turn(
     permit: TurnPermit,
 ) -> Turn:
     """Check the request and take the thread's one running turn."""
-    member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
+    member = await sessions.get_session_or_raise(runtime.sessionmaker, session_id)
     if member.model_override and not member.model_override.startswith("provider/"):
         await ensure_usable_env_override(runtime.settings, member.model_override)
     registry = await skill_registry(runtime, member.project_id)
@@ -217,12 +217,12 @@ def _project_skills(
 async def _admit_root(
     request: Request,
     runtime: Runtime,
-    session: store.Session,
+    session: models.Session,
     prompt: str,
     selected: tuple[UUID, ...],
     threads: tuple[UUID, ...],
     admit: Callable[[dict], None],
-) -> store.Run:
+) -> models.Run:
     if selected or threads:
         async with runtime.sessionmaker() as db:
             await project_store.require_versions(db, session.project_id, list(selected))
@@ -234,22 +234,22 @@ async def _admit_root(
 
 async def _acquire_root(
     runtime: Runtime, session_id: UUID, prompt: str, admit: Callable[[dict], None]
-) -> store.Run:
+) -> models.Run:
     sessionmaker = runtime.sessionmaker
     reaped = False
     while True:
         try:
-            return await store.start_run(sessionmaker, session_id, prompt, admit)
-        except store.TurnConflictError as error:
+            return await sessions.start_run(sessionmaker, session_id, prompt, admit)
+        except models.TurnConflictError as error:
             # Try once more after ending a turn whose worker is gone.
-            if reaped or not await store.reap_stale_runs(
+            if reaped or not await sessions.reap_stale_runs(
                 sessionmaker, runtime.settings.stale_run_timeout_seconds, session_id=session_id
             ):
                 raise HTTPException(409, "Session already has a running turn") from error
             reaped = True
         except IntegrityError:
             # Resolve a deletion that raced the existence check.
-            await store.get_session_or_raise(sessionmaker, session_id)
+            await sessions.get_session_or_raise(sessionmaker, session_id)
             raise
 
 
@@ -333,7 +333,7 @@ async def chat(viewer: Annotated[Viewer, Depends(_start_run)]) -> AsyncIterator[
 
 @router.get("/{session_id}/runs/active")
 async def active_run(session_id: UUID, runtime: RuntimeDep) -> dict | None:
-    await store.get_session_or_raise(runtime.sessionmaker, session_id)
+    await sessions.get_session_or_raise(runtime.sessionmaker, session_id)
     for live in runtime.active_runs.values():
         if live.turn.session_id == session_id:
             return {"run_id": str(live.turn.run_id), "prompt": live.turn.prompt}
@@ -341,7 +341,7 @@ async def active_run(session_id: UUID, runtime: RuntimeDep) -> dict | None:
 
 
 async def _lookup(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> LiveRun | None:
-    await store.get_session_or_raise(runtime.sessionmaker, session_id)
+    await sessions.get_session_or_raise(runtime.sessionmaker, session_id)
     live = runtime.active_runs.get(run_id)
     return live if live and live.turn.session_id == session_id else None
 

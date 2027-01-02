@@ -7,8 +7,8 @@ from typing import Any
 
 from mlflow.entities import LiveSpan
 
-from fleet_rlm import db as store
 from fleet_rlm.config import Settings
+from fleet_rlm.db import models
 from fleet_rlm.llm.access import open_decision_lm
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills.registry import pinned_skills_for_request
@@ -71,7 +71,7 @@ async def route_turn_skills(
     effective: Settings,
     turn: Turn,
     prior_turns: list[dict[str, str]],
-    files: list[store.File],
+    files: list[models.File],
     selected_inputs: Sequence[dict] = (),
     state: dict[str, Any] | None = None,
 ) -> SkillSelection:

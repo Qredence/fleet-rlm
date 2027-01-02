@@ -24,8 +24,8 @@ from support.workspace import OfflineStore
 from typer.testing import CliRunner
 
 from fleet_rlm import cli, maintenance, onboarding
-from fleet_rlm import db as store
 from fleet_rlm.config import Settings, image_name
+from fleet_rlm.db import models, sessions
 from fleet_rlm.llm import gateway
 from fleet_rlm.maintenance import resume_session_deletes
 from fleet_rlm.runtime import Services
@@ -306,16 +306,16 @@ def test_optimize_shows_the_score_and_the_cases_that_matter(
 
 async def test_resuming_session_deletes_sweeps_once_after_the_pass(settings, monkeypatch):
     db = OfflineStore()
-    marked = [store.Session(id=uuid4(), deleting=True) for _ in range(2)]
+    marked = [models.Session(id=uuid4(), deleting=True) for _ in range(2)]
     db.sessions.update((session.id, session) for session in marked)
-    monkeypatch.setattr(store, "list_deleting_sessions", AsyncMock(return_value=(marked, 2)))
+    monkeypatch.setattr(sessions, "list_deleting_sessions", AsyncMock(return_value=(marked, 2)))
 
     async def unused_objects(*_args):
         assert all(session.id not in db.sessions for session in marked)
         return []
 
     scan = AsyncMock(side_effect=unused_objects)
-    monkeypatch.setattr(store, "delete_unused_objects", scan)
+    monkeypatch.setattr(sessions, "delete_unused_objects", scan)
     runtime = Services(settings, db, SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
 
     report = await resume_session_deletes(runtime, limit=2)
@@ -327,9 +327,9 @@ async def test_resuming_session_deletes_sweeps_once_after_the_pass(settings, mon
 async def test_resuming_session_deletes_sweeps_incomplete_cleanup_with_no_marked_rows(
     settings, monkeypatch
 ):
-    monkeypatch.setattr(store, "list_deleting_sessions", AsyncMock(return_value=([], 0)))
+    monkeypatch.setattr(sessions, "list_deleting_sessions", AsyncMock(return_value=([], 0)))
     scan = AsyncMock(return_value=["objects/left-by-interrupted-delete"])
-    monkeypatch.setattr(store, "delete_unused_objects", scan)
+    monkeypatch.setattr(sessions, "delete_unused_objects", scan)
     storage = AsyncMock()
     runtime = Services(settings, OfflineStore(), SimpleNamespace(), storage)  # type: ignore[arg-type]
 
@@ -343,8 +343,8 @@ async def test_resuming_session_deletes_sweeps_incomplete_cleanup_with_no_marked
 async def test_resuming_session_deletes_sweeps_when_an_unexpected_error_stops_it(
     settings, monkeypatch
 ):
-    marked = [store.Session(id=uuid4(), deleting=True) for _ in range(2)]
-    monkeypatch.setattr(store, "list_deleting_sessions", AsyncMock(return_value=(marked, 2)))
+    marked = [models.Session(id=uuid4(), deleting=True) for _ in range(2)]
+    monkeypatch.setattr(sessions, "list_deleting_sessions", AsyncMock(return_value=(marked, 2)))
     release = AsyncMock(side_effect=[True, SQLAlchemyError("connection lost")])
     monkeypatch.setattr(maintenance, "release_deleting_session", release)
     sweep = AsyncMock(return_value=True)
@@ -358,8 +358,10 @@ async def test_resuming_session_deletes_sweeps_when_an_unexpected_error_stops_it
 
 
 async def test_resuming_session_deletes_reports_a_sweep_that_did_not_finish(settings, monkeypatch):
-    monkeypatch.setattr(store, "list_deleting_sessions", AsyncMock(return_value=([], 0)))
-    monkeypatch.setattr(store, "delete_unused_objects", AsyncMock(return_value=["objects/unused"]))
+    monkeypatch.setattr(sessions, "list_deleting_sessions", AsyncMock(return_value=([], 0)))
+    monkeypatch.setattr(
+        sessions, "delete_unused_objects", AsyncMock(return_value=["objects/unused"])
+    )
     storage = AsyncMock()
     storage.delete.side_effect = StorageError("storage down")
     runtime = Services(settings, OfflineStore(), SimpleNamespace(), storage)  # type: ignore[arg-type]

@@ -12,10 +12,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from fleet_rlm import db as store
 from fleet_rlm.api.deps import DbDep, RuntimeDep, skill_registry
 from fleet_rlm.api.files import read_workspace_file, workspace_file
 from fleet_rlm.config import Settings
+from fleet_rlm.db import knowledge, models
 from fleet_rlm.db.core import lock_session
 from fleet_rlm.db.projects import lock_active_project, lock_member
 from fleet_rlm.llm.access import effective_settings, open_decision_lm, open_sub_lm
@@ -34,9 +34,9 @@ class MemoryView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    kind: store.MemoryKind
-    scope: store.MemoryScope
-    suggested_scope: store.MemoryScope | None
+    kind: models.MemoryKind
+    scope: models.MemoryScope
+    suggested_scope: models.MemoryScope | None
     origin_session_id: UUID | None
     origin_run_id: UUID | None
     # Its project, or the project of the thread it came from.
@@ -55,9 +55,9 @@ class MemoryView(BaseModel):
 class MemoryEdit(BaseModel):
     content: str | None = Field(default=None, min_length=1)
     approved: bool | None = None
-    scope: store.MemoryScope | None = None
+    scope: models.MemoryScope | None = None
     expected_content: str | None = None
-    expected_scope: store.MemoryScope | None = None
+    expected_scope: models.MemoryScope | None = None
 
 
 class TurnSource(BaseModel):
@@ -76,8 +76,8 @@ class MemoryQuery(BaseModel):
     limit: int = Field(default=100, ge=1, le=500)
     memory_id: UUID | None = None
     q: str = Field(default="", max_length=200)
-    kind: store.MemoryKind | None = None
-    scope: store.MemoryScope | None = None
+    kind: models.MemoryKind | None = None
+    scope: models.MemoryScope | None = None
     before_id: UUID | None = None
 
 
@@ -89,7 +89,7 @@ async def list_memories(
     term = query.q.strip()
     if term and query.before_id is not None:
         raise HTTPException(422, "Search results cannot be paged with before_id")
-    memories = await store.list_memories(
+    memories = await knowledge.list_memories(
         db,
         session_id=query.session_id,
         project_id=query.project_id,
@@ -104,7 +104,7 @@ async def list_memories(
     return await _memory_views(db, memories)
 
 
-async def _memory_views(db: AsyncSession, memories: list[store.Memory]) -> list[MemoryView]:
+async def _memory_views(db: AsyncSession, memories: list[models.Memory]) -> list[MemoryView]:
     sources = {
         memory.origin_session_id
         for memory in memories
@@ -112,8 +112,8 @@ async def _memory_views(db: AsyncSession, memories: list[store.Memory]) -> list[
         and memory.project_id is None
         and memory.origin_project_id is None
     }
-    members = select(store.Session.id, store.Session.project_id).where(
-        store.Session.id.in_(sources)
+    members = select(models.Session.id, models.Session.project_id).where(
+        models.Session.id.in_(sources)
     )
     projects = {row.id: row.project_id for row in await db.execute(members)} if sources else {}
     return [
@@ -130,7 +130,7 @@ async def _memory_views(db: AsyncSession, memories: list[store.Memory]) -> list[
     ]
 
 
-async def _origin_project_id(db: AsyncSession, memory: store.Memory) -> UUID | None:
+async def _origin_project_id(db: AsyncSession, memory: models.Memory) -> UUID | None:
     if memory.project_id is not None:
         return memory.project_id
     if memory.origin_project_id is not None:
@@ -138,12 +138,12 @@ async def _origin_project_id(db: AsyncSession, memory: store.Memory) -> UUID | N
     if memory.origin_session_id is None:
         return None
     return await db.scalar(
-        select(store.Session.project_id).where(store.Session.id == memory.origin_session_id)
+        select(models.Session.project_id).where(models.Session.id == memory.origin_session_id)
     )
 
 
 def _set_memory_scope(
-    memory: store.Memory, scope: store.MemoryScope, target_project_id: UUID | None
+    memory: models.Memory, scope: models.MemoryScope, target_project_id: UUID | None
 ) -> None:
     """Apply a reviewer-chosen scope to a fact (project|global) or procedure."""
     if memory.kind == "fact":
@@ -164,8 +164,8 @@ def _set_memory_scope(
     memory.session_id = memory.origin_session_id if scope == "session" else None
 
 
-async def _lock_session_memory_for_edit(db: AsyncSession, memory_id: UUID) -> store.Memory:
-    unlocked = await db.get(store.Memory, memory_id)
+async def _lock_session_memory_for_edit(db: AsyncSession, memory_id: UUID) -> models.Memory:
+    unlocked = await db.get(models.Memory, memory_id)
     if unlocked is None:
         raise HTTPException(404, "Memory not found")
     origin_session_id = unlocked.origin_session_id
@@ -174,9 +174,9 @@ async def _lock_session_memory_for_edit(db: AsyncSession, memory_id: UUID) -> st
     # Always lock Session before Memory to match release_deleting_session cascade order.
     try:
         await lock_session(db, origin_session_id)
-    except store.SessionNotFoundError as error:
+    except models.SessionNotFoundError as error:
         raise HTTPException(422, "The thread this memory came from was deleted") from error
-    memory = await db.get(store.Memory, memory_id, with_for_update=True, populate_existing=True)
+    memory = await db.get(models.Memory, memory_id, with_for_update=True, populate_existing=True)
     if memory is None:
         raise HTTPException(404, "Memory not found")
     if memory.origin_session_id != origin_session_id:
@@ -186,8 +186,8 @@ async def _lock_session_memory_for_edit(db: AsyncSession, memory_id: UUID) -> st
 
 async def _lock_project_memory_for_edit(
     db: AsyncSession, memory_id: UUID
-) -> tuple[store.Memory, UUID]:
-    unlocked = await db.get(store.Memory, memory_id)
+) -> tuple[models.Memory, UUID]:
+    unlocked = await db.get(models.Memory, memory_id)
     if unlocked is None:
         raise HTTPException(404, "Memory not found")
     target_project_id = await _origin_project_id(db, unlocked)
@@ -195,7 +195,7 @@ async def _lock_project_memory_for_edit(
         raise HTTPException(422, "The thread this memory came from was deleted")
     # Always lock Project before Memory to match save_or_update_memory and edit_project.
     await lock_active_project(db, target_project_id)
-    memory = await db.get(store.Memory, memory_id, with_for_update=True, populate_existing=True)
+    memory = await db.get(models.Memory, memory_id, with_for_update=True, populate_existing=True)
     if memory is None:
         raise HTTPException(404, "Memory not found")
     if await _origin_project_id(db, memory) != target_project_id:
@@ -204,19 +204,19 @@ async def _lock_project_memory_for_edit(
 
 
 async def _lock_memory_for_edit(
-    db: AsyncSession, memory_id: UUID, scope: store.MemoryScope | None
-) -> tuple[store.Memory, UUID | None]:
+    db: AsyncSession, memory_id: UUID, scope: models.MemoryScope | None
+) -> tuple[models.Memory, UUID | None]:
     if scope == "project":
         return await _lock_project_memory_for_edit(db, memory_id)
     if scope == "session":
         return await _lock_session_memory_for_edit(db, memory_id), None
-    memory = await db.get(store.Memory, memory_id, with_for_update=True)
+    memory = await db.get(models.Memory, memory_id, with_for_update=True)
     if memory is None:
         raise HTTPException(404, "Memory not found")
     return memory, None
 
 
-def _check_expected_memory(memory: store.Memory, payload: MemoryEdit) -> None:
+def _check_expected_memory(memory: models.Memory, payload: MemoryEdit) -> None:
     if payload.expected_content is not None and memories_api.memory_fact(
         memory.content
     ) != memories_api.memory_fact(payload.expected_content):
@@ -260,7 +260,7 @@ async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> Memory
 @memories_router.delete("/{memory_id}", status_code=204)
 async def delete_memory(memory_id: UUID, db: DbDep) -> None:
     async with db.begin():
-        memory = await db.get(store.Memory, memory_id)
+        memory = await db.get(models.Memory, memory_id)
         if memory is None:
             raise HTTPException(404, "Memory not found")
         await db.delete(memory)
@@ -271,7 +271,7 @@ async def _suggest_procedure_scope(
     effective: Settings,
     run_id: UUID,
     draft: memories_api.ProcedureDraft,
-) -> store.MemoryScope:
+) -> models.MemoryScope:
     try:
         async with asyncio.timeout(5), open_decision_lm(runtime, effective) as decision_lm:
             return await memories_api.recommend_procedure_scope(draft, lm=decision_lm)
@@ -286,10 +286,10 @@ async def _run_refinement(
     runtime: Runtime,
     effective: Settings,
     turn: TurnSource,
-    run: store.Run,
+    run: models.Run,
     skills: list[str],
     observations: dict[str, Any],
-) -> tuple[memories_api.ProcedureDraft, store.MemoryScope] | None:
+) -> tuple[memories_api.ProcedureDraft, models.MemoryScope] | None:
     tags = {"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "memory_refine"}
     with root_trace(
         runtime.settings,
@@ -328,7 +328,7 @@ async def _run_refinement(
 async def refine_turn(turn: TurnSource, runtime: RuntimeDep) -> RefineTurnView:
     """Learn a procedure from a completed turn."""
     async with runtime.sessionmaker() as db:
-        source = await store.get_turn_for_refinement(db, turn.session_id, turn.run_id)
+        source = await knowledge.get_turn_for_refinement(db, turn.session_id, turn.run_id)
         if source is None:
             raise HTTPException(404, "Turn not found")
         run, existing = source
@@ -352,7 +352,7 @@ async def refine_turn(turn: TurnSource, runtime: RuntimeDep) -> RefineTurnView:
         return RefineTurnView(memory=None)
     draft, suggested_scope = refined
     async with runtime.sessionmaker.begin() as db:
-        memory = await store.save_turn_memory(
+        memory = await knowledge.save_turn_memory(
             db,
             turn.session_id,
             turn.run_id,
@@ -431,8 +431,8 @@ async def install_skill(payload: SkillInstall, runtime: RuntimeDep) -> SkillView
         async with runtime.sessionmaker.begin() as db:
             member = await lock_member(db, payload.session_id)
             target_project_id = member.project_id if payload.scope == "project" else None
-            await store.install_skill(db, skill.name, content, target_project_id)
-    except store.SkillConflictError as error:
+            await knowledge.install_skill(db, skill.name, content, target_project_id)
+    except models.SkillConflictError as error:
         raise HTTPException(409, str(error)) from error
     return SkillView.model_validate(skill)
 
@@ -441,8 +441,8 @@ async def install_skill(payload: SkillInstall, runtime: RuntimeDep) -> SkillView
 async def remove_global_skill(name: str, runtime: RuntimeDep) -> None:
     try:
         async with runtime.sessionmaker.begin() as db:
-            deleted = await store.delete_global_skill(db, name)
-    except store.SkillConflictError as error:
+            deleted = await knowledge.delete_global_skill(db, name)
+    except models.SkillConflictError as error:
         raise HTTPException(409, str(error)) from error
     if not deleted:
         raise HTTPException(404, "Global Skill not found")

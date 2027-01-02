@@ -19,7 +19,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from fleet_rlm import db as store
 from fleet_rlm.config import (
     ExecTimeoutSeconds,
     HistoryMaxChars,
@@ -31,6 +30,7 @@ from fleet_rlm.config import (
     RlmMaxOutputChars,
     Settings,
 )
+from fleet_rlm.db import knowledge, models
 from fleet_rlm.llm import gateway, resolution
 from fleet_rlm.llm.access import (
     ChatModelRole,
@@ -65,7 +65,7 @@ DbDep = Annotated[AsyncSession, Depends(get_db, scope="function")]
 async def skill_registry(runtime: Runtime, project_id: UUID | None = None) -> SkillRegistry:
     """Bundled skills plus the installed skills that every worker reads from Postgres."""
     async with runtime.sessionmaker() as db:
-        documents = await store.list_installed_skills(db, project_id)
+        documents = await knowledge.list_installed_skills(db, project_id)
     return await asyncio.to_thread(runtime.skills.with_installed, documents)
 
 
@@ -114,23 +114,23 @@ DisplayName = Annotated[str, AfterValidator(display_name)]
 OptionalText = Annotated[str | None, AfterValidator(lambda value: (value or "").strip() or None)]
 
 
-async def require_session(db: AsyncSession, session_id: UUID) -> store.Session:
+async def require_session(db: AsyncSession, session_id: UUID) -> models.Session:
     session = await db.scalar(
-        select(store.Session).where(
-            store.Session.id == session_id,
-            store.Session.deleting.is_(False),
+        select(models.Session).where(
+            models.Session.id == session_id,
+            models.Session.deleting.is_(False),
         )
     )
     if session is None:
-        raise store.SessionNotFoundError(session_id)
+        raise models.SessionNotFoundError(session_id)
     return session
 
 
-async def require_idle(db: AsyncSession, session: store.Session) -> None:
+async def require_idle(db: AsyncSession, session: models.Session) -> None:
     if await db.scalar(
-        select(store.Run.id).where(
-            store.Run.session_id == session.id,
-            store.Run.status == "running",
+        select(models.Run.id).where(
+            models.Run.session_id == session.id,
+            models.Run.status == "running",
         )
     ):
         raise HTTPException(409, "Session already has a running turn")
@@ -327,7 +327,7 @@ async def env_chat_models(
     return entries
 
 
-def _ensure_provider_chat_model(provider: store.LLMProvider, name: str) -> None:
+def _ensure_provider_chat_model(provider: models.LLMProvider, name: str) -> None:
     if provider.dialect == "typesafe":
         raise ValueError("Select a chat model. TypeSafe models only make decisions")
     if provider.dialect == "neon_ai_gateway":

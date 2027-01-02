@@ -21,8 +21,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import undefer
 
-from fleet_rlm import db as store
 from fleet_rlm.config import ARTIFACT_LIMITS, LM_LIMITS, RLM_LIMITS, Settings, scrub_secrets
+from fleet_rlm.db import knowledge, models, optimize, providers
 from fleet_rlm.llm import factory, gateway, resolution
 from fleet_rlm.optimize import datasets as optimize_datasets
 from fleet_rlm.optimize.specs import BUILTIN as BUILTIN
@@ -112,7 +112,7 @@ def model_role(program: ProgramName) -> ModelRole:
     return _ROLES[program][0]
 
 
-def _validate_provider_role(provider: store.LLMProvider, role: ModelRole, model_name: str) -> None:
+def _validate_provider_role(provider: models.LLMProvider, role: ModelRole, model_name: str) -> None:
     if role == "decision_model":
         if provider.dialect == "typesafe" and resolution.is_valid_decision_model_name(model_name):
             return
@@ -133,7 +133,7 @@ def _validate_provider_role(provider: store.LLMProvider, role: ModelRole, model_
 
 
 async def start(
-    db: store.SessionFactory,
+    db: models.SessionFactory,
     settings: Settings,
     request: Request,
     *,
@@ -147,17 +147,17 @@ async def start(
         settings = settings.model_copy(update={primary_role: request.model})
     async with db() as session:
         version = await session.scalar(
-            select(store.OptimizationRun)
-            .where(store.OptimizationRun.active, store.OptimizationRun.program == request.program)
-            .options(undefer(store.OptimizationRun.state))
+            select(models.OptimizationRun)
+            .where(models.OptimizationRun.active, models.OptimizationRun.program == request.program)
+            .options(undefer(models.OptimizationRun.state))
         )
         installed = (
-            [] if request.program == "memory" else await store.list_installed_skills(session)
+            [] if request.program == "memory" else await knowledge.list_installed_skills(session)
         )
         registered = {}
         for role in _ROLES[request.program]:
-            if provider_id := store.model_provider_id(getattr(settings, role)):
-                registered[role] = await session.get(store.LLMProvider, provider_id)
+            if provider_id := providers.model_provider_id(getattr(settings, role)):
+                registered[role] = await session.get(models.LLMProvider, provider_id)
         job = Job(
             **dict(request),
             state=version.state if version else None,
@@ -183,7 +183,7 @@ async def start(
                 role,
                 allow_floating_expansion=(request.kind != "optimize"),
             )
-    run = store.OptimizationRun(
+    run = models.OptimizationRun(
         program=request.program,
         kind=request.kind,
         dataset=request.dataset,
@@ -194,7 +194,7 @@ async def start(
         | ({"budget": request.budget} if request.kind == "optimize" else {}),
     )
     async with db.begin() as session:
-        return await store.start_optimization(session, run), job
+        return await optimize.start_optimization(session, run), job
 
 
 def _worker_settings(settings: Settings, program: ProgramName) -> dict[str, Any]:
@@ -246,7 +246,7 @@ class _Report:
 
     def outcome(
         self, code: int | None, secrets: Sequence[str]
-    ) -> tuple[store.TerminalStatus, dict[str, Any]]:
+    ) -> tuple[models.TerminalStatus, dict[str, Any]]:
         if code == 130:
             return "cancelled", {}
         if code == 0 and self.result is not None:
@@ -259,7 +259,7 @@ class _Report:
 
 
 async def supervise(
-    db: store.SessionFactory,
+    db: models.SessionFactory,
     settings: Settings,
     run_id: UUID,
     job: Job,
@@ -268,7 +268,7 @@ async def supervise(
     """Run the worker to its end. Cancelling the run, or this task, stops the worker."""
     secrets = factory.optimizer_secrets(settings, job.providers)
     report = _Report(watch)
-    status: store.TerminalStatus = "cancelled"
+    status: models.TerminalStatus = "cancelled"
     outcome: dict[str, Any] = {}
     try:
         code = await _work(db, run_id, job, report)
@@ -278,10 +278,10 @@ async def supervise(
         status, outcome = "failed", {"error": scrub_secrets(str(error), secrets)[:500]}
     finally:
         async with db.begin() as session:
-            await store.finish_optimization(session, run_id, status, **outcome)
+            await optimize.finish_optimization(session, run_id, status, **outcome)
 
 
-async def _work(db: store.SessionFactory, run_id: UUID, job: Job, report: _Report) -> int | None:
+async def _work(db: models.SessionFactory, run_id: UUID, job: Job, report: _Report) -> int | None:
     # The worker starts in an empty folder, so it cannot read the server's .env file.
     with TemporaryDirectory(prefix="fleet-optimize-") as folder:
         worker = await asyncio.create_subprocess_exec(
@@ -326,14 +326,16 @@ async def _each_line(stream: asyncio.StreamReader, use: Callable[[bytes], object
 
 
 async def _heartbeat(
-    db: store.SessionFactory, run_id: UUID, worker: asyncio.subprocess.Process, report: _Report
+    db: models.SessionFactory, run_id: UUID, worker: asyncio.subprocess.Process, report: _Report
 ) -> None:
     running = True
     while running:
         await asyncio.sleep(_HEARTBEAT_SECONDS)
         try:
             async with db.begin() as session:
-                running = await store.save_optimization_progress(session, run_id, report.progress)
+                running = await optimize.save_optimization_progress(
+                    session, run_id, report.progress
+                )
         except SQLAlchemyError as error:
             _LOG.warning("Could not save optimizer progress (%s)", type(error).__name__)
     await _stop(worker)

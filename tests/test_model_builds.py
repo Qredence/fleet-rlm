@@ -12,8 +12,8 @@ from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from support.workspace import MemoryProviders, public_address
 
-from fleet_rlm import db
 from fleet_rlm.config import Settings
+from fleet_rlm.db import knowledge, optimize, providers
 from fleet_rlm.llm import access as model_access
 from fleet_rlm.llm import catalog, credentials, factory, resolution
 from fleet_rlm.optimize import jobs as optimize_runs
@@ -89,9 +89,9 @@ def saved(monkeypatch):
     async def claimed(_session, _run):
         return uuid4()
 
-    monkeypatch.setattr(db, "get_llm_provider", store.get)
-    monkeypatch.setattr(db, "list_installed_skills", none_installed)
-    monkeypatch.setattr(db, "start_optimization", claimed)
+    monkeypatch.setattr(providers, "get_llm_provider", store.get)
+    monkeypatch.setattr(knowledge, "list_installed_skills", none_installed)
+    monkeypatch.setattr(optimize, "start_optimization", claimed)
     monkeypatch.setattr(catalog.socket, "getaddrinfo", public_address)
     return store
 
@@ -180,7 +180,7 @@ async def _optimizer_models(settings, store) -> dict:
 @pytest.mark.parametrize("program", ["memory", "skills", "agent"])
 async def test_optimizer_reads_installed_skills_only_when_used(program, saved, monkeypatch):
     installed = AsyncMock(return_value=[b"skill"])
-    monkeypatch.setattr(db, "list_installed_skills", installed)
+    monkeypatch.setattr(knowledge, "list_installed_skills", installed)
     request = optimize_runs.Request(program=program, kind="evaluate", rows=[])
     settings = _settings(**SOURCES["env"])
     _, job = await optimize_runs.start(_database(saved.rows), settings, request)

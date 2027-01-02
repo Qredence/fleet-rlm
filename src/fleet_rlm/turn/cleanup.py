@@ -5,7 +5,7 @@ from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from fleet_rlm import db as store
+from fleet_rlm.db import models, sessions
 from fleet_rlm.runtime import Services
 from fleet_rlm.sandbox.daytona import delete_pending_sandbox, delete_sandbox_by_id
 from fleet_rlm.storage import StorageError
@@ -31,7 +31,7 @@ async def release_deleting_session(
     if pending_name:
         await delete_pending_sandbox(runtime.daytona, runtime.settings, pending_name)
     async with runtime.sessionmaker() as db, db.begin():
-        session = await db.get(store.Session, session_id, with_for_update=True)
+        session = await db.get(models.Session, session_id, with_for_update=True)
         if session is None or not session.deleting:
             return False
         await db.delete(session)
@@ -48,7 +48,7 @@ async def sweep_objects(runtime: Services) -> bool:
     try:
         while True:
             async with runtime.sessionmaker.begin() as db:
-                keys = await store.delete_unused_objects(db, _SWEEP_OBJECTS)
+                keys = await sessions.delete_unused_objects(db, _SWEEP_OBJECTS)
                 if keys:
                     await runtime.storage.delete(keys)
             if len(keys) < _SWEEP_OBJECTS:

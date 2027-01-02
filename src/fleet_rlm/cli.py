@@ -24,12 +24,13 @@ from rich_toolkit import RichToolkit
 
 from fleet_rlm import onboarding
 from fleet_rlm.config import Settings, image_name
+from fleet_rlm.db import core, models, providers
 from fleet_rlm.llm import resolution
 from fleet_rlm.onboarding import ENV_FILE, toolkit, write_env
 from fleet_rlm.resources import bundled
 
 if TYPE_CHECKING:
-    from fleet_rlm.db import OptimizationRun
+    from fleet_rlm.db.models import OptimizationRun
     from fleet_rlm.optimize.jobs import Request
 
 PYPI_URL = "https://pypi.org/pypi/fleet-rlm/json"
@@ -194,7 +195,7 @@ def _migrate(tk: RichToolkit) -> None:
     from alembic import command
     from alembic.config import Config
 
-    from fleet_rlm.db import alembic_config_path
+    from fleet_rlm.db.core import alembic_config_path
 
     with tk.progress("Applying database migrations…", tag="migrate") as progress:
         try:
@@ -353,7 +354,7 @@ def optimize(
     model: Annotated[str | None, typer.Option(help="Use this model instead of yours")] = None,
 ) -> None:
     """Score or improve a program with DSPy."""
-    from fleet_rlm.db import OptimizationBusyError
+    from fleet_rlm.db.models import OptimizationBusyError
     from fleet_rlm.optimize.datasets import read_dataset
     from fleet_rlm.optimize.jobs import BUILTIN, Request, builtin_rows
 
@@ -384,26 +385,25 @@ async def _optimize(
 ) -> OptimizationRun:
     from sqlalchemy.orm import undefer
 
-    from fleet_rlm import db as store
     from fleet_rlm.optimize import jobs as optimize_runs
 
     def show(progress: dict[str, Any]) -> None:
         total = f" of {progress['total']}" if progress["total"] else ""
         log(f"{progress['stage']}: {progress['cases']}{total} cases")
 
-    engine, db = store.create_db(settings)
+    engine, db = core.create_db(settings)
     try:
-        await store.check_schema_revision(engine)
+        await core.check_schema_revision(engine)
         effective = resolution.merge_settings(
-            settings, await store.get_workspace_settings_overrides(db)
+            settings, await providers.get_workspace_settings_overrides(db)
         )
         run_id, job = await optimize_runs.start(db, effective, request, base_settings=settings)
         await optimize_runs.supervise(db, effective, run_id, job, show)
         async with db() as session:
             return await session.get_one(
-                store.OptimizationRun,
+                models.OptimizationRun,
                 run_id,
-                options=[undefer(store.OptimizationRun.cases)],
+                options=[undefer(models.OptimizationRun.cases)],
             )
     finally:
         await engine.dispose()

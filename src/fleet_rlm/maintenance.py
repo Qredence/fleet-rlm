@@ -9,8 +9,9 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from typing import Any
 
-from fleet_rlm import db as store
 from fleet_rlm.config import Settings
+from fleet_rlm.db import core
+from fleet_rlm.db import sessions as db_sessions
 from fleet_rlm.runtime import Services
 from fleet_rlm.sandbox.daytona import DaytonaError, SandboxStartupError, make_daytona_client
 from fleet_rlm.storage import ObjectStorage
@@ -36,7 +37,7 @@ async def resume_session_deletes(runtime: Services, limit: int) -> DeleteReport:
     A provider failure leaves that session marked deleting for a later pass. The pass ends
     with one sweep of all unused objects, even if an unexpected error stops it early.
     """
-    sessions, total = await store.list_deleting_sessions(runtime.sessionmaker, limit)
+    sessions, total = await db_sessions.list_deleting_sessions(runtime.sessionmaker, limit)
     report = DeleteReport(deferred=total - len(sessions))
     try:
         for session in sessions:
@@ -59,9 +60,9 @@ async def resume_session_deletes(runtime: Services, limit: int) -> DeleteReport:
 
 
 async def delete_command(settings: Settings, limit: int) -> tuple[bool, dict[str, Any]]:
-    engine, sessionmaker = store.create_db(settings)
+    engine, sessionmaker = core.create_db(settings)
     try:
-        await store.check_schema_revision(engine)
+        await core.check_schema_revision(engine)
         with closing(ObjectStorage(settings)) as storage:
             async with make_daytona_client(settings) as daytona:
                 runtime = Services(settings, sessionmaker, daytona, storage)

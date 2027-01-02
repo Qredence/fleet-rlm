@@ -23,8 +23,9 @@ from mlflow.entities import SpanStatusCode
 from pydantic import SecretStr
 from support.workspace import PAYLOAD, OfflineStorage, OfflineStore
 
-from fleet_rlm import db, tracing
+from fleet_rlm import tracing
 from fleet_rlm.api import application as api
+from fleet_rlm.db import core, knowledge, models, sessions
 from fleet_rlm.llm import factory, resolution
 from fleet_rlm.memory import module as memories_api
 from fleet_rlm.rlm import agent
@@ -303,10 +304,10 @@ def patch_lifespan(monkeypatch, lifespan_settings) -> SimpleNamespace:
         yield SimpleNamespace(v2=SimpleNamespace())
 
     monkeypatch.setattr(api, "Settings", lambda: lifespan_settings)
-    monkeypatch.setattr(db, "create_db", lambda _settings: (engine, OfflineStore()))
-    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
-    monkeypatch.setattr(db, "reap_stale_runs", AsyncMock(return_value=0))
-    monkeypatch.setattr(db, "delete_unused_objects", AsyncMock(return_value=[]))
+    monkeypatch.setattr(core, "create_db", lambda _settings: (engine, OfflineStore()))
+    monkeypatch.setattr(core, "check_schema_revision", AsyncMock())
+    monkeypatch.setattr(sessions, "reap_stale_runs", AsyncMock(return_value=0))
+    monkeypatch.setattr(sessions, "delete_unused_objects", AsyncMock(return_value=[]))
     monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
     monkeypatch.setattr(api, "make_daytona_client", daytona_client)
     return engine
@@ -626,7 +627,7 @@ async def test_refine_turn_uses_redacted_mlflow_trace_and_disables_history(
     inline_media = "inline-refine-base64-marker"
     run_id = uuid4()
     session_id = offline.store.session_id
-    run = db.Run(
+    run = models.Run(
         id=run_id,
         status="completed",
         prompt=f"Inspect {canary} data:image/png;base64,{inline_media}",
@@ -640,10 +641,10 @@ async def test_refine_turn_uses_redacted_mlflow_trace_and_disables_history(
         ],
     )
     lookup = AsyncMock(return_value=(run, None))
-    monkeypatch.setattr(db, "get_turn_for_refinement", lookup)
+    monkeypatch.setattr(knowledge, "get_turn_for_refinement", lookup)
 
     async def save(_db, sid, source_id, **fields):
-        record = db.Memory(
+        record = models.Memory(
             id=uuid4(),
             kind="procedure",
             scope="session",
@@ -656,7 +657,7 @@ async def test_refine_turn_uses_redacted_mlflow_trace_and_disables_history(
         offline.store.add(record)
         return record
 
-    monkeypatch.setattr(db, "save_turn_memory", AsyncMock(side_effect=save))
+    monkeypatch.setattr(knowledge, "save_turn_memory", AsyncMock(side_effect=save))
     sub_lm = DummyLM(
         [
             {
@@ -754,7 +755,7 @@ async def test_refine_turn_records_cancelled_trace_outcome_and_propagates(
 ):
     run_id = uuid4()
     session_id = offline.store.session_id
-    run = db.Run(
+    run = models.Run(
         id=run_id,
         status="completed",
         prompt="Summarize CSV",
@@ -767,7 +768,7 @@ async def test_refine_turn_records_cancelled_trace_outcome_and_propagates(
             },
         ],
     )
-    monkeypatch.setattr(db, "get_turn_for_refinement", AsyncMock(return_value=(run, None)))
+    monkeypatch.setattr(knowledge, "get_turn_for_refinement", AsyncMock(return_value=(run, None)))
     monkeypatch.setattr(
         memories_api, "refine_turn", AsyncMock(side_effect=asyncio.CancelledError())
     )

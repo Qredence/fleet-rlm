@@ -5,7 +5,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
 from fleet_rlm.config import Settings
-from fleet_rlm.db import Base
+from fleet_rlm.db.models import Base
 
 
 def run_migrations() -> None:
