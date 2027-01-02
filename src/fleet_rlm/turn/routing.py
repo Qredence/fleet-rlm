@@ -12,10 +12,10 @@ from fleet_rlm.activity import RunActivity
 from fleet_rlm.config import Settings
 from fleet_rlm.llm.access import open_decision_lm
 from fleet_rlm.runtime import Runtime
-from fleet_rlm.skills import (
+from fleet_rlm.skills.registry import pinned_skills_for_request
+from fleet_rlm.skills.router import (
     SkillSelection,
     build_selection,
-    pinned_skills_for_request,
     select_skills_async,
     unavailable_skill_selection,
 )

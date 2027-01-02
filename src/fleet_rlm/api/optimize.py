@@ -18,9 +18,9 @@ from fleet_rlm.api.dependencies import DbDep, DisplayName, RuntimeDep, skill_reg
 from fleet_rlm.config import Settings
 from fleet_rlm.llm import catalog, credentials, factory
 from fleet_rlm.llm.access import effective_settings, open_decision_lm
-from fleet_rlm.memory import memory_calibration_applies
+from fleet_rlm.memory.module import memory_calibration_applies
 from fleet_rlm.runtime import Runtime
-from fleet_rlm.skills import skill_calibration_applies
+from fleet_rlm.skills.router import skill_calibration_applies
 from fleet_rlm.tracing import experiment_link
 
 router = APIRouter(prefix="/optimize", tags=["optimize"])

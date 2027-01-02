@@ -12,13 +12,16 @@ import dspy
 from dspy.experimental import ReAnchor
 from dspy.teleprompt.gepa import InstructionProposer
 
-from fleet_rlm import datasets, memory, skills
+from fleet_rlm import datasets
 from fleet_rlm.config import Settings
 from fleet_rlm.evals import decision_value, memory_metric, rlm_metric, skill_metric, skill_sets
 from fleet_rlm.llm import factory
+from fleet_rlm.memory import module as memory
 from fleet_rlm.optimize.cases import AgentCase, AgentCases, Run, case_loop
 from fleet_rlm.optimize.specs import Job, ModelRole
 from fleet_rlm.resources import bundled
+from fleet_rlm.skills import registry as skills_registry
+from fleet_rlm.skills import router as skills_router
 
 THREADS = 8
 type Rows = Iterable[dict[str, Any]]
@@ -67,8 +70,8 @@ def _lm(job: Job, settings: Settings, role: ModelRole) -> dspy.LM:
     return factory.role_lm(job.providers[role], settings=settings, gate=(role == "decision_model"))
 
 
-def _registry(job: Job, settings: Settings) -> skills.SkillRegistry:
-    registry = skills.SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
+def _registry(job: Job, settings: Settings) -> skills_registry.SkillRegistry:
+    registry = skills_registry.SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
     return registry.with_installed(job.installed_skills)
 
 
@@ -123,7 +126,7 @@ def _agent_state(program: AgentCases) -> dict[str, Any]:
 
 
 def agent_cases(
-    rows: Rows, registry: skills.SkillRegistry
+    rows: Rows, registry: skills_registry.SkillRegistry
 ) -> tuple[list[dspy.Example], dict[str, AgentCase]]:
     """Read agent rows, and what each puts in its workspace."""
     known = registry.pin_names()
@@ -215,7 +218,7 @@ def _numbers(fields: Mapping[str, Mapping[str, Any]]) -> dict[str, float]:
 
 
 def skill_examples(
-    rows: Rows, registry: skills.SkillRegistry, settings: Settings
+    rows: Rows, registry: skills_registry.SkillRegistry, settings: Settings
 ) -> list[dspy.Example]:
     """Read skill rows, with the task formatted as chat formats it."""
     known = registry.label_names(settings)
@@ -230,7 +233,7 @@ def skill_examples(
         expected = list(dict.fromkeys([*labels.pinned, *primary, *labels.secondary]))
         examples.append(
             dspy.Example(
-                task=skills.format_selector_task(
+                task=skills_router.format_selector_task(
                     row.task,
                     prior_turns,
                     files=files,
@@ -265,7 +268,7 @@ def _skill_selector(job: Job, settings: Settings, on_case: Callable[[], object])
         on_case,
         examples=skill_examples(job.rows, registry, settings),
         strata=("needs_skill", "expected_skill"),
-        program=skills.build_skill_selector(available, job.state, decision_model=lm.model),
+        program=skills_router.build_skill_selector(available, job.state, decision_model=lm.model),
         parameters=lambda router: _numbers(router.threshold_parameters()),
         state=lambda router: router.calibration(lm.model).model_dump(),
         explain=_explain_skills,

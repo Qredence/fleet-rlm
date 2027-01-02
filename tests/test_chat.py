@@ -33,17 +33,19 @@ from support.models import BlockedModel, IdleInterpreter, PromptCapture
 from support.sandbox import LocalSandbox
 from support.workspace import PAYLOAD, OfflineStorage
 
-from fleet_rlm import api, db, skills, ui_stream
-from fleet_rlm import memory as memories_api
+from fleet_rlm import api, db, ui_stream
 from fleet_rlm.api import chat as chat_routes
 from fleet_rlm.api import dependencies
 from fleet_rlm.api import sessions as session_routes
 from fleet_rlm.config import Settings, scrub_secrets
 from fleet_rlm.llm import factory
+from fleet_rlm.memory import module as memories_api
 from fleet_rlm.rlm import agent
 from fleet_rlm.rlm import tools as tool_api
 from fleet_rlm.sandbox import daytona as daytona_host
 from fleet_rlm.sandbox import files as sandbox_files
+from fleet_rlm.skills import registry
+from fleet_rlm.skills import router as skills_router
 from fleet_rlm.storage import (
     ObjectStorage,
     StorageError,
@@ -1553,7 +1555,7 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     other_dir = tmp_path / "worker-b"
     other_dir.mkdir()
     worker_b = SimpleNamespace(
-        skills=skills.SkillRegistry.load(other_dir, fallback_to_bundled=True),
+        skills=registry.SkillRegistry.load(other_dir, fallback_to_bundled=True),
         sessionmaker=offline.store,
     )
     shared = (await dependencies.skill_registry(worker_b)).pin_names()["receipt-check"]
@@ -1581,7 +1583,7 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
             selected_skills=["receipt-check"], skill_scores={"receipt-check": 0.9}
         )
 
-    monkeypatch.setattr(skills.SkillRouter, "aforward", select_receipt)
+    monkeypatch.setattr(skills_router.SkillRouter, "aforward", select_receipt)
     monkeypatch.setattr(agent, "run_workspace_task", task)
     response = await offline.client.post(path, json={"messages": payload["messages"]})
     assert response.status_code == 200

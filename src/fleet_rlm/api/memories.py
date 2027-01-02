@@ -13,13 +13,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fleet_rlm import db as store
-from fleet_rlm import memory as memories_api
 from fleet_rlm.api.dependencies import DbDep, RuntimeDep
 from fleet_rlm.config import Settings
 from fleet_rlm.db.core import lock_session
 from fleet_rlm.db.projects import lock_active_project
 from fleet_rlm.llm.access import effective_settings, open_decision_lm, open_sub_lm
 from fleet_rlm.llm.factory import is_timeout_error
+from fleet_rlm.memory import module as memories_api
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.tracing import active_span, record, record_trace_failure, root_trace
 

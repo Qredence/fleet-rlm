@@ -18,9 +18,10 @@ from time import monotonic
 
 import dspy
 
-from fleet_rlm import skills
 from fleet_rlm.config import Settings
 from fleet_rlm.optimize.programs import skill_examples
+from fleet_rlm.skills import registry as skills_registry
+from fleet_rlm.skills import router
 
 ROOT = Path(__file__).resolve().parents[2]
 DATASET = ROOT / "eval_datasets/skill_routing_implicit.jsonl"
@@ -101,11 +102,13 @@ def apply_arm(select, settings, registry, ex, decision_lm, *, files=False):
         return [], type(error).__name__, monotonic() - started
 
 
-def check_calibration(state: object, registry: skills.SkillRegistry, settings: Settings) -> None:
-    saved = skills.SkillCalibration.model_validate(state)
+def check_calibration(
+    state: object, registry: skills_registry.SkillRegistry, settings: Settings
+) -> None:
+    saved = router.SkillCalibration.model_validate(state)
     available = registry.available_skills(settings)
     model = settings.decision_model
-    current = skills.build_skill_selector(available, state, decision_model=model).calibration(model)
+    current = router.build_skill_selector(available, state, decision_model=model).calibration(model)
     if saved.decision_model != model or not saved.thresholds:
         raise ValueError("The calibration must contain thresholds for the pinned decision model")
     stale = [
@@ -121,11 +124,11 @@ def evaluate(args, scratch: Path):
     legacy = incumbent_selector(args.incumbent, scratch)
     settings = Settings()
     state = json.loads(args.calibration.read_bytes()) if args.calibration else None
-    candidate_selector = partial(skills.select_skills, state=state)
+    candidate_selector = partial(router.select_skills, state=state)
     model = settings.decision_model
     if not model.startswith("typesafe:jev-") or model.endswith(("latest", "preview")):
         raise ValueError("Set FLEET_DECISION_MODEL to an exact Jev version")
-    catalog = skills.SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
+    catalog = skills_registry.SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
     lines = args.dataset.read_text().splitlines()
     labeled = [json.loads(line) for line in lines if line.strip()]
     project = all(row.get("project") for row in labeled)

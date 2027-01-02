@@ -44,7 +44,7 @@ from support.sandbox import LocalSandbox
 from fleet_rlm.config import Settings
 from fleet_rlm.llm import factory as llm_factory
 from fleet_rlm.llm import resolution
-from fleet_rlm.memory import (
+from fleet_rlm.memory.module import (
     ProcedureDraft,
     consolidate_memory,
     recommend_procedure_scope,
@@ -95,7 +95,9 @@ from fleet_rlm.sandbox.files import (
     verify_staged_files,
 )
 from fleet_rlm.sandbox.interpreter import make_interpreter_factory
-from fleet_rlm.skills import SkillRegistry, route, select_skills, select_skills_async
+from fleet_rlm.skills import router as route
+from fleet_rlm.skills.registry import SkillRegistry
+from fleet_rlm.skills.router import select_skills, select_skills_async
 from fleet_rlm.tracing import redact_data_uris as _redact_data_uris
 from fleet_rlm.turn import runner as turn_execution
 from fleet_rlm.turn import workspace as turn_workspace

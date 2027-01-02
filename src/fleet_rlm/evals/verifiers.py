@@ -13,7 +13,6 @@ from xml.etree import ElementTree
 
 import dspy
 
-from fleet_rlm import skills
 from fleet_rlm.datasets import (
     ArtifactCheck,
     ArtifactVerifier,
@@ -26,6 +25,7 @@ from fleet_rlm.datasets import (
     Verifier,
 )
 from fleet_rlm.evals.judge import verify_rubric
+from fleet_rlm.skills import registry
 
 
 def _normalize_text(text: str) -> str:
@@ -225,7 +225,7 @@ def _skill_problems(payload: bytes, check: SkillCheck) -> list[str]:
     if len(payload) > check.max_bytes:
         return [f"SKILL.md size {len(payload)} exceeds max_bytes={check.max_bytes}"]
     try:
-        parsed = skills.parse_skill(payload, Path("SKILL.md"))
+        parsed = registry.parse_skill(payload, Path("SKILL.md"))
     except Exception as error:
         return [f"invalid SKILL.md ({error})"]
     if check.name is not None and parsed.name != check.name:

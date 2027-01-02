@@ -10,7 +10,7 @@ from fleet_rlm import db as store
 from fleet_rlm.api.dependencies import RuntimeDep, skill_registry
 from fleet_rlm.api.stored_files import read_workspace_file, workspace_file
 from fleet_rlm.db.projects import lock_member
-from fleet_rlm.skills import MAX_SKILL_BYTES
+from fleet_rlm.skills.registry import MAX_SKILL_BYTES
 from fleet_rlm.storage import StorageIntegrityError
 
 router = APIRouter(prefix="/skills", tags=["skills"])

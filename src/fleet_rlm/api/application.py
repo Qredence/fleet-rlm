@@ -36,7 +36,7 @@ from fleet_rlm.resources import bundled
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.sandbox.daytona import DaytonaError, SandboxStartupError, make_daytona_client
 from fleet_rlm.session_cleanup import sweep_objects
-from fleet_rlm.skills import SkillRegistry
+from fleet_rlm.skills.registry import SkillRegistry
 from fleet_rlm.storage import ObjectStorage, StorageError, StorageObjectMissing
 from fleet_rlm.tracing import tracking_client
 

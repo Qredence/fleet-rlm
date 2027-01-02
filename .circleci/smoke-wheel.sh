@@ -30,7 +30,7 @@ from fleet_rlm.evals import rlm_metric
 from fleet_rlm.optimize import programs
 from fleet_rlm.optimize_runs import builtin_rows
 from fleet_rlm.resources import guest_script
-from fleet_rlm.skills import SkillRegistry
+from fleet_rlm.skills.registry import SkillRegistry
 
 if release_version := os.environ.get("FLEET_RELEASE_VERSION"):
     assert version("fleet-rlm") == release_version

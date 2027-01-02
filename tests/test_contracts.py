@@ -20,9 +20,10 @@ from pydantic import SecretStr, TypeAdapter
 from support.models import PromptCapture
 from support.sandbox import LocalSandbox
 
-from fleet_rlm import api, memory, resources, skills, ui_stream
+from fleet_rlm import api, resources, ui_stream
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.evals import judge
+from fleet_rlm.memory import module as memory
 from fleet_rlm.optimize.cases import AgentCases
 from fleet_rlm.resources import PACKAGE_ROOT
 from fleet_rlm.rlm import module as rlm_module
@@ -30,6 +31,8 @@ from fleet_rlm.rlm import tools
 from fleet_rlm.rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.rlm.module import build_program, scoped_program
 from fleet_rlm.sandbox.interpreter import make_interpreter_factory
+from fleet_rlm.skills import registry as skills_registry
+from fleet_rlm.skills import router
 from fleet_rlm.turn.project_files import ProjectFiles
 from fleet_rlm.turn.workspace import session_tools
 
@@ -119,8 +122,8 @@ RUN_ID = "11111111-1111-1111-1111-111111111111"
 @pytest.fixture
 def registry():
     """Bundled Skills with short bodies, so editing one does not change these files."""
-    bundled = skills.SkillRegistry.load(skills.bundled_skills_dir())
-    return skills.SkillRegistry(
+    bundled = skills_registry.SkillRegistry.load(skills_registry.bundled_skills_dir())
+    return skills_registry.SkillRegistry(
         tuple(replace(skill, body=f"Follow {skill.name}.") for skill in bundled.skills)
     )
 
@@ -134,8 +137,8 @@ def web_settings(settings):
 def selection(web_settings, registry):
     """Only web-research, pinned. With no other Skill to choose, the router model never runs."""
     pinned = tuple(skill for skill in registry.skills if skill.name == "web-research")
-    return skills.select_skills(
-        web_settings, skills.SkillRegistry(pinned), "Compare", ["web-research"]
+    return router.select_skills(
+        web_settings, skills_registry.SkillRegistry(pinned), "Compare", ["web-research"]
     )
 
 
@@ -206,10 +209,10 @@ async def test_turn_messages(web_settings, registry, selection, tmp_path, golden
         sub_lm=child,
         selection=selection,
         skill_dirs={"web-research": "/workspace/skills/web-research"},
-        host_tools=skills.load_host_tools(registry, selection, web_settings),
+        host_tools=router.load_host_tools(registry, selection, web_settings),
         session_tools=[
             *_session_and_project_tools(),
-            *skills.skill_read_tools(registry, web_settings, RunActivity()),
+            *skills_registry.skill_read_tools(registry, web_settings, RunActivity()),
         ],
         program=AgentCases(web_settings, child, {}, _unused).rlm if ready else None,
     )
@@ -267,7 +270,9 @@ def _signature(signature: type[dspy.Signature]) -> dict:
 
 
 def test_decision_and_judge_signatures(golden):
-    skill = skills.SkillDefinition("table", "Analyze tabular data", "", Path("table/SKILL.md"))
+    skill = skills_registry.SkillDefinition(
+        "table", "Analyze tabular data", "", Path("table/SKILL.md")
+    )
     golden(
         "signatures",
         {
@@ -276,14 +281,14 @@ def test_decision_and_judge_signatures(golden):
             "procedure_scope": _signature(memory.ProcedureScopeGate),
             "refine_turn": _signature(memory.RefineTurn),
             "rubric_judge": _signature(judge._RubricJudge),
-            "skill_router": _signature(skills.route._skill_predictor([skill], {}).signature),
+            "skill_router": _signature(router._skill_predictor([skill], {}).signature),
         },
     )
 
 
 def test_skill_routing(registry, settings, golden):
     """Calibrations store these digests, and a changed one silently falls back to the default."""
-    task = skills.format_selector_task(
+    task = router.format_selector_task(
         "Summarize the sheet",
         [{"user": "Hello", "assistant": "Hi"}],
         settings=settings,
@@ -291,14 +296,14 @@ def test_skill_routing(registry, settings, golden):
         pins=["pdf"],
         project=True,
     )
-    digests = {skill.name: skills.route._criteria_digest(skill) for skill in registry.skills}
+    digests = {skill.name: router._criteria_digest(skill) for skill in registry.skills}
     golden("skill_routing", {"task": task, "digests": digests})
 
 
 async def test_host_tools(web_settings, registry, selection, golden):
-    host = skills.load_host_tools(registry, selection, web_settings)
+    host = router.load_host_tools(registry, selection, web_settings)
     groups = {
-        "skills": skills.skill_read_tools(registry, web_settings, RunActivity()),
+        "skills": skills_registry.skill_read_tools(registry, web_settings, RunActivity()),
         "web": tools.bind(tuple(host), host),
         "session": _session_and_project_tools(),
     }
@@ -537,7 +542,7 @@ def _under(name, prefixes):
 PURE = ("fastapi", "sqlalchemy", "fleet_rlm.db", "fleet_rlm.api")
 WORKER = ("fleet_rlm.db", "fleet_rlm.storage", "fleet_rlm.api")
 FORBIDDEN = {
-    ("rlm", "skills"): PURE,
+    ("rlm", "skills", "memory/module.py"): PURE,
     (
         "optimize/worker.py",
         "optimize/programs.py",

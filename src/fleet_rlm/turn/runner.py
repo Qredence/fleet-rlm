@@ -13,11 +13,18 @@ from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
 from fleet_rlm import db as store
-from fleet_rlm import memory, ui_stream
+from fleet_rlm import ui_stream
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.config import Settings, scrub_secrets
 from fleet_rlm.llm import factory
 from fleet_rlm.llm.access import effective_settings, open_chat_model, open_sub_lm
+from fleet_rlm.memory import module as memory
+from fleet_rlm.memory.service import (
+    consolidate_turn,
+    memory_context,
+    record_memory_evidence,
+    retrieve_turn_memories,
+)
 from fleet_rlm.rlm import agent, module, tools
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.sandbox import files as sandbox_files
@@ -30,16 +37,11 @@ from fleet_rlm.sandbox.daytona import (
 from fleet_rlm.sandbox.files import result_path
 from fleet_rlm.sandbox.interpreter import make_interpreter_factory
 from fleet_rlm.session_cleanup import sweep_objects
-from fleet_rlm.skills import SkillSelection, load_host_tools, skill_read_tools
+from fleet_rlm.skills.registry import skill_read_tools
+from fleet_rlm.skills.router import SkillSelection, load_host_tools
 from fleet_rlm.tracing import model_option_secrets, preview, record
 from fleet_rlm.tracing import span as workspace_span
 from fleet_rlm.turn.live import LiveRun
-from fleet_rlm.turn.memories import (
-    consolidate_turn,
-    memory_context,
-    record_memory_evidence,
-    retrieve_turn_memories,
-)
 from fleet_rlm.turn.project_files import ProjectFiles
 from fleet_rlm.turn.routing import record_skill_route, route_turn_skills
 from fleet_rlm.turn.state import Turn, finish_turn, trace_link, turn_failure_message

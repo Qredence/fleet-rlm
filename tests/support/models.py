@@ -15,7 +15,7 @@ from dspy.clients.base_lm import BaseLM
 from dspy.lm15 import Message, Response, Usage
 from dspy.utils import BaseCallback
 
-from fleet_rlm import skills
+from fleet_rlm.skills import router
 
 
 class ModelServer:
@@ -108,7 +108,7 @@ class FakeSkillLM(BaseLM):
 
     def __init__(self, registry, route):
         super().__init__(model="typesafe:jev-1.14.0", cache=True)
-        self.names = {skills.route._field_name(skill): skill.name for skill in registry.skills}
+        self.names = {router._field_name(skill): skill.name for skill in registry.skills}
         self.route = route
 
     def __call__(self, request, **kwargs):

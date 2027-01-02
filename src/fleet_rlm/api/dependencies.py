@@ -18,7 +18,7 @@ from starlette.types import Receive, Scope, Send
 
 from fleet_rlm import db as store
 from fleet_rlm.runtime import Runtime
-from fleet_rlm.skills import SkillRegistry
+from fleet_rlm.skills.registry import SkillRegistry
 
 
 def get_runtime(request: Request) -> Runtime:

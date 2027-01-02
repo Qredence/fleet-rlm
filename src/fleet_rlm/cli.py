@@ -117,7 +117,7 @@ _BUILD_FAILURES = {
 
 def image_context(root: Path) -> Path:
     """Lay out the build inputs at the repository paths the Dockerfile copies from."""
-    from fleet_rlm.skills import bundled_skills_dir
+    from fleet_rlm.skills.registry import bundled_skills_dir
 
     source = bundled("snapshot")
     snapshot = root / "backend/snapshot"

@@ -24,7 +24,7 @@ from fleet_rlm.sandbox.daytona import (
     run_script,
     safe_workspace_component,
 )
-from fleet_rlm.skills import SkillDefinition, skill_support_files
+from fleet_rlm.skills.registry import SkillDefinition, skill_support_files
 from fleet_rlm.tracing import span as workspace_span
 
 
