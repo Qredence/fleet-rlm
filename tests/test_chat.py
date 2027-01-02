@@ -106,6 +106,7 @@ async def test_thread_upload_chat_replay_and_retry_deletion(offline, monkeypatch
 
     sandbox = LocalSandbox(tmp_path)
     sandbox.upload_file = AsyncMock()
+    monkeypatch.setattr(sandbox, "download_file", offline.pull)
     monkeypatch.setattr(turn_workspace, "allocate_session_sandbox", AsyncMock(return_value=sandbox))
     monkeypatch.setattr(turn_workspace, "prepare_sandbox", AsyncMock())
     response = await client.post(path + "/chat", json=PAYLOAD)

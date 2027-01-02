@@ -238,18 +238,19 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     bind_sandbox = AsyncMock(side_effect=store.bind_sandbox)
     ui_messages = AsyncMock(side_effect=store.ui_messages)
 
-    async def pull_artifact(_sandbox, path, destination, *, timeout, expected_size=None):
+    async def pull_artifact(path, destination, **_options):
         assert store.checkouts == 0
-        destination.write_bytes(remote_files[path])
+        destination.write_bytes(remote_files[path.removeprefix("/workspace/")])
 
     async def delete_sandbox(_sandbox, **_options):
         assert store.checkouts == 0
 
+    pull = AsyncMock(side_effect=pull_artifact)
     sandbox = SimpleNamespace(
         id="test-sandbox",
         state="started",
         labels={"fleet-runtime": "v2", "fleet-dspy": installed_version("dspy")},
-        fs=SimpleNamespace(upload_file=AsyncMock()),
+        fs=SimpleNamespace(upload_file=AsyncMock(), download_file=pull),
     )
     daytona = SimpleNamespace(
         v2=SimpleNamespace(
@@ -295,8 +296,6 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(repo, "list_installed_skills", store.list_installed_skills)
     monkeypatch.setattr(repo, "install_skill", store.install_skill)
     monkeypatch.setattr(repo, "delete_global_skill", store.delete_global_skill)
-    pull = AsyncMock(side_effect=pull_artifact)
-    monkeypatch.setattr(turn_workspace, "download_workspace_file", pull)
     monkeypatch.setattr(repo, "get_workspace_settings_overrides", store.get_workspace_overrides)
     monkeypatch.setattr(
         repo, "update_workspace_settings_overrides", store.update_workspace_overrides

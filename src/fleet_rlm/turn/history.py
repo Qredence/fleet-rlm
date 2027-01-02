@@ -1,5 +1,6 @@
 """Read-only, project-scoped evidence from completed sibling runs."""
 
+from collections import defaultdict
 from collections.abc import Iterator
 from uuid import UUID
 
@@ -90,11 +91,16 @@ async def runs(
     records = list(await db.scalars(q.order_by(Run.id).limit(4)))
     if not records:
         raise ValueError("No visible completed turns at this cursor")
+    refs_by_run: dict[UUID, list[RunFile]] = defaultdict(list)
+    refs = await db.scalars(
+        select(RunFile)
+        .where(RunFile.run_id.in_([run.id for run in records]))
+        .order_by(RunFile.path, RunFile.role)
+    )
+    for ref in refs:
+        refs_by_run[ref.run_id].append(ref)
     items = []
     for run in records:
-        refs = await db.scalars(
-            select(RunFile).where(RunFile.run_id == run.id).order_by(RunFile.path, RunFile.role)
-        )
         inputs = run.project_inputs or []
         items.append(
             {
@@ -114,7 +120,7 @@ async def runs(
                         "sha256": f.sha256,
                         "size_bytes": f.size_bytes,
                     }
-                    for f in refs
+                    for f in refs_by_run[run.id]
                 ],
             }
         )

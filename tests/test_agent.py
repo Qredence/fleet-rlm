@@ -94,6 +94,7 @@ from fleet_rlm.workspace_files import (
     list_workspace_files,
     read_browsable_workspace_file,
     reconcile_managed_workspace,
+    stage_workspace_bytes,
     verify_staged_files,
 )
 
@@ -1375,6 +1376,49 @@ async def test_a_workspace_module_cannot_replace_fleets_own(tmp_path, monkeypatc
     assert await reconcile_managed_workspace(sandbox, known, timeout=10) == set(known)
 
 
+async def test_workspace_staging_manifest_and_reuse_restore_only_changed_files(
+    tmp_path, monkeypatch
+):
+    sandbox = LocalSandbox(tmp_path)
+    monkeypatch.setattr("fleet_rlm.interpreter.WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(turn_workspace, "WORKSPACE", str(tmp_path))
+    inputs = {"z.txt": b"keep", "b.txt": b"missing", "a.txt": b"original"}
+    manifest = await stage_workspace_bytes(sandbox, inputs, timeout=10)
+    assert manifest == [
+        {
+            "path": f"files/{path}",
+            "kind": "input",
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "size_bytes": len(data),
+        }
+        for path, data in sorted(inputs.items())
+    ]
+    (tmp_path / "files/b.txt").unlink()
+    (tmp_path / "files/a.txt").write_bytes(b"modified")
+
+    async def download(key, destination, *, sha256, size):
+        data = inputs[key]
+        assert (sha256, size) == (hashlib.sha256(data).hexdigest(), len(data))
+        destination.write_bytes(data)
+
+    storage = SimpleNamespace(download=AsyncMock(side_effect=download))
+    files = [
+        SimpleNamespace(
+            path=row["path"],
+            object_key=Path(row["path"]).name,
+            sha256=row["sha256"],
+            size_bytes=row["size_bytes"],
+        )
+        for row in manifest
+    ]
+    restored = await turn_workspace.hydrate_workspace(
+        SimpleNamespace(storage=storage), sandbox, files, 10, reused=True
+    )
+    assert restored == 2
+    assert sorted(call.args[0] for call in storage.download.await_args_list) == ["a.txt", "b.txt"]
+    assert {path: (tmp_path / "files" / path).read_bytes() for path in inputs} == inputs
+
+
 async def test_rpc_frame_limit_allows_multimegabyte_media_and_rejects_oversized(settings, tmp_path):
     sandbox = LocalSandbox(tmp_path)
     interpreter = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
@@ -2072,8 +2116,8 @@ async def test_artifact_scan_budgets_include_unchanged_files_and_skipped_entries
         )
 
 
-@pytest.mark.parametrize("expected_size", [0, 2, 8])
-async def test_artifact_download_cancels_growth_using_pinned_sdk(tmp_path, expected_size):
+@pytest.mark.parametrize("expected_size", [0, 2, 8, 10])
+async def test_artifact_download_requires_exact_size_using_pinned_sdk(tmp_path, expected_size):
     seen = []
 
     async def chunks():
@@ -2086,14 +2130,15 @@ async def test_artifact_download_cancels_growth_using_pinned_sdk(tmp_path, expec
     sandbox = SimpleNamespace(fs=AsyncFileSystemService(transport))
     destination = tmp_path / "artifact"
     destination.write_bytes(b"prior file")
-    if expected_size < 8:
+    if expected_size != 8:
         with pytest.raises(ArtifactSizeMismatch):
             await download_workspace_file(
                 sandbox, "artifacts/out.txt", destination, timeout=10, expected_size=expected_size
             )
-        assert destination.read_bytes() == b"prior file"
-        # The SDK may read ahead one chunk before observing cancellation.
-        assert len(seen) <= expected_size // 2 + 2
+        if expected_size < 8:
+            assert destination.read_bytes() == b"prior file"
+            # The SDK may read ahead one chunk before observing cancellation.
+            assert len(seen) <= expected_size // 2 + 2
     else:
         await download_workspace_file(
             sandbox, "artifacts/out.txt", destination, timeout=10, expected_size=expected_size

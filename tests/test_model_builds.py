@@ -3,6 +3,7 @@
 import os
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import dspy
@@ -171,6 +172,21 @@ async def _optimizer_models(settings, store) -> dict:
         for role in roles:
             built[role] = _built(programs._lm(job, worker, role))
     return built
+
+
+@pytest.mark.parametrize("program", ["memory", "skills", "agent"])
+async def test_optimizer_reads_installed_skills_only_when_used(program, saved, monkeypatch):
+    installed = AsyncMock(return_value=[b"skill"])
+    monkeypatch.setattr(db, "list_installed_skills", installed)
+    request = optimize_runs.Request(program=program, kind="evaluate", rows=[])
+    settings = _settings(**SOURCES["env"])
+    _, job = await optimize_runs.start(_database(saved.rows), settings, request)
+    if program == "memory":
+        installed.assert_not_awaited()
+        assert job.installed_skills == []
+    else:
+        installed.assert_awaited_once()
+        assert job.installed_skills == [b"skill"]
 
 
 def _startup_models(settings) -> dict:

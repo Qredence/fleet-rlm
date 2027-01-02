@@ -33,14 +33,11 @@ async def download_workspace_file(
     destination: Path,
     *,
     timeout: int,
-    expected_size: int | None = None,
+    expected_size: int,
 ) -> None:
-    """Stream a workspace file, optionally cancelling if its scanned size is exceeded."""
+    """Download a workspace file and require its scanned size."""
     source = f"{interpreter.WORKSPACE}/{relative_path}"
     async with asyncio.timeout(timeout):
-        if expected_size is None:
-            await sandbox.fs.download_file(source, destination)
-            return
         exceeded = asyncio.Event()
 
         def stop_if_larger(written: int, _total: int | None) -> None:
@@ -55,6 +52,8 @@ async def download_workspace_file(
             if not exceeded.is_set():
                 raise
             raise ArtifactSizeMismatch from error
+    if (await asyncio.to_thread(destination.stat)).st_size != expected_size:
+        raise ArtifactSizeMismatch
 
 
 class ArtifactScanLimit(RuntimeError):
@@ -171,8 +170,6 @@ async def collect_workspace_artifacts(
                 timeout=settings.daytona_exec_timeout_seconds,
                 expected_size=size,
             )
-            if local.stat().st_size != size:
-                raise ArtifactSizeMismatch
             data = local.read_bytes()
             if hashlib.sha256(data).hexdigest() != digest:
                 raise RuntimeError("Artifact changed during collection")

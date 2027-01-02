@@ -1717,6 +1717,7 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         monkeypatch.setattr(db, "get_session_prior_turns", prior_spy)
     sandbox = LocalSandbox(tmp_path)
     sandbox.upload_file = AsyncMock()  # The next turn restores this one's files.
+    monkeypatch.setattr(sandbox, "download_file", offline.pull)
     monkeypatch.setattr(turns, "chat_sandbox", AsyncMock(return_value=sandbox))
     response = await offline.client.post(route, json=payload)
     expected = {

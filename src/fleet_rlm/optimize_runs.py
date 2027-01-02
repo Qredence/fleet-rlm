@@ -149,7 +149,9 @@ async def start(
             .where(store.OptimizationRun.active, store.OptimizationRun.program == request.program)
             .options(undefer(store.OptimizationRun.state))
         )
-        installed = await store.list_installed_skills(session)
+        installed = (
+            [] if request.program == "memory" else await store.list_installed_skills(session)
+        )
         registered = {}
         for role in _ROLES[request.program]:
             if provider_id := store.model_provider_id(getattr(settings, role)):
@@ -158,7 +160,7 @@ async def start(
             **dict(request),
             state=version.state if version else None,
             settings=_worker_settings(settings, request.program),
-            installed_skills=[] if request.program == "memory" else installed,
+            installed_skills=installed,
         )
     for role in _ROLES[request.program]:
         if role in registered:
