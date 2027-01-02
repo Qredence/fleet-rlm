@@ -20,7 +20,6 @@ def broken_links():
             "README.md",
             "AGENTS.md",
             "GLOSSARY.md",
-            "backend/README.md",
             "frontend/README.md",
             "docs/*.md",
         ]
@@ -42,7 +41,7 @@ def broken_links():
 
 if __name__ == "__main__":
     subprocess.run(
-        ["ruff", "check", "--config", "backend/pyproject.toml", "scripts"], check=True
+        ["ruff", "check", "--config", "pyproject.toml", "scripts"], check=True
     )
     if problems := list(broken_links()):
         raise SystemExit("\n".join(problems))

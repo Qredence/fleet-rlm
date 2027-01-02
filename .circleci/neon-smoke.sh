@@ -65,7 +65,6 @@ verify() {
   FLEET_DATABASE_URL=$(<"$state/pooled-url")
   local report="$PWD/test-results/neon.xml"
   local result=0
-  cd backend
   uv run --locked alembic upgrade head
   # The branch is disposable, so global project cleanup cannot touch shared rows.
   FLEET_TEST_ISOLATED_DB=1 uv run --locked pytest -q -rs \

@@ -1,4 +1,4 @@
-"""Run from backend with uv. See docs/runbooks/operating-fleet-rlm.md#rehearse-neon-roles."""
+"""Run from the repository root with uv. See docs/runbooks/operating-fleet-rlm.md#rehearse-neon-roles."""
 
 import argparse
 import json
@@ -16,7 +16,7 @@ from alembic.script import ScriptDirectory
 from psycopg import sql
 from sqlalchemy.engine import make_url
 
-BACKEND = Path(__file__).resolve().parents[2] / "backend"
+ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "late-butterfly-78903604"
 REFERENCE = "br-delicate-resonance-bhmsutt5"
 
@@ -117,7 +117,7 @@ def checked(url, branch_id):
 def provision(owner):
     with owner.transaction():
         head = ScriptDirectory.from_config(
-            Config(str(BACKEND / "alembic.ini"))
+            Config(str(ROOT / "alembic.ini"))
         ).get_current_head()
         row = owner.execute("SELECT version_num FROM public.alembic_version").fetchone()
         if row is None:
@@ -358,7 +358,7 @@ def main(resources):
     )
     owner.commit()
     before = provision(owner)
-    os.chdir(BACKEND)
+    os.chdir(ROOT)
     head = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
     migrator, runtime = endpoints(branch_id, "app_migrator", "app_runtime")
     with checked(migrator, branch_id) as conn:

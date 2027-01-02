@@ -1,63 +1,53 @@
 # Contributing to Fleet-RLM
 
-Fleet’s DSPy agent runs Python in a Daytona sandbox. The UI calls a session a **thread**. Every thread belongs to a project. Deleting a thread must preserve files its project still uses.
+Fleet runs a DSPy agent in Daytona sandboxes. A **thread** in the UI is a session in the API and database. Every thread belongs to a project. Deleting a thread must preserve files that the project still uses.
 
-## Before editing
+## Develop locally
 
-1. Run `git status --short`. Preserve unrelated changes, including staged and untracked files.
-2. Define what the user should be able to do and how to verify it. For a bug, reproduce the failure when possible.
-3. Use the [architecture guide](docs/architecture.md) to find the owner. Check the implementation, callers and nearby tests. Verify dependency APIs against locked versions using installed code, tagged source or matching official docs.
+Use the repository's [Python](.python-version) and [Node](.node-version) versions. Run Python commands with uv from the repository root and frontend commands with pnpm in [frontend/](frontend/). Follow the [quick start](README.md#quick-start) for credentials, the sandbox image, and migrations.
 
-Make the smallest complete change. Reuse existing code and remove superseded paths. Add abstractions or dependencies only for demonstrated needs. Judge complexity across the whole change, including helpers. Preserve public contracts and independent validation at trust boundaries.
-
-## Run locally
-
-Follow the [quick start](README.md#quick-start) for credentials, sandbox setup and migrations. Use the repository’s [Python](.python-version) and [Node](.node-version) versions.
-
-| Working directory | Install | Run one test file |
+| Working directory | Install | Focused test |
 | --- | --- | --- |
-| `backend/` | `uv sync --locked` | `uv run --locked pytest tests/test_chat.py` |
+| Repository root | `uv sync --locked` | `uv run --locked pytest tests/test_chat.py` |
 | `frontend/` | `pnpm install --frozen-lockfile` | `pnpm test src/hooks/use-session-chat.test.ts` |
 
-From the repository root, run `make dev-backend` and `make dev-frontend` in separate terminals. Open [localhost:5173](http://localhost:5173). Vite proxies API requests to FastAPI on port 8000. Edit `frontend/src/` directly. The build generates `backend/web/`.
+From the root, run `make dev-backend` and `make dev-frontend` in separate terminals. Open [localhost:5173](http://localhost:5173). Vite proxies API requests to FastAPI on port 8000 and builds the SPA into `web/`. The installed wheel serves its own copy of the SPA.
 
-## Backend contracts
+## Work in the owning module
 
-Paths below are relative to [backend/src/fleet_rlm/](backend/src/fleet_rlm/). Follow the module ownership and dependency guidance in the [architecture guide](docs/architecture.md).
+Start at the feature's normal entry point and trace its callers before moving logic. Reuse existing code. Simplify the full path, including helpers and tests. Verify dependency APIs against the version in [uv.lock](uv.lock) or [pnpm-lock.yaml](frontend/pnpm-lock.yaml).
 
-- **HTTP** — `api.py` assembles independent routers in `http/`. Keep workspace access and provider administration distinct in `http/access.py`.
-- **Chat** — Follow `http/chat.py` through `turn/` and `ui_stream.py` to the [React hook](frontend/src/hooks/use-session-chat.ts). A run continues when the browser disconnects. Only Stop cancels it. Release database connections before yielding. Commit the answer and artifacts before sending final success frames. End the AI SDK stream with raw `[DONE]`.
-- **Postgres** — Keep durable state, root locks and job admission in Postgres. Lock the project before the session when both are needed. Keep transactions short and give concurrent tasks separate sessions. Use pooled connections at runtime and direct connections for migrations.
-- **Sandbox** — Keep Daytona imports in `interpreter/` and S3 imports in `storage.py`. Keep model, database and storage credentials on the host. Code in `guest/` runs in the sandbox, uses only the standard library and must never be imported by the host.
-- **DSPy** — Chat and evaluation share `agent.run_workspace_task`. Use public DSPy APIs and standalone `dspy.Predict` gates for `Noul`, `Choice` and `Score`. Reserve `history`, `repl_entry`, `variables_info` and `iteration` for DSPy.
-- **Optimization** — Keep workers isolated from databases and storage. Apply tuned gates only to the exact decision model used for tuning. Preserve criteria checks and the fallback to defaults. See [evaluation](docs/evaluation.md).
+- **FastAPI** lives in [src/fleet_rlm/api/](src/fleet_rlm/api/). `fleet_rlm.api:app` starts the application. Keep request parsing and access checks in this package, with separate workspace and provider administrator rules in [access.py](src/fleet_rlm/api/access.py).
+- **Chat** starts at [api/chat.py](src/fleet_rlm/api/chat.py) and runs through [turn/](src/fleet_rlm/turn/) and [ui_stream.py](src/fleet_rlm/ui_stream.py) to the [React hook](frontend/src/hooks/use-session-chat.ts). Disconnect detaches the viewer. Only Stop cancels a run. Release database connections before yielding. Save the answer and artifacts before final success frames. End the AI SDK stream with raw `[DONE]`.
+- **Postgres** owns durable state, locks, and job admission. Lock the project before the session when both are needed. Keep transactions short and give concurrent tasks separate sessions. Use pooled connections at runtime and direct connections for migrations. Leave applied Alembic revisions intact.
+- **Sandbox and storage** keep Daytona imports in [interpreter/](src/fleet_rlm/interpreter/) and S3 imports in [storage.py](src/fleet_rlm/storage.py). Keep model, database, and storage credentials on the host. [guest/](src/fleet_rlm/guest/) code runs in the sandbox, uses the standard library, and is loaded as text by the host.
+- **DSPy and optimization** share `agent.run_workspace_task` between chat and evaluation. Use public DSPy APIs and standalone `dspy.Predict` gates for `Noul`, `Choice`, and `Score`. Reserve `history`, `repl_entry`, `variables_info`, and `iteration` for DSPy. Isolate optimization workers from DB and storage access. Apply tuned gates only to the exact decision model used for tuning, with criteria checks and a default fallback. See [evaluation](docs/evaluation.md).
+
+Get more detail from the [architecture guide](docs/architecture.md). Update it when ownership or behavior changes. Keep operating procedures in [runbooks](docs/runbooks/).
 
 ## Frontend conventions
 
-Use [local UI wrappers and semantic tokens](frontend/README.md#design-policy-in-lint). Review registry diffs before replacing components. Preserve Fleet’s Fluid Functionalism overrides after `shadcn add`.
+Follow the [design policy](frontend/README.md#design-policy-in-lint) and [size context](frontend/src/lib/size-context.tsx). Use local UI wrappers and semantic tokens. Review registry diffs and retain Fleet's Fluid Functionalism overrides after `shadcn add`.
 
-- Follow the [size context](frontend/src/lib/size-context.tsx). Controls, menu items, sidebar rows and table rows measure 32px by default and 28px in compact mode. Include the 1px table divider in that height. Keep inline `xs` actions at 24px.
-- Use pills for `Button` and `InputGroupButton`. Keep rounded corners on fields, selects, tabs, toggles and value pickers.
-- Show keyboard focus with a 1px `ring` line and a 3px halo at 50% opacity. Change borders and focus rings immediately.
-- Use [motion tokens and classes](frontend/src/index.css) instead of `animate-in` or `transition-all`.
+- Use 32px controls, menu items, sidebar rows, and table rows by default, and 28px in compact mode. Include the 1px table divider. Keep inline `xs` actions at 24px.
+- Use pills for `Button` and `InputGroupButton`. Use rounded corners on fields, selects, tabs, toggles, and value pickers.
+- Show a 1px `ring` line and a 3px halo at 50% opacity for keyboard focus. Apply border and focus changes immediately. Replace `animate-in` and `transition-all` with [motion tokens and classes](frontend/src/index.css).
 
 ## Verify the change
 
-Extend nearby tests where practical. Rerun the failing case, then run the applicable checks from the root.
+Rerun the affected case and extend nearby tests only where coverage misses a regression. Run the applicable checks from the root.
 
 | Scope | Command |
 | --- | --- |
 | Documentation | `make check-hygiene` and `git diff --check` |
 | Backend | `make check-backend` |
 | Frontend | `make check-frontend` |
-| Both packages, shared contracts or before opening a PR | `make check` |
+| Both packages, shared contracts, or before opening a PR | `make check` |
 
-**Database tests** skip unless `FLEET_TEST_ISOLATED_DB=1`. Before enabling them, verify that `FLEET_DATABASE_URL` and `FLEET_DATABASE_DIRECT_URL` point to the same disposable, migrated Neon branch. The [fixture](backend/tests/conftest.py) ignores `backend/.env` and cannot verify that the branch is disposable.
+**Database tests** require `FLEET_TEST_ISOLATED_DB=1`. Before enabling them, verify both database URLs target the same disposable, migrated Neon branch. The [fixture](tests/conftest.py) ignores local dotenv files and cannot verify that the branch is disposable.
 
-**Prompt and API contracts** are covered by [contract scenarios](backend/tests/test_contracts.py). If the task intentionally changes a contract, rerun the affected tests with `FLEET_UPDATE_GOLDEN=1`. Review the diff in [tests/golden/](backend/tests/golden/) and rerun without the flag.
+**API and prompt contracts** live in [tests/test_contracts.py](tests/test_contracts.py). Use `FLEET_UPDATE_GOLDEN=1` only for an intentional contract change. Review the [golden files](tests/golden/) and rerun without the flag.
 
-**UI changes** require exercising the affected flow in a browser. Check layout, focus and keyboard operation at relevant viewport sizes. Playwright runs separately with `pnpm e2e` in `frontend/` against a running stack.
+**UI changes** require exercising the affected flow in a browser. Check layout, focus, and keyboard operation at relevant viewports. Run `pnpm e2e` in `frontend/` against a running stack for the Playwright scenarios.
 
-Update docs when behavior or ownership changes. Keep procedures in [runbooks](docs/runbooks/) and transfer outstanding checks there before retiring a plan. Automate recurring checks where possible. Never weaken a check to pass.
-
-Report what changed, commands run, results, assumptions and remaining gaps. Distinguish local checks, CircleCI results and authorized live verification.
+Report the change, commands, results, and remaining gaps. Distinguish local checks, CircleCI, and live verification.

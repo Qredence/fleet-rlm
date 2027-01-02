@@ -7,7 +7,7 @@
 | 0.16.x | Current maintenance line |
 | < 0.16 | Upgrade to the current line |
 
-The source version is defined in [backend/pyproject.toml](backend/pyproject.toml).
+The source version is defined in [pyproject.toml](pyproject.toml).
 This table identifies the maintenance line, not a claim that a particular
 checkout has passed a security audit. See [AGENTS.md](AGENTS.md) for validation.
 

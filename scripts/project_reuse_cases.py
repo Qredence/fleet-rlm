@@ -96,7 +96,7 @@ def schedule(families, repeats, seed):
     return rows
 
 
-DATASET = Path(__file__).resolve().parents[1] / "backend/eval_datasets/project-reuse-v1"
+DATASET = Path(__file__).resolve().parents[1] / "eval_datasets/project-reuse-v1"
 
 
 def study(repeats, seed, smoke=False):
@@ -777,16 +777,16 @@ def run(args):
                 Path(__file__).resolve(),
                 DATASET / "cases.jsonl",
                 DATASET / "fixtures.py",
-                root / "backend/uv.lock",
+                root / "uv.lock",
                 root / "scripts/diagnostics/project_cases.py",
-                *sorted((root / "backend/src/fleet_rlm/turn").glob("*.py")),
-                root / "backend/src/fleet_rlm/agent.py",
-                root / "backend/eval_datasets/project_routing.jsonl",
-                *sorted((root / "backend/src/fleet_rlm/rlm").glob("*.py")),
-                *sorted((root / "backend/src/fleet_rlm/skills").glob("*.py")),
+                *sorted((root / "src/fleet_rlm/turn").glob("*.py")),
+                root / "src/fleet_rlm/agent.py",
+                root / "eval_datasets/project_routing.jsonl",
+                *sorted((root / "src/fleet_rlm/rlm").glob("*.py")),
+                *sorted((root / "src/fleet_rlm/skills").glob("*.py")),
                 root / "scripts/workflow_http.py",
                 root / "scripts/workflow_evidence.py",
-                *sorted((root / "backend/skills").glob("*/SKILL.md")),
+                *sorted((root / "skills").glob("*/SKILL.md")),
             ]
         },
     }

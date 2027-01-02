@@ -84,9 +84,9 @@ git clone https://github.com/Qredence/fleet-rlm.git
 cd fleet-rlm/frontend
 pnpm install --frozen-lockfile
 pnpm build                 # the web app, which the backend serves
-cd ../backend
+cd ..
 uv sync --locked
-uv run fleet-rlm init      # writes backend/.env
+uv run fleet-rlm init      # writes .env in the repository root
 uv run fleet-rlm sandbox
 uv run fleet-rlm migrate
 uv run fleet-rlm serve
@@ -117,7 +117,9 @@ fleet-rlm migrate   # apply database migrations
 fleet-rlm serve
 ```
 
-In a clone, run `uv sync --locked` in `backend/` instead of the first command, add `uv run` before the others, and rebuild the web app with `pnpm install --frozen-lockfile` and `pnpm build` in `frontend/`.
+In a clone, run `uv sync --locked` from the repository root instead of the first command, add `uv run` before the others, and rebuild the web app with `pnpm install --frozen-lockfile` and `pnpm build` in `frontend/`.
+
+The source checkout now reads the root `.env`. If you used `backend/.env`, review both files and keep a copy before switching the configuration. If you ran local MLflow from the old layout, keep its database and artifact directory together when moving them to the new working directory.
 
 - **Project-only sessions (`0030`):** stop older workers and snapshot Postgres before running `fleet-rlm migrate`. Migration `0030_project_only_sessions` permanently deletes standalone sessions (`project_id IS NULL`) and legacy `session`/`global` fact memories.
 - **Installed skills:** releases before 0.16.0 stored them on disk, and this version doesn't read those files. Import them with 0.16.0 before you upgrade, or install them again.

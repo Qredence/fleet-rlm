@@ -1,6 +1,6 @@
 # Operating Fleet-RLM
 
-For installation and local startup, start with the [README](../../README.md) and [backend environment example](../../backend/.env.example). To run Fleet from PyPI, see [Run Fleet from PyPI](#run-fleet-from-pypi).
+For installation and local startup, start with the [README](../../README.md) and [backend environment example](../../.env.example). To run Fleet from PyPI, see [Run Fleet from PyPI](#run-fleet-from-pypi).
 
 ## Run Fleet from PyPI
 
@@ -29,7 +29,7 @@ A failed check lets you edit the step, retry, or continue. Answers are saved to 
 
 `sandbox` builds the image `fleet-rlm-<version>-dspy-<dspy-version>-py314` from the packaged `Dockerfile`, lock, and skills, then records it as `FLEET_DAYTONA_IMAGE`. Rerunning `sandbox` reuses a ready image. After an upgrade, `serve` asks you to rebuild if the configured image name is from another version.
 
-In an interactive terminal, `serve` offers to install a newer PyPI release with uv (`uv tool upgrade` for a `uv tool` install). It loads `./.env` into the environment, so keys outside the `FLEET_` prefix such as `TYPESAFE_API_KEY` reach the API; variables already set win. Set `FLEET_NO_UPDATE_CHECK=1` to skip the check. The API and the web app share one address, and Fleet accepts no requests from pages on another one. Other settings are listed in the [backend environment example](../../backend/.env.example).
+In an interactive terminal, `serve` offers to install a newer PyPI release with uv (`uv tool upgrade` for a `uv tool` install). It loads `./.env` into the environment, so keys outside the `FLEET_` prefix such as `TYPESAFE_API_KEY` reach the API; variables already set win. Set `FLEET_NO_UPDATE_CHECK=1` to skip the check. The API and the web app share one address, and Fleet accepts no requests from pages on another one. Other settings are listed in the [backend environment example](../../.env.example).
 
 ## Configure providers and shared access
 
@@ -55,7 +55,7 @@ Fleet automatically saves large inline documents in the session's object storage
 
 ## Build and roll out the sandbox image
 
-Use the Daytona CLI for the target project. Set `FLEET_DAYTONA_REGION` to the deployment region and archive a committed revision from the repository root.
+Use the Daytona CLI for the target project. Set `FLEET_DAYTONA_REGION` to the deployment region and archive a committed revision from the repository root. The archive uses `backend/snapshot/Dockerfile` as its Dockerfile path.
 
 ```bash
 revision=$(git rev-parse HEAD)
@@ -66,12 +66,12 @@ printf '%s\n' '{"cpu_arch":"amd64"}' | daytona image build "fleet-rlm-$(git rev-
   --context "$context" --file - --yes
 ```
 
-When updating sandbox dependencies, edit `backend/snapshot/requirements.in` and refresh the Linux amd64 Python 3.14 lock. The image removes pip and sets `UV_SYSTEM_PYTHON=1`, so sandbox code installs packages only with `uv pip install`.
+When updating sandbox dependencies, edit `snapshot/requirements.in` and refresh the Linux amd64 Python 3.14 lock. The image removes pip and sets `UV_SYSTEM_PYTHON=1`, so sandbox code installs packages only with `uv pip install`.
 
 ```bash
-uv pip compile backend/snapshot/requirements.in --python-version 3.14 \
+uv pip compile snapshot/requirements.in --python-version 3.14 \
   --python-platform x86_64-unknown-linux-gnu --generate-hashes \
-  --only-binary :all: -o backend/snapshot/requirements.lock
+  --only-binary :all: -o snapshot/requirements.lock
 ```
 
 Record the source revision, image ID, region, and architecture. Set the ready `img_…` ID as `FLEET_DAYTONA_IMAGE` in staging and verify a fresh session. Check `daytona org limits` and the current sandbox inventory against expected concurrent cold sessions across workers. Reduce `FLEET_MAX_CONCURRENT_TURNS_PER_WORKER` if capacity is tight. Existing workspaces whose guest Python 3.14, DSPy, or Pydantic version mismatches the host are automatically deleted and replaced on reuse (`StaleImageError`); other workspaces age out under the configured lifecycle. Follow the [Daytona v2 staging and rollout checks](../daytona-v2-migration.md) to promote the tested backend and image together.
@@ -114,12 +114,11 @@ cap. Increasing publication limits alone does not increase the verifier cap.
 
 ## Enable MLflow tracing
 
-The package includes the MLflow client, not the server. Optimization runs attach their training examples and score table only when the full package is installed too: `uv tool install --python 3.14 fleet-rlm --with "mlflow<3.20"`. A development checkout has it. For local tracing, run `make mlflow` in a separate terminal and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001` for Fleet. The command starts MLflow on the host using the backend’s locked Python environment, stores tracking data in `backend/mlflow.db`, and serves artifacts from `backend/mlruns/`. Press Ctrl+C to stop the server. Find a chat trace by `fleet.run_id` or the MLflow session ID. Optimizer runs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
+The package includes the MLflow client, not the server. Optimization runs attach their training examples and score table only when the full package is installed too: `uv tool install --python 3.14 fleet-rlm --with "mlflow<3.20"`. A development checkout has it. For local tracing, run `make mlflow` in a separate terminal and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001` for Fleet. The command starts MLflow on the host using the repository’s locked Python environment, stores tracking data in `mlflow.db`, and serves artifacts from `mlruns/`. Press Ctrl+C to stop the server. Find a chat trace by `fleet.run_id` or the MLflow session ID. Optimizer runs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
 
 ## Run offline optimization
 
 ```bash
-cd backend
 uv run fleet-rlm optimize agent --evaluate
 uv run fleet-rlm optimize skills --dataset skills.jsonl
 uv run fleet-rlm optimize memory
@@ -127,14 +126,13 @@ uv run fleet-rlm optimize memory
 
 To tune what chats use, open **Optimization**, choose a program, run **Optimize**, then choose **Use this version** on the run. A **Skill selector** or **Memory gate** version applies only while Settings names the exact decision model it was tuned with, so set an exact release such as `typesafe:jev-1.14.0` first. **Back to default** undoes the choice. See the [evaluation guide](../evaluation.md).
 
-To calibrate skill selection, upload a labeled JSONL file under **Optimization → Skill selector** and choose **Optimize**. Keep whole lineages within a single split. The existing `expected_skill` and `secondary_skills` labels describe the required set. Add optional `workspace_files` entries with `path` and `kind` (`input` or `artifact`), `pinned_skills`, and `forbidden_skills`. Install the [parcel fixture](../../backend/eval_datasets/skill_candidates/parcel-threshold-demo-1203/SKILL.md) in the evaluation host's isolated `FLEET_SKILLS_DIR` before uploading the [implicit routing dataset](../../backend/eval_datasets/skill_routing_implicit.jsonl). Open the run to see the expected and chosen skills of each case.
+To calibrate skill selection, upload a labeled JSONL file under **Optimization → Skill selector** and choose **Optimize**. Keep whole lineages within a single split. The existing `expected_skill` and `secondary_skills` labels describe the required set. Add optional `workspace_files` entries with `path` and `kind` (`input` or `artifact`), `pinned_skills`, and `forbidden_skills`. Install the [parcel fixture](../../eval_datasets/skill_candidates/parcel-threshold-demo-1203/SKILL.md) in the evaluation host's isolated `FLEET_SKILLS_DIR` before uploading the [implicit routing dataset](../../eval_datasets/skill_routing_implicit.jsonl). Open the run to see the expected and chosen skills of each case.
 
 Compare a candidate against the incumbent on the frozen holdout with the same Jev snapshot. Supply `--calibration` with a saved version 2 artifact when qualifying fitted thresholds. The command exits unsuccessfully if the candidate misses the recall, extra-activation, or exclusion gate.
 
 ```bash
-cd backend
 FLEET_DECISION_MODEL=typesafe:jev-1.14.0 uv run --locked --env-file .env \
-  python ../scripts/diagnostics/skill_routing_acceptance.py --incumbent 57eb08464 \
+  python scripts/diagnostics/skill_routing_acceptance.py --incumbent 57eb08464 \
   --repeats 3 --output "${FLEET_EVAL_OUTPUT:-../.fleet-evidence}/skill-routing"
 ```
 
@@ -158,7 +156,7 @@ Open a generated `SKILL.md` preview (from the message’s Artifacts list or **Co
 
 ## Test project publication
 
-Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From `backend/`, run `uv run alembic upgrade head` and confirm with `uv run alembic current`. Use direct connections for migrations and pooled runtime connections. Keep the bucket and database on the same test branch.
+Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From the repository root, run `uv run alembic upgrade head` and confirm with `uv run alembic current`. Use direct connections for migrations and pooled runtime connections. Keep the bucket and database on the same test branch.
 
 1. Create a project with `POST /api/projects` and a JSON `name`. Pass its `project_id` to `POST /api/sessions` (required; standalone threads are not supported). Filter sessions by `project_id`. Membership is permanent.
 2. Upload to `POST /api/sessions/{id}/files`. Keep the returned file ID and SHA-256. A replacement keeps the ID.
@@ -198,16 +196,16 @@ For rollback, restart all workers on a build compatible with the installed schem
 
 ## Develop on a Neon branch
 
-`backend/.env` points at `main`. To try a change against a copy of its data, authenticate the Neon CLI to the Fleet project, then run from the repository root:
+`.env` points at `main`. To try a change against a copy of its data, authenticate the Neon CLI to the Fleet project, then run from the repository root:
 
 ```sh
 make neon-branch
 make dev-backend BRANCH=1
 ```
 
-`make neon-branch` creates a child of `main` that expires after 7 days. It unlinks the copied threads from `main`'s sandboxes, so deleting a thread on the branch leaves them alone. Then it writes the branch's `app_runtime` pooled URL, `app_migrator` direct URL and Object Storage keys to `backend/.env.branch`, readable only by you. `backend/.env` doesn't change. For another lifetime, run `(cd backend && uv run --locked python ../scripts/neon/dev_branch.py --days 1)`.
+`make neon-branch` creates a child of `main` that expires after 7 days. It unlinks the copied threads from `main`'s sandboxes, so deleting a thread on the branch leaves them alone. Then it writes the branch's `app_runtime` pooled URL, `app_migrator` direct URL and Object Storage keys to `.env.branch`, readable only by you. `.env` doesn't change. For another lifetime, run `uv run --locked python scripts/neon/dev_branch.py --days 1`.
 
-`BRANCH=1` loads `.env.branch` after `.env`, so plain `make dev-backend` still uses `main`. The installation’s provider and sandbox credentials still apply. Other commands take both files in that order. For example, to migrate the branch from `backend/`:
+`BRANCH=1` loads `.env.branch` after `.env`, so plain `make dev-backend` still uses `main`. The installation’s provider and sandbox credentials still apply. Other commands take both files in that order. For example, to migrate the branch from the repository root:
 
 ```sh
 uv run --locked --env-file .env --env-file .env.branch fleet-rlm migrate
@@ -220,14 +218,14 @@ Variables already exported in your shell win over both files, so unset any `FLEE
 Use a disposable schema-only child of protected `main`. The migrator owns the Fleet schema and uses the direct endpoint. The runtime uses the pooled endpoint with table and sequence DML privileges, plus read-only access to migration metadata. With the Neon CLI authenticated to the Fleet project, run from the repository root:
 
 ```sh
-(cd backend && PGSSLROOTCERT=/etc/ssl/cert.pem uv run --locked python ../scripts/neon/rehearse_roles.py)
+PGSSLROOTCERT=/etc/ssl/cert.pem uv run --locked python scripts/neon/rehearse_roles.py
 ```
 
 The [rehearsal runner](../../scripts/neon/rehearse_roles.py) creates a 24-hour child, verifies branch metadata, both endpoint types and SQL identities, then runs [the provisioning transaction](../../scripts/neon/fleet_roles.sql), Alembic, permission probes and the contention test. Use your system CA bundle path if it differs. To rerun through existing loopback forwards, pass the child's ID and set `REHEARSAL_DIRECT_PORT=15433` and `REHEARSAL_POOL_PORT=15432`. A rerun reuses the provisioned credentials. A schema-only child has no revision row, so the runner records Alembic head and skips the migration and row-survival checks; it still exercises permissions and root contention. Expect six `42501` results and `1 passed`, which is not migration evidence. Production `main` uses `app_runtime` for the pooled URL and `app_migrator` for the direct URL. Capacity, latency and throughput remain unmeasured.
 
 ## Publish a release
 
-1. Merge a pull request that sets `version` in `backend/pyproject.toml`, updates `uv.lock`, and moves the changelog's Unreleased entries under the new version. When a dependency cap changes, raise the cap and the lock together.
+1. Merge a pull request that sets `version` in `pyproject.toml`, updates `uv.lock`, and moves the changelog's Unreleased entries under the new version. When a dependency cap changes, raise the cap and the lock together.
 2. Wait for CI on that `main` commit. `wheel-check` builds the package, checks its PyPI page, and installs it on Python 3.14.
 3. In CircleCI, run the pipeline that uses [`.circleci/deploy.yml`](../../.circleci/deploy.yml) on `main`. Set `release_version` to the version, such as `0.17.0`, and `release_sha` to the full hash of the commit at the head of `main`. It stops if either doesn't match, or if PyPI already has the version.
 4. After `pypi-canary` passes, tag the commit as `v<version>` and create the GitHub release from its changelog section.
@@ -247,7 +245,7 @@ PyPI never accepts the same version twice. To fix a bad release, publish a new v
 
 ## Resume interrupted session deletion
 
-`DELETE /api/sessions/{id}` marks the session deleting before it removes the Daytona sandbox and the session's row. If Daytona fails, the session stays marked and the request returns 503. To finish marked sessions without waiting for a client retry, run from `backend/`:
+`DELETE /api/sessions/{id}` marks the session deleting before it removes the Daytona sandbox and the session's row. If Daytona fails, the session stays marked and the request returns 503. To finish marked sessions without waiting for a client retry, run from the repository root:
 
 ```sh
 uv run fleet-rlm resume-session-deletes --limit 20
@@ -258,8 +256,8 @@ Each pass attempts at most `--limit` marked sessions, oldest first, in the same 
 ## Review project cases offline
 
 ```sh
-uv run --locked --project backend python scripts/diagnostics/project_cases.py --case noisy
-uv run --locked --project backend python scripts/diagnostics/project_cases.py
+uv run --locked python scripts/diagnostics/project_cases.py --case noisy
+uv run --locked python scripts/diagnostics/project_cases.py
 ```
 
 The first command prints only the fixture setup. Publish each pair in order using the project file endpoint, replacing the path head when applicable. Supply only the specified memories. Use a fresh project per arm with no completed sibling answers, selected context or pins. The second prints private reference values. Keep those out of the model inputs.
@@ -268,17 +266,17 @@ For offline review, supply `project_cases.py --review reviews.jsonl`. Each row i
 
 Match model calls to predictor spans and count individual completed project tool calls inside each Python action.
 
-Live execution needs separate budget approval. Use isolated Neon, private storage and Daytona. For the Decision comparison use `scripts/diagnostics/skill_routing_acceptance.py` with `--dataset backend/eval_datasets/project_routing.jsonl` from the root, a compatible incumbent ref, exact Decision snapshot and matching calibration. Include the existing policy restriction tests. Retain the general routing suite as a separate regression gate.
+Live execution needs separate budget approval. Use isolated Neon, private storage and Daytona. For the Decision comparison use `scripts/diagnostics/skill_routing_acceptance.py` with `--dataset eval_datasets/project_routing.jsonl` from the root, a compatible incumbent ref, exact Decision snapshot and matching calibration. Include the existing policy restriction tests. Retain the general routing suite as a separate regression gate.
 
 ## Qualify project reuse
 
-Use `backend/` for the following commands. They only write schedules. The default
+Run these commands from the repository root. They only write schedules. The default
 pilot still contains 24 attempts. Choose a new output file for every invocation.
 
 ```sh
-uv run --locked python ../scripts/project_reuse_cases.py --study --output /tmp/study.json
-uv run --locked python ../scripts/project_reuse_cases.py --smoke --output /tmp/smoke.json
-uv run --locked python ../scripts/project_reuse_cases.py --method balance data-analysis --output /tmp/method.json
+uv run --locked python scripts/project_reuse_cases.py --study --output /tmp/study.json
+uv run --locked python scripts/project_reuse_cases.py --smoke --output /tmp/smoke.json
+uv run --locked python scripts/project_reuse_cases.py --method balance data-analysis --output /tmp/method.json
 uv run --locked pytest tests/test_skills.py -k project
 ```
 
@@ -305,17 +303,16 @@ at least 50% fewer manual file actions. Keep original setup separate.
 From the repository root, prepare a schedule and inspect the selector without inference. Use fresh output paths. The selector reads backend settings and requires an exact Decision model and the expected eligible catalog.
 
 ```sh
-uv run --locked --project backend python scripts/project_reuse_cases.py --output /tmp/fleet-schedule.json
-cd backend
-FLEET_DECISION_MODEL=typesafe:jev-1.14.0 uv run --locked python ../scripts/diagnostics/skill_routing_acceptance.py --dry-run --incumbent dd6f9a9b7 --dataset eval_datasets/project_routing.jsonl --repeats 1 --output /tmp/fleet-routing
+uv run --locked python scripts/project_reuse_cases.py --output /tmp/fleet-schedule.json
+FLEET_DECISION_MODEL=typesafe:jev-1.14.0 uv run --locked python scripts/diagnostics/skill_routing_acceptance.py --dry-run --incumbent dd6f9a9b7 --dataset eval_datasets/project_routing.jsonl --repeats 1 --output /tmp/fleet-routing
 ```
 
-Check the protocol and ceilings in `docs/PRD/PROJECT-CONTEXT-EVALUATION.md` (last at `5aa8ba1a1`). After separate approval, run on an isolated Neon branch, private bucket and dedicated Daytona environment. Use a detached worktree of the frozen commit with a separate env file, so no development `.env` fills unset values. For historical builds that gate projects, including `dd6f9a9b7`, set `FLEET_PROJECTS_ENABLED=true` in that build’s env file. Create a Neon child branch with the CLI and a storage credential scoped to it, without `neon link` or `neon checkout`. Use a dedicated Daytona v2 project with its own image, key and project budget. Confirm the exact server checkout, model snapshots, reasoning effort, Skill digests, calibration, program state and MLflow URI against the experiment record. Disable DSPy caches in the serving process before starting the API. For example, from `backend/` with the isolated environment configured, run `uv run --locked python -c 'import dspy, uvicorn; dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False); uvicorn.run("fleet_rlm.api:app", host="127.0.0.1", port=8000)'`. Do not reuse a development worker with auto-reload. Use the browser for the diagnostic prompts and review all trace pages before authorizing the pilot.
+Check the protocol and ceilings in `docs/PRD/PROJECT-CONTEXT-EVALUATION.md` (last at `5aa8ba1a1`). After separate approval, run on an isolated Neon branch, private bucket and dedicated Daytona environment. Use a detached worktree of the frozen commit with a separate env file, so no development `.env` fills unset values. For historical builds that gate projects, including `dd6f9a9b7`, set `FLEET_PROJECTS_ENABLED=true` in that build’s env file. Create a Neon child branch with the CLI and a storage credential scoped to it, without `neon link` or `neon checkout`. Use a dedicated Daytona v2 project with its own image, key and project budget. Confirm the exact server checkout, model snapshots, reasoning effort, Skill digests, calibration, program state and MLflow URI against the experiment record. Disable DSPy caches in the serving process before starting the API. Run from the frozen checkout’s Python project directory, which is the repository root for current revisions and `backend/` for older revisions. With the isolated environment configured, run `uv run --locked python -c 'import dspy, uvicorn; dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False); uvicorn.run("fleet_rlm.api:app", host="127.0.0.1", port=8000)'`. Do not reuse a development worker with auto-reload. Use the browser for the diagnostic prompts and review all trace pages before authorizing the pilot.
 
-For the approved product study use `uv run --locked python ../scripts/project_reuse_cases.py --live --keep --url http://127.0.0.1:8000 --output /tmp/fleet-live.json` from `backend/`. Record the original user attachment once per family separately from fixture replication. All 24 follow-ups use distinct projects. Check the returned project ID on every thread. Arm A attaches the file only to the current thread. Arm B publishes it during setup and starts an empty follow-up thread. Each has a fresh copy of the published source to prevent learning from earlier attempts. The schedule alternates arm order. Keep the raw report and classify outstanding rows. Never rerun a failed attempt to fill the schedule.
+For the approved product study use `uv run --locked python scripts/project_reuse_cases.py --live --keep --url http://127.0.0.1:8000 --output /tmp/fleet-live.json` from the repository root. Record the original user attachment once per family separately from fixture replication. All 24 follow-ups use distinct projects. Check the returned project ID on every thread. Arm A attaches the file only to the current thread. Arm B publishes it during setup and starts an empty follow-up thread. Each has a fresh copy of the published source to prevent learning from earlier attempts. The schedule alternates arm order. Keep the raw report and classify outstanding rows. Never rerun a failed attempt to fill the schedule.
 
 Live runs are unattended. They require a dedicated MLflow experiment. Before the first attempt the runner compares the server's Daytona image and experiment with its own settings and records the server settings. Incorrect answers, artifacts and evidence, confirmed terminal model parse failures, turns that end cleanly without a submission and unproven reuse are recorded and the run continues. The run stops on a service failure, evidence from another project or a manual opening of project files, a changed project file during the turn, a cached model call, or a missing trace, metering, prompt or Skill digest. `--limit N` starts at most N scheduled attempts. `--resume REPORT` continues the remaining scheduled rows of the same program into a new output file and records an interrupted attempt as an execution failure. Fix only the environment before resuming. A disclosure, overwrite or cache halt fails qualification, cannot be resumed and is never scored. Record first calculation action, time to calculation, repeated calculations, transferred bytes and billed sandbox seconds when available.
 
-Review afterwards. An independent reviewer inspects each saved answer, Python calculation, source identity and trace, and compares the input and result independently. A verified open alone cannot prove support. Add one JSONL annotation per `awaiting_review` row only, with its `run_id`, boolean `supported` and list `unsupported_claims`. Run `uv run --locked python ../scripts/project_reuse_cases.py --review /tmp/fleet-live.json /tmp/fleet-reviews.jsonl --output /tmp/fleet-reviewed.json`. A supported answer from an ineligible attempt remains unverified. Incorrect answers, execution failures, missing evidence, unsupported answers and skipped attempts all remain in the scheduled denominator. Withhold comparative conclusions for incomplete runs or any recorded halt. Missing telemetry voids interval estimates. It also withholds a comparative conclusion unless that conclusion still holds with every unmetered attempt scored as a success for its own arm. Record any such exception with the result. After exporting evidence, release test sandboxes, remove only the test threads and dispose of the isolated branch and bucket under the agreed retention policy.
+Review afterwards. An independent reviewer inspects each saved answer, Python calculation, source identity and trace, and compares the input and result independently. A verified open alone cannot prove support. Add one JSONL annotation per `awaiting_review` row only, with its `run_id`, boolean `supported` and list `unsupported_claims`. Run `uv run --locked python scripts/project_reuse_cases.py --review /tmp/fleet-live.json /tmp/fleet-reviews.jsonl --output /tmp/fleet-reviewed.json`. A supported answer from an ineligible attempt remains unverified. Incorrect answers, execution failures, missing evidence, unsupported answers and skipped attempts all remain in the scheduled denominator. Withhold comparative conclusions for incomplete runs or any recorded halt. Missing telemetry voids interval estimates. It also withholds a comparative conclusion unless that conclusion still holds with every unmetered attempt scored as a success for its own arm. Record any such exception with the result. After exporting evidence, release test sandboxes, remove only the test threads and dispose of the isolated branch and bucket under the agreed retention policy.
 
 Run `pnpm e2e` in `frontend/` against the isolated stack for replacement, draft recovery and deletion. Check reload, Stop, knowledge scope, source links and stale recomputation separately. Follow the [Daytona release gates](../daytona-v2-migration.md#release-gates) for cold, warm and replaced VMs with events enabled and disabled. Preserve receipts and objects during rollback as described under Recover a save.

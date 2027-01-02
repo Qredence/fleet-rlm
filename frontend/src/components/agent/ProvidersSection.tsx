@@ -918,7 +918,7 @@ export function ProvidersSection({
           </div>
           <CodeBlock size="sm">
             <CodeBlockHeader>
-              <CodeBlockTitle>Generate a Fernet encryption key (run in backend/)</CodeBlockTitle>
+              <CodeBlockTitle>Generate a Fernet encryption key (run from the repository root)</CodeBlockTitle>
               <CodeBlockActions>
                 <Tooltip>
                   <TooltipTrigger render={<span className="inline-flex" />}>
