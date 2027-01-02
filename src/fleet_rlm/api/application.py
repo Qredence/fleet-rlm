@@ -30,10 +30,10 @@ from fleet_rlm.api.access import WorkspaceAccess, require_auth
 from fleet_rlm.api.dependencies import DbDep, RuntimeDep
 from fleet_rlm.config import WORKSPACE_STARTUP_HELP, Settings
 from fleet_rlm.db.projects import ProjectError
-from fleet_rlm.interpreter import DaytonaError, SandboxStartupError, make_daytona_client
 from fleet_rlm.model_access import ModelDiscoveryError
 from fleet_rlm.resources import bundled
 from fleet_rlm.runtime import Runtime
+from fleet_rlm.sandbox.daytona import DaytonaError, SandboxStartupError, make_daytona_client
 from fleet_rlm.session_cleanup import sweep_objects
 from fleet_rlm.skills import SkillRegistry
 from fleet_rlm.storage import ObjectStorage, StorageError, StorageObjectMissing

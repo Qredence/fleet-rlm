@@ -33,18 +33,7 @@ from support.models import FakeMemoryLM, FakeSkillLM
 from support.sandbox import LocalSandbox
 from support.workspace import PAYLOAD
 
-from fleet_rlm import (
-    agent,
-    datasets,
-    db,
-    evals,
-    interpreter,
-    llm,
-    optimize_runs,
-    skills,
-    tools,
-    workspace_files,
-)
+from fleet_rlm import agent, datasets, db, evals, llm, optimize_runs, skills, tools
 from fleet_rlm.api import optimize as http_optimize
 from fleet_rlm.config import Settings
 from fleet_rlm.evals import judge
@@ -60,6 +49,8 @@ from fleet_rlm.memory import (
 from fleet_rlm.optimize import cases, programs, worker
 from fleet_rlm.optimize_runs import Job
 from fleet_rlm.resources import PROJECT_ROOT
+from fleet_rlm.sandbox import daytona as daytona_host
+from fleet_rlm.sandbox import files as sandbox_files
 from fleet_rlm.skills import SkillRegistry, build_skill_selector, unavailable_skill_selection
 from fleet_rlm.turn import memories, routing
 
@@ -582,11 +573,11 @@ def local_sandbox(monkeypatch, tmp_path):
     async def client(*_args):
         yield None
 
-    monkeypatch.setattr(interpreter, "make_daytona_client", client)
-    monkeypatch.setattr(interpreter, "ephemeral_sandbox", ephemeral)
-    monkeypatch.setattr(workspace_files, "stage_workspace_bytes", AsyncMock(return_value=[]))
-    monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
-    monkeypatch.setattr(workspace_files, "collect_workspace_artifacts", AsyncMock(return_value={}))
+    monkeypatch.setattr(daytona_host, "make_daytona_client", client)
+    monkeypatch.setattr(daytona_host, "ephemeral_sandbox", ephemeral)
+    monkeypatch.setattr(sandbox_files, "stage_workspace_bytes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(sandbox_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
+    monkeypatch.setattr(sandbox_files, "collect_workspace_artifacts", AsyncMock(return_value={}))
 
 
 def _agent_rows() -> list[dict[str, Any]]:
@@ -641,7 +632,7 @@ def test_case_loop_shares_one_daytona_client_and_closes_after_sandbox_cleanup(
         finally:
             events.append("client_exit")
 
-    monkeypatch.setattr(interpreter, "make_daytona_client", fake_client)
+    monkeypatch.setattr(daytona_host, "make_daytona_client", fake_client)
 
     with cases.case_loop(settings) as run:
         seen_clients = [
@@ -737,7 +728,7 @@ def test_case_loop_prevents_toctou_deadlock_on_loop_close(settings, monkeypatch)
     async def noop_client(_settings):
         yield object()
 
-    monkeypatch.setattr(interpreter, "make_daytona_client", noop_client)
+    monkeypatch.setattr(daytona_host, "make_daytona_client", noop_client)
     monkeypatch.setattr(asyncio.BaseEventLoop, "close", tracking_close)
     monkeypatch.setattr(cases, "_schedule_case", delayed_schedule)
 

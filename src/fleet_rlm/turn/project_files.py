@@ -17,15 +17,15 @@ from fleet_rlm.activity import Fields, Kind, RunActivity
 from fleet_rlm.config import scrub_secrets
 from fleet_rlm.db import projects as project_store
 from fleet_rlm.db.models import ProjectFile
-from fleet_rlm.interpreter import AsyncSandbox
 from fleet_rlm.runtime import Runtime
-from fleet_rlm.turn import history
-from fleet_rlm.turn.state import ToolGuidanceError, Turn, guided, parse_tool_uuid
-from fleet_rlm.workspace_files import (
+from fleet_rlm.sandbox.daytona import AsyncSandbox
+from fleet_rlm.sandbox.files import (
     project_staging_directory,
     stage_verified_file,
     verify_staged_files,
 )
+from fleet_rlm.turn import history
+from fleet_rlm.turn.state import ToolGuidanceError, Turn, guided, parse_tool_uuid
 
 PROJECT_PAGE_SIZE = 20
 PROJECT_OPENS_PER_TURN = 32

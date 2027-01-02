@@ -40,8 +40,6 @@ def broken_links():
 
 
 if __name__ == "__main__":
-    subprocess.run(
-        ["ruff", "check", "--config", "pyproject.toml", "scripts"], check=True
-    )
+    subprocess.run(["ruff", "check", "--config", "pyproject.toml", "scripts"], check=True)
     if problems := list(broken_links()):
         raise SystemExit("\n".join(problems))

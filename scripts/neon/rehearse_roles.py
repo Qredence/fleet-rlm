@@ -22,9 +22,7 @@ REFERENCE = "br-delicate-resonance-bhmsutt5"
 
 
 def neon(*args):
-    return subprocess.check_output(
-        ["neonctl", *args, "--project-id", PROJECT], text=True
-    ).strip()
+    return subprocess.check_output(["neonctl", *args, "--project-id", PROJECT], text=True).strip()
 
 
 def require(ok, message):
@@ -73,9 +71,7 @@ def rehearsal_branch():
 
 def endpoints(branch_id, direct_role, pooled_role):
     direct = make_url(neon("connection-string", branch_id, "--role-name", direct_role))
-    pooled = make_url(
-        neon("connection-string", branch_id, "--pooled", "--role-name", pooled_role)
-    )
+    pooled = make_url(neon("connection-string", branch_id, "--pooled", "--role-name", pooled_role))
     require(
         direct.host
         and pooled.host
@@ -116,9 +112,7 @@ def checked(url, branch_id):
 
 def provision(owner):
     with owner.transaction():
-        head = ScriptDirectory.from_config(
-            Config(str(ROOT / "alembic.ini"))
-        ).get_current_head()
+        head = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini"))).get_current_head()
         row = owner.execute("SELECT version_num FROM public.alembic_version").fetchone()
         if row is None:
             # Schema-only branches copy tables and roles, not rows.
@@ -132,9 +126,7 @@ def provision(owner):
         roles = owner.execute(
             "SELECT rolname FROM pg_roles WHERE rolname IN ('app_runtime','app_migrator')"
         ).fetchall()
-        require(
-            not roles or len(roles) == 2, "Incomplete role pair on rehearsal branch"
-        )
+        require(not roles or len(roles) == 2, "Incomplete role pair on rehearsal branch")
         owns_all_tables = bool(
             roles
             and owner.execute(
@@ -223,34 +215,24 @@ def verify_runtime(conn, existing_id, existing_project_id):
                 "DML failed",
             )
             require(
-                conn.execute(
-                    "DELETE FROM public.sessions WHERE id = %s", (session_key,)
-                ).rowcount
+                conn.execute("DELETE FROM public.sessions WHERE id = %s", (session_key,)).rowcount
                 == 1,
                 "Delete failed",
             )
     finally:
-        conn.execute(
-            "DELETE FROM public.sessions WHERE project_id = %s", (probe_project_id,)
-        )
+        conn.execute("DELETE FROM public.sessions WHERE project_id = %s", (probe_project_id,))
         require(
-            conn.execute(
-                "DELETE FROM public.projects WHERE id = %s", (probe_project_id,)
-            ).rowcount
+            conn.execute("DELETE FROM public.projects WHERE id = %s", (probe_project_id,)).rowcount
             == 1,
             "Probe project delete failed",
         )
     for table, column in (("role_rehearsal_probe", "label"),):
         relation, field = sql.Identifier("public", table), sql.Identifier(column)
         key = conn.execute(
-            sql.SQL("INSERT INTO {} ({}) VALUES ('slice2') RETURNING id").format(
-                relation, field
-            )
+            sql.SQL("INSERT INTO {} ({}) VALUES ('slice2') RETURNING id").format(relation, field)
         ).fetchone()[0]
         conn.execute(
-            sql.SQL("UPDATE {} SET {} = 'verified' WHERE id = %s").format(
-                relation, field
-            ),
+            sql.SQL("UPDATE {} SET {} = 'verified' WHERE id = %s").format(relation, field),
             (key,),
         )
         require(
@@ -262,17 +244,12 @@ def verify_runtime(conn, existing_id, existing_project_id):
             "DML failed",
         )
         require(
-            conn.execute(
-                sql.SQL("DELETE FROM {} WHERE id = %s").format(relation), (key,)
-            ).rowcount
+            conn.execute(sql.SQL("DELETE FROM {} WHERE id = %s").format(relation), (key,)).rowcount
             == 1,
             "Delete failed",
         )
     require(
-        conn.execute("SELECT nextval('public.role_rehearsal_probe_id_seq')").fetchone()[
-            0
-        ]
-        > 1,
+        conn.execute("SELECT nextval('public.role_rehearsal_probe_id_seq')").fetchone()[0] > 1,
         "Sequence grant failed",
     )
     table_checks = conn.execute(
@@ -316,9 +293,7 @@ def verify_runtime(conn, existing_id, existing_project_id):
         can_update,
         can_delete,
     ) in table_checks:
-        require(
-            table_owner == "app_migrator", f"Unexpected owner for {name}: {table_owner}"
-        )
+        require(table_owner == "app_migrator", f"Unexpected owner for {name}: {table_owner}")
         require(can_select, f"Runtime missing SELECT on {name}")
         if name == "alembic_version":
             require(
@@ -387,9 +362,7 @@ def main(resources):
         existing_project_id = None
         if before != head:
             has_projects = bool(
-                conn.execute(
-                    "SELECT to_regclass('public.projects') IS NOT NULL"
-                ).fetchone()[0]
+                conn.execute("SELECT to_regclass('public.projects') IS NOT NULL").fetchone()[0]
             )
             if has_projects:
                 existing_project_id = conn.execute(
@@ -422,13 +395,10 @@ def main(resources):
             flush=True,
         )
     else:
-        subprocess.run(
-            [sys.executable, "-m", "alembic", "upgrade", "head"], env=env, check=True
-        )
+        subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], env=env, check=True)
     with checked(migrator, branch_id) as conn:
         require(
-            conn.execute("SELECT version_num FROM public.alembic_version").fetchone()
-            == (head,),
+            conn.execute("SELECT version_num FROM public.alembic_version").fetchone() == (head,),
             "Revision mismatch",
         )
         conn.execute(

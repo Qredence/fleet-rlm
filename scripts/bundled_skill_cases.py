@@ -199,9 +199,7 @@ def cases(*, vision_fallback: bool = False) -> list[Case]:
             (),
             automatic=True,
         ),
-        Case(
-            "route-greeting", "Hello! Reply with a short greeting.", (), automatic=True
-        ),
+        Case("route-greeting", "Hello! Reply with a short greeting.", (), automatic=True),
     ]
     if vision_fallback:
         fixtures.append(
@@ -225,10 +223,7 @@ def cases(*, vision_fallback: bool = False) -> list[Case]:
 def verify_chart(path: str, payload: bytes) -> bool:
     if path.endswith(".svg"):
         root = ElementTree.fromstring(payload)
-        labels = {
-            "".join(node.itertext()).strip(): node
-            for node in root.findall(".//{*}text")
-        }
+        labels = {"".join(node.itertext()).strip(): node for node in root.findall(".//{*}text")}
         if not {"EU 120", "US 80", "Region", "Revenue EUR"} <= labels.keys():
             return False
         # Matplotlib renders each vertical bar as a four-corner patch. Pair categories by
@@ -240,9 +235,7 @@ def verify_chart(path: str, payload: bytes) -> bool:
             path_node = group.find("{*}path")
             if path_node is None or "clip-path" not in path_node.attrib:
                 continue
-            coords = re.findall(
-                r"[ML]\s*([-+\d.eE]+)[ ,]+([-+\d.eE]+)", path_node.get("d", "")
-            )
+            coords = re.findall(r"[ML]\s*([-+\d.eE]+)[ ,]+([-+\d.eE]+)", path_node.get("d", ""))
             xs = sorted({float(x) for x, _ in coords})
             ys = sorted({float(y) for _, y in coords})
             if len(coords) == 4 and len(xs) == len(ys) == 2:
@@ -254,9 +247,7 @@ def verify_chart(path: str, payload: bytes) -> bool:
             label = labels.get(category, labels[annotation])
             if "x" in label.attrib:
                 x = float(label.attrib["x"])
-            elif match := re.search(
-                r"translate\(\s*([-+\d.eE]+)", label.get("transform", "")
-            ):
+            elif match := re.search(r"translate\(\s*([-+\d.eE]+)", label.get("transform", "")):
                 x = float(match[1])
             else:
                 return False

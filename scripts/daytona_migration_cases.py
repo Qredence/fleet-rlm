@@ -16,11 +16,7 @@ from bundled_skill_cases import verify_chart
 from workflow_evidence import workspace_trace_root, workspace_trace_usage
 
 from fleet_rlm.config import Settings
-from fleet_rlm.interpreter import (
-    delete_sandbox_by_id,
-    get_running_sandbox,
-    make_daytona_client,
-)
+from fleet_rlm.sandbox.daytona import delete_sandbox_by_id, get_running_sandbox, make_daytona_client
 
 _CSV = b"value\n2\n5\n11\n"
 _CHART = "artifacts/result.png"
@@ -190,9 +186,7 @@ def _verify_trace(turn: dict, spans: list) -> None:
                 and (
                     parents_include(span, parent_cells)
                     if run["parent"]
-                    else not any(
-                        parent.name == "RLM.forward" for parent in ancestors(span)
-                    )
+                    else not any(parent.name == "RLM.forward" for parent in ancestors(span))
                 )
             ),
             None,
@@ -248,9 +242,7 @@ def _attach_traces(
         for trace in traces:
             spans = trace.data.spans
             root = workspace_trace_root(trace)
-            if root is None or not any(
-                span.name == "daytona.python.execute" for span in spans
-            ):
+            if root is None or not any(span.name == "daytona.python.execute" for span in spans):
                 continue
             if (
                 trace.info.tags.get("fleet.run_id") != turn["run_id"]
@@ -261,8 +253,7 @@ def _attach_traces(
             tokens = tokens or trace.info.token_usage
             error = None
             if not model_calls or any(
-                (tokens or {}).get(key) is None
-                for key in ("input_tokens", "output_tokens")
+                (tokens or {}).get(key) is None for key in ("input_tokens", "output_tokens")
             ):
                 error = "Missing model usage"
             recorded = {
@@ -310,9 +301,7 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
     tracker = mlflow.MlflowClient()
     headers = {}
     if settings.api_bearer_token:
-        headers["Authorization"] = (
-            f"Bearer {settings.api_bearer_token.get_secret_value()}"
-        )
+        headers["Authorization"] = f"Bearer {settings.api_bearer_token.get_secret_value()}"
     await asyncio.to_thread(output.mkdir, parents=True, exist_ok=True)
     rows = []
 
@@ -341,9 +330,7 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
             route = f"/api/sessions/{session_id}"
 
             async def upload(name: str, data: bytes) -> None:
-                file = await call(
-                    "POST", route + "/files", files={"file": (name, data)}
-                )
+                file = await call("POST", route + "/files", files={"file": (name, data)})
                 read = await call("GET", route + "/files/files/" + name)
                 digest = hashlib.sha256(data).hexdigest()
                 _require(
@@ -381,9 +368,7 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                 history = (await call("GET", route + "/messages")).json()
                 message = history[-1]
                 parts = message["parts"]
-                actual = "".join(
-                    part["text"] for part in parts if part["type"] == "text"
-                )
+                actual = "".join(part["text"] for part in parts if part["type"] == "text")
                 row["turns"].append(
                     {
                         "run_id": message["id"],
@@ -410,9 +395,7 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                     not any(frame["type"] in {"abort", "error"} for frame in frames),
                     "Failed turn",
                 )
-                _require(
-                    actual.strip().lower() == answer, f"Unexpected answer {actual!r}"
-                )
+                _require(actual.strip().lower() == answer, f"Unexpected answer {actual!r}")
                 _require(
                     sum(p["type"] == "tool-python_exec" for p in parts) >= cells,
                     "Too few cells",
@@ -454,17 +437,13 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                     await chat(_SECOND, "18; fresh", cells=1, depth=0)
                     row["warm_vm"] = await vm_id()
                     _require(row["warm_vm"] == original, "Warm turn replaced the VM")
-                    _require(
-                        await artifact(_CHART) == chart, "Warm chart bytes changed"
-                    )
+                    _require(await artifact(_CHART) == chart, "Warm chart bytes changed")
                     await delete_sandbox_by_id(daytona, original)
                     _require(
                         await get_running_sandbox(daytona, original) is None,
                         "VM still running",
                     )
-                    _require(
-                        await artifact(_CHART) == chart, "Cold chart bytes changed"
-                    )
+                    _require(await artifact(_CHART) == chart, "Cold chart bytes changed")
                     await chat(_SECOND, "18; fresh", cells=1, depth=0)
                     current = row["second_vm"] = await vm_id()
                     _require(
@@ -489,15 +468,12 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                             b"South: authorization explicitly denied.\n"
                         ),
                     )
-                    runs = await chat(
-                        _RECONCILE, "18|approved|rejected", cells=2, depth=2
-                    )
+                    runs = await chat(_RECONCILE, "18|approved|rejected", cells=2, depth=2)
                     root = row["turns"][-1]
                     root["requires_batched_query"] = True
                     _require(
                         sum(
-                            run["kind"] == "subagent"
-                            and run["parent"] == root["run_id"]
+                            run["kind"] == "subagent" and run["parent"] == root["run_id"]
                             for run in runs
                         )
                         >= 2,
@@ -508,9 +484,7 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                         and any(
                             part["type"] == "tool-python_exec"
                             and part.get("state") == "output-available"
-                            and re.search(
-                                r"\bllm_query_batched\s*\(", part.get("input", "")
-                            )
+                            and re.search(r"\bllm_query_batched\s*\(", part.get("input", ""))
                             for part in root["parts"]
                         ),
                         "No batched query",
@@ -544,9 +518,7 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                     row["cleanup_http"] = (await http.delete(route)).status_code
                     _require(row["cleanup_http"] == 204, "Session deletion failed")
                 except Exception as error:
-                    row.update(
-                        passed=False, cleanup_error=str(error) or type(error).__name__
-                    )
+                    row.update(passed=False, cleanup_error=str(error) or type(error).__name__)
 
         # Only an administrator can read the deployment status.
         admin_token = settings.provider_admin_token
@@ -578,12 +550,8 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
             )
         experiment = tracker.get_experiment_by_name(status["mlflow_experiment"])
         if experiment is None:
-            raise ValueError(
-                "Start the staging deployment with its configured MLflow experiment"
-            )
-        settings_evidence["image"] = status.get("daytona_image") or status.get(
-            "daytona_snapshot"
-        )
+            raise ValueError("Start the staging deployment with its configured MLflow experiment")
+        settings_evidence["image"] = status.get("daytona_image") or status.get("daytona_snapshot")
         path = output / "daytona-v2.json"
         payload = {
             "arm": "v2",
@@ -632,9 +600,7 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
             row["passed"] = False
     for row in rows:
         if not all(turn.get("trace_id") for turn in row["turns"]):
-            row.update(
-                passed=False, trace_error="One or more turns could not be traced"
-            )
+            row.update(passed=False, trace_error="One or more turns could not be traced")
         elif any(turn.get("trace_error") for turn in row["turns"]):
             row.update(
                 passed=False,

@@ -1,26 +1,240 @@
-"""Put files into a sandbox and verify them there."""
+"""Names, browsing, collection and staging of files in a sandbox and its results."""
 
 import asyncio
+import base64
 import hashlib
 import json
+import unicodedata
 from collections.abc import AsyncGenerator, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from itertools import batched
-from pathlib import Path
-from uuid import uuid4
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+from uuid import UUID, uuid4
 
-from fleet_rlm import interpreter
-from fleet_rlm.interpreter import (
+from fleet_rlm.config import Settings
+from fleet_rlm.sandbox import daytona as daytona_host
+from fleet_rlm.sandbox.daytona import (
     AsyncSandbox,
     DaytonaError,
     NotFoundError,
     SandboxCleanupError,
     SandboxStartupError,
+    TransferCancelledError,
     run_script,
     safe_workspace_component,
 )
 from fleet_rlm.skills import SkillDefinition, skill_support_files
 from fleet_rlm.tracing import span as workspace_span
+
+
+def safe_component(name: str) -> bool:
+    return safe_workspace_component(name) and ":" not in name and "%" not in name
+
+
+def valid_file_path(path: str, *, roots: tuple[str, ...] = ("files", "artifacts")) -> bool:
+    root, *parts = path.split("/")
+    return root in roots and bool(parts) and all(map(safe_component, parts))
+
+
+def result_path(session_id: UUID, path: str) -> str:
+    """Where a turn's result goes in its project. Each thread path has its own project path."""
+    name = Path(path)
+    suffix = hashlib.sha256(f"{session_id}/{path}".encode()).hexdigest()[:20]
+    stem = name.stem.encode()[:140].decode(errors="ignore")
+    filename = unicodedata.normalize("NFC", f"{stem}-{suffix}{name.suffix[:16].rstrip()}")
+    if filename.startswith("inline-message-"):
+        filename = f"result-{filename}"
+    return f"results/{filename if safe_component(filename) else f'result-{suffix}'}"
+
+
+class WorkspaceBrowseLimit(RuntimeError):
+    pass
+
+
+async def workspace_query(sandbox: AsyncSandbox, name: str, *args: str, timeout: int):
+    error = RuntimeError("Could not read the Daytona workspace")
+    result = await run_script(sandbox, name, *args, timeout=timeout, error=error)
+    return json.loads(result.stdout)
+
+
+async def list_workspace_files(sandbox: AsyncSandbox, *, timeout: int) -> list[dict]:
+    entries = await workspace_query(sandbox, "list_files", daytona_host.WORKSPACE, timeout=timeout)
+    if entries is None:
+        raise WorkspaceBrowseLimit("Workspace browsing supports up to 5,000 files")
+    return entries
+
+
+async def read_browsable_workspace_file(
+    sandbox: AsyncSandbox, relative_path: str, *, timeout: int
+) -> bytes | None:
+    result = await workspace_query(
+        sandbox, "read_file", daytona_host.WORKSPACE, relative_path, timeout=timeout
+    )
+    if result is None:
+        return None
+    if result.get("too_large"):
+        raise WorkspaceBrowseLimit("Workspace file preview and download support files up to 1 MiB")
+    return base64.b64decode(result["data"], validate=True)
+
+
+class ArtifactSizeMismatch(RuntimeError):
+    """The transferred artifact differs from its scanned size."""
+
+    def __init__(self) -> None:
+        super().__init__("An artifact changed size during publication. Retry the turn.")
+
+
+async def download_workspace_file(
+    sandbox: AsyncSandbox,
+    relative_path: str,
+    destination: Path,
+    *,
+    timeout: int,
+    expected_size: int,
+) -> None:
+    """Download a workspace file and require its scanned size."""
+    source = f"{daytona_host.WORKSPACE}/{relative_path}"
+    async with asyncio.timeout(timeout):
+        exceeded = asyncio.Event()
+
+        def stop_if_larger(written: int, _total: int | None) -> None:
+            if written > expected_size:
+                exceeded.set()
+
+        try:
+            await sandbox.fs.download_file(
+                source, destination, on_progress=stop_if_larger, cancel=exceeded
+            )
+        except TransferCancelledError as error:
+            if not exceeded.is_set():
+                raise
+            raise ArtifactSizeMismatch from error
+    if (await asyncio.to_thread(destination.stat)).st_size != expected_size:
+        raise ArtifactSizeMismatch
+
+
+class ArtifactScanLimit(RuntimeError):
+    """Discovery exceeded its work budget before artifact transfer."""
+
+
+async def list_new_artifacts(
+    sandbox: AsyncSandbox,
+    known_paths: Mapping[str, tuple[str, int]],
+    *,
+    settings: Settings,
+) -> list[dict]:
+    """Discover changed regular files within a bounded walk and hash pass."""
+    max_entries = settings.artifact_scan_max_entries
+    max_bytes = settings.artifact_scan_max_bytes
+    known = {
+        str(PurePosixPath(daytona_host.WORKSPACE) / path): info
+        for path, info in known_paths.items()
+    }
+    manifest = f"/tmp/fleet-manifest-{uuid4().hex}.json"  # noqa: S108  # Isolated Daytona guest VM path
+    try:
+        async with asyncio.timeout(60):
+            await sandbox.fs.write_bytes(manifest, json.dumps(known).encode(), atomic=True)
+            result = await workspace_query(
+                sandbox,
+                "scan_artifacts",
+                daytona_host.ARTIFACTS,
+                manifest,
+                str(max_entries),
+                str(max_bytes),
+                timeout=60,
+            )
+    except Exception, asyncio.CancelledError:
+        with suppress(DaytonaError):
+            await sandbox.fs.remove(manifest)
+        raise
+    if isinstance(result, list):
+        return result
+    limits = {
+        "entries": f"{max_entries:,} entries",
+        "bytes": f"{max_bytes:,} bytes hashed",
+        "depth": "64 nested directories",
+    }
+    if isinstance(result, str) and result in limits:
+        raise ArtifactScanLimit(
+            f"Artifact scan exceeded its limit ({limits[result]}). "
+            "Reduce the number or size of files in artifacts/."
+        )
+    raise RuntimeError("Invalid Daytona artifact scan result")
+
+
+class ArtifactPublicationLimit(RuntimeError):
+    """New or changed artifacts exceeded the server's publication budget."""
+
+
+def _validate_artifact_budget(sizes: list[int], settings: Settings) -> None:
+    if settings.artifact_max_files and len(sizes) > settings.artifact_max_files:
+        raise ArtifactPublicationLimit(
+            f"New or changed artifacts exceed the count limit ({settings.artifact_max_files:,})."
+        )
+    if (
+        settings.artifact_max_file_bytes
+        and max(sizes, default=0) > settings.artifact_max_file_bytes
+    ):
+        raise ArtifactPublicationLimit(
+            f"An artifact exceeds the per-file limit ({settings.artifact_max_file_bytes:,} bytes)."
+        )
+    if settings.artifact_max_total_bytes and sum(sizes) > settings.artifact_max_total_bytes:
+        raise ArtifactPublicationLimit(
+            "Artifacts exceed the per-turn size limit "
+            f"({settings.artifact_max_total_bytes:,} bytes)."
+        )
+
+
+def publication_candidates(
+    discovered: list[dict], settings: Settings
+) -> list[tuple[str, str, int]]:
+    pending = []
+    for artifact in discovered:
+        path = artifact["path"].removeprefix(f"{daytona_host.WORKSPACE}/")
+        if not valid_file_path(path, roots=("artifacts",)):
+            continue
+        size = artifact["size_bytes"]
+        if type(size) is not int or size < 0:
+            raise ValueError("Invalid artifact size")
+        pending.append((path, artifact["sha256"], size))
+    _validate_artifact_budget([size for _, _, size in pending], settings)
+    return pending
+
+
+async def collect_workspace_artifacts(
+    sandbox: AsyncSandbox,
+    known_files: Mapping[str, tuple[str, int]],
+    *,
+    settings: Settings,
+    max_bytes: int = 2 * 1024 * 1024,
+) -> dict[str, bytes]:
+    """Download newly created or modified artifacts/... files within max_bytes."""
+    if max_bytes < 0:
+        raise ValueError("max_bytes must be non-negative")
+    discovered = await list_new_artifacts(sandbox, known_files, settings=settings)
+    collected: dict[str, bytes] = {}
+    pending = publication_candidates(discovered, settings)
+    if not pending:
+        return collected
+    with TemporaryDirectory(prefix="fleet-collect-") as temporary:
+        local = Path(temporary) / "artifact"
+        for path, digest, size in pending:
+            if size > max_bytes:
+                continue
+            await download_workspace_file(
+                sandbox,
+                path,
+                local,
+                timeout=settings.daytona_exec_timeout_seconds,
+                expected_size=size,
+            )
+            data = local.read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise RuntimeError("Artifact changed during collection")
+            collected[path] = data
+    return collected
+
 
 OPT_SKILLS_ROOT = "/opt/skills"
 STAGED_SKILLS_ROOT = "/tmp/fleet-skills"  # noqa: S108  # Isolated Daytona guest VM path
@@ -31,7 +245,7 @@ async def reset_managed_workspace(sandbox: AsyncSandbox, *, timeout: int) -> Non
     await run_script(
         sandbox,
         "reset_workspace",
-        interpreter.WORKSPACE,
+        daytona_host.WORKSPACE,
         timeout=timeout,
         error=SandboxStartupError("Could not reset the Daytona workspace"),
     )
@@ -49,7 +263,7 @@ async def reconcile_managed_workspace(
     result = await run_script(
         sandbox,
         "reconcile_workspace",
-        interpreter.WORKSPACE,
+        daytona_host.WORKSPACE,
         encoded,
         timeout=timeout,
         error=SandboxStartupError("Could not reconcile the Daytona workspace"),
@@ -135,7 +349,7 @@ async def stage_workspace_bytes(
     await reset_managed_workspace(sandbox, timeout=timeout)
     if not staged:
         return []
-    prefix = f"{interpreter.WORKSPACE}/"
+    prefix = f"{daytona_host.WORKSPACE}/"
     expected = await _stage_bytes(
         sandbox, {f"{prefix}{path}": data for path, data in staged.items()}, timeout=timeout
     )

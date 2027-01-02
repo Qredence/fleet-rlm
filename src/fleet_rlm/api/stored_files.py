@@ -11,8 +11,8 @@ from sqlalchemy import select
 from fleet_rlm import db as store
 from fleet_rlm.api.dependencies import require_session
 from fleet_rlm.runtime import Runtime
+from fleet_rlm.sandbox.files import valid_file_path
 from fleet_rlm.storage import StorageIntegrityError, StorageObjectMissing
-from fleet_rlm.workspace_files.paths import valid_file_path
 
 
 async def workspace_file(runtime: Runtime, session_id: UUID, file_path: str) -> store.File:

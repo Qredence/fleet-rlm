@@ -60,9 +60,7 @@ def catalog_cases():
     chart_slide.shapes.add_textbox(
         Inches(1), Inches(6), Inches(7), Inches(0.5)
     ).text = "Source: depot log, section 2"
-    chart_deck.slides.add_slide(
-        chart_deck.slide_layouts[5]
-    ).shapes.title.text = "Appendix F17"
+    chart_deck.slides.add_slide(chart_deck.slide_layouts[5]).shapes.title.text = "Appendix F17"
 
     findings = (
         b"Dispatch log, section 2: 42 crates shipped.\n"
@@ -328,8 +326,7 @@ def _verify_artifact(name, payload, evidence):
                 )
             with (
                 Image.open(
-                    root
-                    / ("original-3.png" if name == "pdf-appendix" else "original-2.png")
+                    root / ("original-3.png" if name == "pdf-appendix" else "original-2.png")
                 ) as exhibit,
                 Image.open(root / "original-1.png") as first,
             ):
@@ -345,12 +342,7 @@ def _verify_artifact(name, payload, evidence):
                     with Image.open(root / f"output-{index}.png") as actual:
                         if (
                             actual.size != expected.size
-                            or max(
-                                ImageStat.Stat(
-                                    ImageChops.difference(actual, expected)
-                                ).mean
-                            )
-                            > 2
+                            or max(ImageStat.Stat(ImageChops.difference(actual, expected)).mean) > 2
                         ):
                             return False
             return True
@@ -377,15 +369,11 @@ def _verify_artifact(name, payload, evidence):
                 not sheet.row_dimensions[3].hidden or book["Summary"]["A1"].value != 20
             ):
                 return False
-            if [sheet[c].value for c in ("A2", "A3")] != [12, 8] or sheet[
-                "A4"
-            ].data_type != "f":
+            if [sheet[c].value for c in ("A2", "A3")] != [12, 8] or sheet["A4"].data_type != "f":
                 return False
             if (
                 name == "xlsx-edit"
-                and load_workbook(io.BytesIO(payload), data_only=True)[sheet.title][
-                    "A4"
-                ].value
+                and load_workbook(io.BytesIO(payload), data_only=True)[sheet.title]["A4"].value
                 != 20
             ):
                 return False
@@ -396,21 +384,13 @@ def _verify_artifact(name, payload, evidence):
                 book.save(source)
                 sheet[address] = original
                 recalculated = office_convert(source, out, "xlsx")
-                if (
-                    load_workbook(recalculated, data_only=True)[sheet.title]["A4"].value
-                    != 30
-                ):
+                if load_workbook(recalculated, data_only=True)[sheet.title]["A4"].value != 30:
                     return False
             return True
         if name.startswith("word"):
             doc = Document(io.BytesIO(payload))
             paragraphs = [p.text for p in doc.paragraphs]
-            cells = [
-                cell.text
-                for table in doc.tables
-                for row in table.rows
-                for cell in row.cells
-            ]
+            cells = [cell.text for table in doc.tables for row in table.rows for cell in row.cells]
             text = " ".join([*paragraphs, *cells])
             if name == "word-styled-edit":
                 runs = doc.paragraphs[1].runs
@@ -434,8 +414,7 @@ def _verify_artifact(name, payload, evidence):
                 expected = ["42 crates", "Retain code F17"]
             else:
                 valid = any(
-                    p.style.name.startswith(("Heading", "Title"))
-                    for p in doc.paragraphs
+                    p.style.name.startswith(("Heading", "Title")) for p in doc.paragraphs
                 ) and verify_artifact("sourced-brief", text.encode())
                 expected = ["42", "40"]
             extension = "docx"
@@ -448,15 +427,12 @@ def _verify_artifact(name, payload, evidence):
             if len(slides) != 2:
                 return False
             if name == "slides-chart-edit":
-                charts = [
-                    shape.chart for shape in deck.slides[0].shapes if shape.has_chart
-                ]
+                charts = [shape.chart for shape in deck.slides[0].shapes if shape.has_chart]
                 valid = (
                     len(charts) == 1
                     and len(charts[0].series) == 1
                     and list(charts[0].series[0].values) == [42, 40]
-                    and [c.label for c in charts[0].plots[0].categories]
-                    == ["Shipped", "Received"]
+                    and [c.label for c in charts[0].plots[0].categories] == ["Shipped", "Received"]
                     and "depot log, section 2" in slides[0]
                     and slides[1] == "Appendix F17"
                 )
@@ -472,9 +448,7 @@ def _verify_artifact(name, payload, evidence):
                     )
                 )
                 expected = (
-                    ["Dispatch update", "Appendix F17"]
-                    if name == "slides-edit"
-                    else ["42", "40"]
+                    ["Dispatch update", "Appendix F17"] if name == "slides-edit" else ["42", "40"]
                 )
             extension = "pptx"
         if not valid:
@@ -530,8 +504,7 @@ def matches_catalog_answer(case, answer):
         if case.expected.keys() <= actual.keys():
             records.append(actual)
     return bool(records) and all(
-        all(actual[key] == value for key, value in case.expected.items())
-        for actual in records
+        all(actual[key] == value for key, value in case.expected.items()) for actual in records
     )
 
 
@@ -555,17 +528,12 @@ def review_catalog(output, *, merged_formats=False, combined_workbook=False):
                 expected = ["pdf" if case.id == "pdf-scan" else "xlsx"]
             item["routing_passed"] = set(row["active_skills"]) == set(expected)
             if case.expected is not None or case.artifact:
-                valid = case.expected is None or matches_catalog_answer(
-                    case, row["answer"]
-                )
+                valid = case.expected is None or matches_catalog_answer(case, row["answer"])
                 if case.artifact:
                     evidence = output / "artifacts" / case.id / str(row["repeat"])
                     path = evidence / Path(case.artifact).name
                     try:
-                        valid = (
-                            verify_artifact(case.id, path.read_bytes(), evidence)
-                            and valid
-                        )
+                        valid = verify_artifact(case.id, path.read_bytes(), evidence) and valid
                     except (
                         ValueError,
                         SyntaxError,
@@ -578,9 +546,7 @@ def review_catalog(output, *, merged_formats=False, combined_workbook=False):
                         item["verification_error"] = f"{type(error).__name__}: {error}"
                         valid = False
                 item["output_passed"] = valid
-            item["passed"] = (
-                item["routing_passed"] and item.get("output_passed") is not False
-            )
+            item["passed"] = item["routing_passed"] and item.get("output_passed") is not False
         reviewed.append(item)
     (output / "catalog-review.json").write_text(
         json.dumps({**run, "rows": reviewed}, indent=2) + "\n"
@@ -608,13 +574,9 @@ def evaluate_routing(output):
         if row.get("split") != "holdout":
             continue
         expected = [
-            name
-            for name in (row["expected_skill"], *row.get("secondary_skills", []))
-            if name
+            name for name in (row["expected_skill"], *row.get("secondary_skills", [])) if name
         ]
-        tasks.append(
-            (row["lineage"], row["task"], expected, row.get("prior_turns", []))
-        )
+        tasks.append((row["lineage"], row["task"], expected, row.get("prior_turns", [])))
     for case in catalog_cases():
         tasks.append((case.id, case.prompt, list(case.skills), []))
 
@@ -624,9 +586,7 @@ def evaluate_routing(output):
     def route(job):
         repeat, (identifier, task, expected, history) = job
         start = monotonic()
-        result = select_skills(
-            settings, registry, task, prior_turns=history, decision_lm=lm
-        )
+        result = select_skills(settings, registry, task, prior_turns=history, decision_lm=lm)
         actual = [skill.name for skill in result.active_skills]
         return {
             "id": identifier,
@@ -649,9 +609,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Re-check downloaded catalog artifacts and live answers."
     )
-    parser.add_argument(
-        "output", type=Path, help="Output directory from --catalog-skills"
-    )
+    parser.add_argument("output", type=Path, help="Output directory from --catalog-skills")
     parser.add_argument("--merged-formats", action="store_true")
     parser.add_argument("--combined-workbook", action="store_true")
     parser.add_argument(

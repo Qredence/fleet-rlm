@@ -90,7 +90,7 @@ src = ["src"]
 
 # Keep the probe Python 3.13-parseable so stale 3.13 VMs exit 42 instead of raising SyntaxError.
 [tool.ruff.per-file-target-version]
-"src/fleet_rlm/guest/prepare_workspace.py" = "py313"
+"src/fleet_rlm/sandbox/guest_ops.py" = "py313"
 
 [tool.ruff.lint]
 select = [

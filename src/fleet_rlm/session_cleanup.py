@@ -6,8 +6,8 @@ from uuid import UUID
 from sqlalchemy.exc import SQLAlchemyError
 
 from fleet_rlm import db as store
-from fleet_rlm.interpreter import delete_pending_sandbox, delete_sandbox_by_id
 from fleet_rlm.runtime import Services
+from fleet_rlm.sandbox.daytona import delete_pending_sandbox, delete_sandbox_by_id
 from fleet_rlm.storage import StorageError
 
 _LOG = logging.getLogger(__name__)

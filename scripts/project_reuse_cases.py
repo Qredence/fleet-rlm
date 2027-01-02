@@ -87,9 +87,7 @@ def schedule(families, repeats, seed):
                             "question": question,
                             "files": [(family.filename, family.content)],
                             "expected": expected,
-                            "sha256": hashlib.sha256(
-                                family.content.encode()
-                            ).hexdigest(),
+                            "sha256": hashlib.sha256(family.content.encode()).hexdigest(),
                             "verdict": "scheduled",
                         }
                     )
@@ -179,11 +177,7 @@ def transfer_evidence(sources, opened, pinned, outputs):
             verified.add(item["file_id"])
         elif not item.get("reused") or item["file_id"] not in verified:
             return False
-        if any(
-            item.get(k) != v
-            for k, v in source.items()
-            if k != "sha256" or "sha256" in item
-        ):
+        if any(item.get(k) != v for k, v in source.items() if k != "sha256" or "sha256" in item):
             return False
     return verified == set(by_id)
 
@@ -220,9 +214,7 @@ def method_pair(family, skill, seed):
     path = DATASET.parents[1] / "skills" / skill / "SKILL.md"
     if not re.fullmatch(r"[a-z0-9-]+", skill) or not path.is_file():
         raise ValueError("Choose an existing bundled Skill")
-    pair = [
-        r for r in study(1, seed) if r["family"] == family and r["variant"] == "update"
-    ]
+    pair = [r for r in study(1, seed) if r["family"] == family and r["variant"] == "update"]
     if not pair:
         raise ValueError("Unknown study family")
     for row in pair:
@@ -268,9 +260,7 @@ def verdict(row):
                 if item["sha256"] != source["sha256"]:
                     return "incorrect_evidence"
                 verified.add(source["path"].removeprefix("sources/"))
-        if (not missing and not verified) or not set(
-            row.get("required", [])
-        ) <= verified:
+        if (not missing and not verified) or not set(row.get("required", [])) <= verified:
             return "missing_evidence"
     elif row["opened"] or row["upload_sha256"] != row["sha256"]:
         return "incorrect_evidence"
@@ -347,13 +337,9 @@ def metrics(activity):
     # The stream sends multiple updates per id. Count only the last state.
     events = list({r["id"]: r for r in activity}.values())
     # Each extra LM request within one prediction is a retry, including syntax corrections.
-    predictions = {
-        r["id"] for r in events if r["kind"] == "predict" and r.get("role") == "primary"
-    }
+    predictions = {r["id"] for r in events if r["kind"] == "predict" and r.get("role") == "primary"}
     calls = Counter(
-        r["parent_id"]
-        for r in events
-        if r["kind"] == "model" and r.get("parent_id") in predictions
+        r["parent_id"] for r in events if r["kind"] == "model" and r.get("parent_id") in predictions
     )
     opened = []
     for r in events:
@@ -396,9 +382,7 @@ def metrics(activity):
             for r in events
             if r["kind"] == "model"
         ],
-        "parses": [
-            (r["status"], r.get("error")) for r in events if r["kind"] == "output_parse"
-        ],
+        "parses": [(r["status"], r.get("error")) for r in events if r["kind"] == "output_parse"],
     }
 
 
@@ -427,16 +411,12 @@ class Pilot:
 
     async def upload(self, session_id, filename, content):
         files = {"file": (filename, content.encode())}
-        record = (
-            await self.call("POST", f"/api/sessions/{session_id}/files", files=files)
-        ).json()
+        record = (await self.call("POST", f"/api/sessions/{session_id}/files", files=files)).json()
         if record["sha256"] != hashlib.sha256(content.encode()).hexdigest():
             raise ValueError("Fixture upload mismatch")
         return record
 
-    async def publish(
-        self, session_id, project_id, filename, content, previous, revision
-    ):
+    async def publish(self, session_id, project_id, filename, content, previous, revision):
         record = await self.upload(session_id, filename, content)
         save = {
             "path": f"sources/{filename}",
@@ -448,9 +428,7 @@ class Pilot:
                 "file_id": record["id"],
             },
         }
-        saved = (
-            await self.call("POST", f"/api/projects/{project_id}/files", json=save)
-        ).json()
+        saved = (await self.call("POST", f"/api/projects/{project_id}/files", json=save)).json()
         if (
             saved["project_id"] != project_id
             or saved["revision"] != revision
@@ -467,12 +445,8 @@ class Pilot:
         }
 
     async def heads(self, project_id):
-        page = (
-            await self.call("GET", f"/api/projects/{project_id}/files?limit=100")
-        ).json()
-        return sorted(
-            [f["path"], f["id"], f["revision"], f["sha256"]] for f in page["files"]
-        )
+        page = (await self.call("GET", f"/api/projects/{project_id}/files?limit=100")).json()
+        return sorted([f["path"], f["id"], f["revision"], f["sha256"]] for f in page["files"])
 
     async def follow_up(self, row):
         started = time.monotonic()
@@ -507,12 +481,9 @@ class Pilot:
         session_id = await self.session(row["attempt"], project["id"])
         row["session_id"] = session_id
         if not shared:
-            row["sha256"] = {
-                k: hashlib.sha256(v.encode()).hexdigest() for k, v in current.items()
-            }
+            row["sha256"] = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in current.items()}
             row["upload_sha256"] = {
-                k: (await self.upload(session_id, k, v))["sha256"]
-                for k, v in current.items()
+                k: (await self.upload(session_id, k, v))["sha256"] for k, v in current.items()
             }
         row.update(
             setup_seconds=time.monotonic() - started,
@@ -527,12 +498,8 @@ class Pilot:
             f"/api/sessions/{session_id}/chat", json=chat_payload(prompt), timeout=600
         )
         frames = chat_frames(response.text) if response.is_success else []
-        errors = [
-            frame.get("errorText") for frame in frames if frame["type"] == "error"
-        ]
-        messages = (
-            await self.call("GET", f"/api/sessions/{session_id}/messages")
-        ).json()
+        errors = [frame.get("errorText") for frame in frames if frame["type"] == "error"]
+        messages = (await self.call("GET", f"/api/sessions/{session_id}/messages")).json()
         saved = messages[-1] if messages and messages[-1]["role"] == "assistant" else {}
         parts = saved.get("parts", [])
         row["prompt_verified"] = (
@@ -541,20 +508,13 @@ class Pilot:
             and message_text(messages[0]) == prompt
         )
         activity = [p["data"] for p in parts if p["type"] == "data-run-activity"]
-        details = next(
-            (p["data"] for p in parts if p["type"] == "data-turn-details"), {}
-        )
+        details = next((p["data"] for p in parts if p["type"] == "data-turn-details"), {})
         match = re.search(r"traceId=(tr-[a-f0-9]{32})", details.get("trace_url") or "")
         completion = details.get("completion")
-        complete_stream = response.is_success and response.text.rstrip().endswith(
-            "data: [DONE]"
-        )
+        complete_stream = response.is_success and response.text.rstrip().endswith("data: [DONE]")
         clean = (
             complete_stream
-            and any(
-                f["type"] == "finish" and f.get("finishReason") == "stop"
-                for f in frames
-            )
+            and any(f["type"] == "finish" and f.get("finishReason") == "stop" for f in frames)
             and not errors
             and bool(saved)
         )
@@ -575,10 +535,7 @@ class Pilot:
         row["python_errors"] = sum(p["state"] == "output-error" for p in cells)
         row["submitted"] = any(p["type"] == "data-python-submission" for p in parts)
         row["skills"] = [
-            s["name"]
-            for p in parts
-            if p["type"] == "data-skills"
-            for s in p["data"]["skills"]
+            s["name"] for p in parts if p["type"] == "data-skills" for s in p["data"]["skills"]
         ]
         row["source_bytes"] = sum(
             len(v.encode()) for _, v in (files if shared else current.items())
@@ -587,8 +544,7 @@ class Pilot:
             (
                 r["evidence"]["outputs"]["Selected skill revisions"]
                 for r in activity
-                if "Selected skill revisions"
-                in r.get("evidence", {}).get("outputs", {})
+                if "Selected skill revisions" in r.get("evidence", {}).get("outputs", {})
             ),
             {},
         )
@@ -603,16 +559,10 @@ class Pilot:
             )
         row["manual_actions"] = row["reuploads"]
         row["sandbox_ready_ms"] = next(
-            (
-                event.get("elapsed_ms")
-                for event in activity
-                if event["kind"] == "sandbox"
-            ),
+            (event.get("elapsed_ms") for event in activity if event["kind"] == "sandbox"),
             None,
         )
-        row["billed_vm_seconds"] = (
-            None  # The API reports startup, not provider billing.
-        )
+        row["billed_vm_seconds"] = None  # The API reports startup, not provider billing.
         row["attachment_bytes"] = (
             sum(len(v.encode()) for v in current.values()) if not shared else 0
         )
@@ -651,8 +601,7 @@ class Pilot:
                 # Async export can expose spans before the turn's tags and session.
                 foreign = (
                     trace.info.tags.get("fleet.run_id") != row["run_id"]
-                    or trace.info.trace_metadata.get("mlflow.trace.session")
-                    != row["session_id"]
+                    or trace.info.trace_metadata.get("mlflow.trace.session") != row["session_id"]
                 )
             if root is not None and not foreign:
                 row["trace_verified"] = True
@@ -663,9 +612,7 @@ class Pilot:
                             break
                 row["trace_seconds"] = (root.end_time_ns - root.start_time_ns) / 1e9
                 opens = [
-                    s
-                    for s in trace.data.spans
-                    if s.name == "Tool.open_project_file" and s.outputs
+                    s for s in trace.data.spans if s.name == "Tool.open_project_file" and s.outputs
                 ]
                 if opens:
                     row["first_open_seconds"] = (
@@ -687,8 +634,7 @@ def summarize(rows, prices):
         complete = all(r["verdict"] not in ("scheduled", "running") for r in chosen)
         usages = [r.get("usage") or {} for r in chosen]
         metered = all(
-            all(u.get(k) is not None for k in ("input_tokens", "output_tokens"))
-            for u in usages
+            all(u.get(k) is not None for k in ("input_tokens", "output_tokens")) for u in usages
         )
         summary[arm] = {
             "scheduled": len(chosen),
@@ -701,13 +647,10 @@ def summarize(rows, prices):
             "model_failures": sum(r.get("failure") == "model" for r in chosen),
             "verdicts": dict(Counter(r["verdict"] for r in chosen)),
             "halts": dict(Counter(r["halt"] for r in chosen if r.get("halt"))),
-            "manual_actions": sum(r.get("manual_actions", 0) for r in chosen)
-            if complete
-            else None,
+            "manual_actions": sum(r.get("manual_actions", 0) for r in chosen) if complete else None,
             "reuploads": sum(r.get("reuploads", 0) for r in chosen),
             "model_cost_usd": sum(
-                u["input_tokens"] * prices[0] + u["output_tokens"] * prices[1]
-                for u in usages
+                u["input_tokens"] * prices[0] + u["output_tokens"] * prices[1] for u in usages
             )
             / 1e6
             if prices and metered
@@ -735,8 +678,7 @@ def comparison(rows, families, seed):
     ):
         return None
     differences = {
-        name: (f["B"]["verified"] - f["A"]["verified"]) / 6
-        for name, f in families.items()
+        name: (f["B"]["verified"] - f["A"]["verified"]) / 6 for name, f in families.items()
     }
     rng = random.Random(seed)
     values = list(differences.values())
@@ -749,9 +691,7 @@ def comparison(rows, families, seed):
 
 
 def run(args):
-    prices = (
-        (args.input_price, args.output_price) if args.input_price is not None else None
-    )
+    prices = (args.input_price, args.output_price) if args.input_price is not None else None
     if args.method:
         suite, rows = "method", method_pair(*args.method, args.seed)
     elif args.study:
@@ -818,9 +758,7 @@ def run(args):
         saved = json.loads(args.resume.read_text())
         keys = ("program_sha256", "commit", "suite", "seed")
         if not saved.get("live") or any(saved.get(k) != report[k] for k in keys):
-            raise ValueError(
-                "Resume needs a live report from the same program and suite"
-            )
+            raise ValueError("Resume needs a live report from the same program and suite")
         if any(r.get("halt") in DISQUALIFYING for r in saved["rows"]):
             raise ValueError("A disclosure, overwrite or cache halt cannot be resumed")
         report = saved
@@ -839,13 +777,10 @@ def run(args):
     families = sorted({r["family"] for r in rows})
 
     def save():
-        report["cost_coverage"] = (
-            "blended token estimate only" if prices else "tokens only"
-        )
+        report["cost_coverage"] = "blended token estimate only" if prices else "tokens only"
         report["summary"] = summarize(rows, prices)
         report["families"] = {
-            name: summarize([r for r in rows if r["family"] == name], prices)
-            for name in families
+            name: summarize([r for r in rows if r["family"] == name], prices) for name in families
         }
         if report.get("suite") == "study":
             report["comparison"] = comparison(rows, report["families"], report["seed"])
@@ -873,14 +808,10 @@ async def execute(args, report, save):
     settings = Settings()
     headers = {}
     if settings.api_bearer_token:
-        headers["Authorization"] = (
-            f"Bearer {settings.api_bearer_token.get_secret_value()}"
-        )
+        headers["Authorization"] = f"Bearer {settings.api_bearer_token.get_secret_value()}"
     if not settings.mlflow_tracking_uri:
         raise ValueError("Live pilot requires MLflow")
-    async with httpx.AsyncClient(
-        base_url=args.url, headers=headers, timeout=180
-    ) as client:
+    async with httpx.AsyncClient(base_url=args.url, headers=headers, timeout=180) as client:
         pilot = Pilot(client, MlflowClient(settings.mlflow_tracking_uri))
         # Only an administrator can read the deployment status.
         admin_token = settings.provider_admin_token
@@ -903,9 +834,7 @@ async def execute(args, report, save):
             or status["daytona_image"] != settings.daytona_image
             or status["mlflow_experiment"] != settings.mlflow_experiment
         ):
-            raise ValueError(
-                "Use a dedicated MLflow experiment and the server configured with it"
-            )
+            raise ValueError("Use a dedicated MLflow experiment and the server configured with it")
         report.setdefault("servers", []).append(server)
         started = 0
         try:
@@ -913,9 +842,7 @@ async def execute(args, report, save):
                 if row["verdict"] != "scheduled":
                     continue
                 if args.limit and started >= args.limit:
-                    print(
-                        f"Stopped after {started} attempts. Resume from {args.output}."
-                    )
+                    print(f"Stopped after {started} attempts. Resume from {args.output}.")
                     break
                 started += 1
                 row["verdict"] = "running"
@@ -973,16 +900,10 @@ def main() -> None:
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=2, choices=range(1, 6))
-    parser.add_argument(
-        "--family", action="append", default=[], choices=[f.name for f in FAMILIES]
-    )
+    parser.add_argument("--family", action="append", default=[], choices=[f.name for f in FAMILIES])
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument(
-        "--input-price", type=float, help="USD per million input tokens"
-    )
-    parser.add_argument(
-        "--output-price", type=float, help="USD per million output tokens"
-    )
+    parser.add_argument("--input-price", type=float, help="USD per million input tokens")
+    parser.add_argument("--output-price", type=float, help="USD per million output tokens")
     parser.add_argument(
         "--keep",
         action=argparse.BooleanOptionalAction,
@@ -996,12 +917,8 @@ def main() -> None:
         metavar=("FAMILY", "SKILL"),
         help="Separate disabled versus pinned Skill comparison",
     )
-    suite.add_argument(
-        "--study", action="store_true", help="Twelve-family qualification schedule"
-    )
-    suite.add_argument(
-        "--smoke", action="store_true", help="Separate unscored synthetic pair"
-    )
+    suite.add_argument("--study", action="store_true", help="Twelve-family qualification schedule")
+    suite.add_argument("--smoke", action="store_true", help="Separate unscored synthetic pair")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--review", nargs=2, type=Path, metavar=("REPORT", "ANNOTATIONS"))
     mode.add_argument(
@@ -1009,9 +926,7 @@ def main() -> None:
         action="store_true",
         help="Execute an approved isolated run. Default only writes the schedule.",
     )
-    parser.add_argument(
-        "--limit", type=int, help="Start at most this many scheduled attempts"
-    )
+    parser.add_argument("--limit", type=int, help="Start at most this many scheduled attempts")
     parser.add_argument(
         "--resume",
         type=Path,
@@ -1024,9 +939,7 @@ def main() -> None:
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be at least 1")
     if (args.study or args.method or args.smoke) and (args.family or args.repeats != 2):
-        parser.error(
-            "--family and custom repeats are only available for the original pilot"
-        )
+        parser.error("--family and custom repeats are only available for the original pilot")
     if args.output.exists():
         parser.error("Choose a new report path to preserve earlier attempts")
     if (args.input_price is None) != (args.output_price is None):

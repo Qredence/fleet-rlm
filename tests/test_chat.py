@@ -33,13 +33,15 @@ from support.models import BlockedModel, IdleInterpreter, PromptCapture
 from support.sandbox import LocalSandbox
 from support.workspace import PAYLOAD, OfflineStorage
 
-from fleet_rlm import agent, api, db, interpreter, skills, ui_stream, workspace_files
+from fleet_rlm import agent, api, db, skills, ui_stream
 from fleet_rlm import memory as memories_api
 from fleet_rlm import tools as tool_api
 from fleet_rlm.api import chat as chat_routes
 from fleet_rlm.api import dependencies
 from fleet_rlm.api import sessions as session_routes
 from fleet_rlm.config import Settings, scrub_secrets
+from fleet_rlm.sandbox import daytona as daytona_host
+from fleet_rlm.sandbox import files as sandbox_files
 from fleet_rlm.storage import (
     ObjectStorage,
     StorageError,
@@ -123,7 +125,7 @@ async def test_thread_upload_chat_replay_and_retry_deletion(offline, monkeypatch
     assert (await client.get(path + "/files/files/rows.csv")).content == b"a,b"
 
     assert offline.store.sessions[sid].daytona_sandbox_id == sandbox.id
-    offline.daytona.v2.delete.side_effect = interpreter.DaytonaError(
+    offline.daytona.v2.delete.side_effect = daytona_host.DaytonaError(
         "Gateway down", status_code=503
     )
     deletion = await client.delete(path)
@@ -401,7 +403,7 @@ async def test_publication_limits_reject_entire_batch_before_transfer(
     path = "artifacts/committed.txt"
     offline.storage.seed(offline.store, path, b"previously published")
     if limit == "artifact_scan_max_entries":
-        turn_workspace.list_new_artifacts.side_effect = workspace_files.ArtifactScanLimit(expected)
+        turn_workspace.list_new_artifacts.side_effect = sandbox_files.ArtifactScanLimit(expected)
     elif limit is None:
         turn_workspace.list_new_artifacts.return_value = [
             {"path": f"/workspace/artifacts/{i}.txt", "sha256": "a" * 64, "size_bytes": 1}
@@ -509,7 +511,7 @@ async def test_artifact_activity_follows_the_commit_outcome(
 async def test_failed_cleanup_after_publication_saves_no_answer(offline, monkeypatch):
     def session_tools(_sessionmaker, _session_id, _sandbox, _prior_turns, staged, _timeout):
         staged.push_async_callback(
-            AsyncMock(side_effect=interpreter.SandboxCleanupError("private path"))
+            AsyncMock(side_effect=daytona_host.SandboxCleanupError("private path"))
         )
         return []
 
@@ -793,14 +795,14 @@ async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, 
         assert offline.store.checkouts == 0
         assert name == session.pending_sandbox_name
         if not recovering:
-            raise interpreter.SandboxStartupError("create response unavailable")
+            raise daytona_host.SandboxStartupError("create response unavailable")
         return recovered
 
     monkeypatch.setattr(turn_workspace, "allocate_session_sandbox", AsyncMock(side_effect=allocate))
     prepare = AsyncMock()
     monkeypatch.setattr(turn_workspace, "prepare_sandbox", prepare)
     first_id = offline.store.active_by_session[sid] = uuid4()
-    with pytest.raises(interpreter.SandboxStartupError, match="create response"):
+    with pytest.raises(daytona_host.SandboxStartupError, match="create response"):
         await turn_workspace.chat_sandbox(
             api.app.state.runtime,
             session,
@@ -1048,7 +1050,7 @@ async def test_daytona_client_timeout_retires_sandbox_and_reports_turn_timed_out
 
         async def always_timeout(*, cursor, encoding):
             del cursor, encoding
-            raise interpreter.ClientTimeoutError("stream timed out")
+            raise daytona_host.ClientTimeoutError("stream timed out")
             yield  # pragma: no cover
 
         monkeypatch.setattr(handle, "stream_logs", always_timeout)
@@ -1068,7 +1070,7 @@ async def test_daytona_client_timeout_retires_sandbox_and_reports_turn_timed_out
 
 class FailingAbortInterpreter(IdleInterpreter):
     async def abort(self) -> None:
-        raise interpreter.SandboxCleanupError("root kill failed")
+        raise daytona_host.SandboxCleanupError("root kill failed")
 
 
 async def test_turn_deadline_cleanup_exception_group_reports_timeout_and_retires_sandbox(
@@ -1160,7 +1162,7 @@ async def test_stop_during_deadline_cleanup_still_retires_the_sandbox(offline, m
         async def abort(self) -> None:
             abort_started.set()
             await allow_abort.wait()
-            raise interpreter.SandboxCleanupError("root kill failed")
+            raise daytona_host.SandboxCleanupError("root kill failed")
 
     monkeypatch.setattr(turns, "open_chat_model", blocked.open_chat_model)
     monkeypatch.setattr(
@@ -1407,7 +1409,7 @@ async def test_workspace_browses_checkout_and_skips_symlinks(offline, monkeypatc
     (outside / "private.txt").write_text("outside the workspace")
     (checkout / "link").symlink_to(outside, target_is_directory=True)
     (checkout / "alias.txt").symlink_to(outside / "private.txt")
-    monkeypatch.setattr(interpreter, "WORKSPACE", str(workspace))
+    monkeypatch.setattr(daytona_host, "WORKSPACE", str(workspace))
 
     async def run(*, argv, timeout, execution_timeout):
         result = await asyncio.to_thread(

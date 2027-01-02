@@ -10,7 +10,8 @@ import dspy
 
 from fleet_rlm import db as store
 from fleet_rlm.config import Settings
-from fleet_rlm.interpreter import (
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.sandbox.daytona import (
     WORKSPACE,
     AsyncSandbox,
     DaytonaError,
@@ -22,22 +23,21 @@ from fleet_rlm.interpreter import (
     retire_session_sandbox,
     reusable_session_sandbox,
 )
-from fleet_rlm.runtime import Runtime
-from fleet_rlm.storage import StorageError
-from fleet_rlm.tracing import record
-from fleet_rlm.tracing import span as workspace_span
-from fleet_rlm.turn.state import ToolGuidanceError, Turn, guided, parse_tool_uuid
-from fleet_rlm.workspace_files import (
+from fleet_rlm.sandbox.files import (
     download_workspace_file,
     list_new_artifacts,
     publication_candidates,
     reconcile_managed_workspace,
     reset_managed_workspace,
     stage_prior_prompt,
+    valid_file_path,
     verify_staged_files,
 )
-from fleet_rlm.workspace_files.objects import store_bytes, store_file
-from fleet_rlm.workspace_files.paths import valid_file_path
+from fleet_rlm.storage import StorageError
+from fleet_rlm.tracing import record
+from fleet_rlm.tracing import span as workspace_span
+from fleet_rlm.turn.objects import store_bytes, store_file
+from fleet_rlm.turn.state import ToolGuidanceError, Turn, guided, parse_tool_uuid
 
 
 async def chat_sandbox(

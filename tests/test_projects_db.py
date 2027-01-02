@@ -27,6 +27,7 @@ from fleet_rlm.activity import RunActivity
 from fleet_rlm.api import chat
 from fleet_rlm.db import projects
 from fleet_rlm.db.models import Project, ProjectFile
+from fleet_rlm.sandbox.files import result_path
 from fleet_rlm.session_cleanup import sweep_objects
 from fleet_rlm.skills import SkillRegistry, bundled_skills_dir
 from fleet_rlm.storage import StorageError
@@ -35,7 +36,6 @@ from fleet_rlm.turn import memories as turn_memories
 from fleet_rlm.turn import runner as turn
 from fleet_rlm.turn import state as turn_state
 from fleet_rlm.turn import workspace as turn_workspace
-from fleet_rlm.workspace_files.paths import result_path
 
 
 def request(file, path="sources/rows.csv", base=None):

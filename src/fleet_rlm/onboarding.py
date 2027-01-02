@@ -170,7 +170,7 @@ def _check_storage(settings: Settings) -> None:
 
 
 async def _check_daytona(settings: Settings) -> None:
-    from fleet_rlm.interpreter import make_daytona_client
+    from fleet_rlm.sandbox.daytona import make_daytona_client
 
     async with make_daytona_client(settings) as daytona:
         info = await daytona.v2.current_api_key()
