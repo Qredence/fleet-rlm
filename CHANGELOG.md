@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
-- Fleet now serves one owner per installation. The multi-user sign-in, personal keys, membership and quota features from 0.20.0 have been removed. Use a fresh database. There is no upgrade path from the multi-user revisions.
+- Fleet now serves one owner per installation. The multi-user sign-in, personal keys, membership and quota features from 0.20.0 have been removed. Use a fresh database. The migrations are now one baseline, `0035_run_files`. A database older than revision `0035_run_files` can't be upgraded.
 - A run now continues when the browser disconnects, and reconnecting replays it. Stop ends it. The agent can read other completed threads of its project, including their steps and original files.
 - Fleet no longer extracts memories automatically after a turn. Set `FLEET_AUTOMATIC_MEMORY=true` to turn it back on.
 - DeepSeek 4 models are now asked for replies in their own DSML markup, through [dspy-dsml-adapter](https://github.com/cmpnd-ai/dspy-dsml-adapter), so far fewer turns fail on an unreadable reply.

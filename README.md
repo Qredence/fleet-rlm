@@ -121,7 +121,7 @@ In a clone, run `uv sync --locked` from the repository root instead of the first
 
 The source checkout now reads the root `.env`. If you used `backend/.env`, review both files and keep a copy before switching the configuration. If you ran local MLflow from the old layout, keep its database and artifact directory together when moving them to the new working directory.
 
-- **Project-only sessions (`0030`):** stop older workers and snapshot Postgres before running `fleet-rlm migrate`. Migration `0030_project_only_sessions` permanently deletes standalone sessions (`project_id IS NULL`) and legacy `session`/`global` fact memories.
+- **Older database:** A database older than revision `0035_run_files` can't be upgraded. Start with a fresh one.
 - **Installed skills:** releases before 0.16.0 stored them on disk, and this version doesn't read those files. Import them with 0.16.0 before you upgrade, or install them again.
 - **Newer database:** if startup reports a database newer than your installed version, deploy a Fleet-RLM version that supports it.
 
