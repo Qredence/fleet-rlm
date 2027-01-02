@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 if TYPE_CHECKING:
-    from fleet_rlm.turn.live import LiveRun
+    from fleet_rlm.turn.sse import LiveRun
 
 import dspy
 

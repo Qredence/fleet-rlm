@@ -20,7 +20,6 @@ from dspy.lm15 import AudioPart, DocumentPart, ImagePart, Request, Response, Tex
 from dspy.utils import BaseCallback
 from mlflow.entities import LiveSpan
 
-from fleet_rlm.activity import RunActivity
 from fleet_rlm.config import Settings
 from fleet_rlm.rlm import tools
 from fleet_rlm.rlm.module import (
@@ -37,6 +36,7 @@ from fleet_rlm.skills.router import SkillSelection
 from fleet_rlm.tracing import bounded_capture, daemon_call, record, redact_data_uris, trace_context
 from fleet_rlm.tracing import payload as trace_payload
 from fleet_rlm.tracing import span as trace_span
+from fleet_rlm.turn.callbacks import RunActivity
 
 _LOG = logging.getLogger(__name__)
 

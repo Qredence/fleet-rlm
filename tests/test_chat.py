@@ -33,9 +33,9 @@ from support.models import BlockedModel, IdleInterpreter, PromptCapture
 from support.sandbox import LocalSandbox
 from support.workspace import PAYLOAD, OfflineStorage
 
-from fleet_rlm import api, db, ui_stream
+from fleet_rlm import api, db
 from fleet_rlm.api import chat as chat_routes
-from fleet_rlm.api import dependencies
+from fleet_rlm.api import deps as dependencies
 from fleet_rlm.api import sessions as session_routes
 from fleet_rlm.config import Settings, scrub_secrets
 from fleet_rlm.llm import factory
@@ -52,8 +52,9 @@ from fleet_rlm.storage import (
     StorageIntegrityError,
 )
 from fleet_rlm.turn import runner as turns
+from fleet_rlm.turn import sse as ui_stream
 from fleet_rlm.turn import workspace as turn_workspace
-from fleet_rlm.turn.live import LiveRun
+from fleet_rlm.turn.sse import LiveRun
 from fleet_rlm.turn.state import TurnPermit
 
 

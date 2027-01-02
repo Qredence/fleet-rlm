@@ -24,13 +24,13 @@ from pydantic import SecretStr
 from support.workspace import PAYLOAD, OfflineStorage, OfflineStore
 
 from fleet_rlm import db, tracing
-from fleet_rlm.activity import RunActivity, public_transcript
 from fleet_rlm.api import application as api
 from fleet_rlm.llm import factory, resolution
 from fleet_rlm.memory import module as memories_api
 from fleet_rlm.rlm import agent
 from fleet_rlm.rlm import tools as tool_api
 from fleet_rlm.runtime import Runtime
+from fleet_rlm.turn.callbacks import RunActivity, public_transcript
 
 
 async def test_concurrent_chat_traces_correlate_memory_and_commit_previews(

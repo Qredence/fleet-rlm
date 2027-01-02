@@ -15,15 +15,16 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
 from fleet_rlm import db as store
-from fleet_rlm.api.dependencies import RuntimeDep, skill_registry
+from fleet_rlm.api.deps import RuntimeDep, skill_registry
 from fleet_rlm.config import Settings
 from fleet_rlm.db import projects as project_store
 from fleet_rlm.llm.access import ensure_usable_env_override
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills.registry import SkillRegistry, explicit_skill_pins
 from fleet_rlm.tracing import record, root_trace
-from fleet_rlm.turn import Turn, TurnExecution, TurnPermit, finish_turn
-from fleet_rlm.turn.live import LiveRun
+from fleet_rlm.turn.runner import TurnExecution
+from fleet_rlm.turn.sse import LiveRun
+from fleet_rlm.turn.state import Turn, TurnPermit, finish_turn
 
 router = APIRouter(prefix="/sessions", tags=["chat"])
 _LOG = logging.getLogger(__name__)

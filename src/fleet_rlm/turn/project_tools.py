@@ -13,7 +13,6 @@ from uuid import UUID, uuid4
 
 import dspy
 
-from fleet_rlm.activity import Fields, Kind, RunActivity
 from fleet_rlm.config import scrub_secrets
 from fleet_rlm.db import projects as project_store
 from fleet_rlm.db.models import ProjectFile
@@ -25,6 +24,7 @@ from fleet_rlm.sandbox.files import (
     verify_staged_files,
 )
 from fleet_rlm.turn import history
+from fleet_rlm.turn.callbacks import Fields, Kind, RunActivity
 from fleet_rlm.turn.state import ToolGuidanceError, Turn, guided, parse_tool_uuid
 
 PROJECT_PAGE_SIZE = 20
