@@ -4,10 +4,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from fleet_rlm.config import OptimizationKind, ProgramName
 from fleet_rlm.llm.factory import RoleModelConfig
 
-type ProgramName = Literal["agent", "skills", "memory"]
-type OptimizationKind = Literal["evaluate", "optimize"]
 type Budget = Literal["quick", "light", "medium", "heavy"]
 type ModelRole = Literal["llm_model", "sub_llm_model", "decision_model"]
 

@@ -1,1 +1,1 @@
-"""The optimizer's own process: the programs, their cases and the worker that scores them."""
+"""Evaluate and tune Fleet's DSPy programs: datasets, scoring, workers and jobs."""

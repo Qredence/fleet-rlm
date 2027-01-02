@@ -21,8 +21,8 @@ from support.models import PromptCapture
 from support.sandbox import LocalSandbox
 
 from fleet_rlm import api, resources
-from fleet_rlm.evals import judge
 from fleet_rlm.memory import module as memory
+from fleet_rlm.optimize import judge
 from fleet_rlm.optimize.cases import AgentCases
 from fleet_rlm.resources import PACKAGE_ROOT
 from fleet_rlm.rlm import module as rlm_module
@@ -544,9 +544,15 @@ PURE = ("fastapi", "sqlalchemy", "fleet_rlm.db", "fleet_rlm.api")
 WORKER = ("fleet_rlm.db", "fleet_rlm.storage", "fleet_rlm.api")
 FORBIDDEN = {
     ("rlm", "skills", "memory/module.py"): PURE,
+    ("db",): ("fleet_rlm.optimize",),
     (
         "optimize/worker.py",
         "optimize/programs.py",
+        "optimize/datasets.py",
+        "optimize/verifiers.py",
+        "optimize/judge.py",
+        "optimize/metrics.py",
+        "optimize/specs.py",
         "optimize/cases.py",
         "optimize/recorded_web.py",
     ): WORKER,

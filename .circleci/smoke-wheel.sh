@@ -26,11 +26,11 @@ from fleet_rlm import cli
 from fleet_rlm.api import app
 from fleet_rlm.config import Settings
 from fleet_rlm.db import alembic_config_path
-from fleet_rlm.evals import rlm_metric
+from fleet_rlm.optimize.metrics import rlm_metric
 from fleet_rlm.optimize import programs
-from fleet_rlm.optimize_runs import builtin_rows
+from fleet_rlm.optimize.jobs import builtin_rows
 from fleet_rlm.resources import guest_script
-from fleet_rlm.skills import SkillRegistry
+from fleet_rlm.skills.registry import SkillRegistry
 
 if release_version := os.environ.get("FLEET_RELEASE_VERSION"):
     assert version("fleet-rlm") == release_version

@@ -34,7 +34,7 @@ Read the case list before you trust a small change.
 
 A dataset is a JSONL file of up to 10 MiB with one case per line. Fleet's own are in
 [`eval_datasets/`](../eval_datasets/): `agent.jsonl`, `skills.jsonl` and `memory.jsonl`.
-[The row models](../src/fleet_rlm/datasets/rows.py) define the fields.
+[The row models](../src/fleet_rlm/optimize/datasets.py) define the fields.
 
 | Program | A case needs | It can also have |
 | --- | --- | --- |
@@ -89,9 +89,9 @@ and upload the file again.
 
 ## How cases are scored
 
-[The metrics](../src/fleet_rlm/evals/metrics.py) return a score from 0 to 1.
+[The metrics](../src/fleet_rlm/optimize/metrics.py) return a score from 0 to 1.
 
-- **Agent.** The case's [verifier](../src/fleet_rlm/datasets/verifiers.py) decides how
+- **Agent.** The case's [verifier](../src/fleet_rlm/optimize/datasets.py) decides how
   correct the answer is: `exact`, `json` with numeric tolerances, `fact_checklist`, `rubric`
   (judged by the model) or `artifact`, which opens the files the agent made. A wrong answer
   scores 0. `rubric` requires a strict finite float in `[0, 1]` through DSPy's JSON adapter:

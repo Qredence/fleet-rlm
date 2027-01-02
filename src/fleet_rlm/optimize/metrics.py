@@ -8,8 +8,8 @@ from typing import Any
 
 import dspy
 
-from fleet_rlm.datasets import parse_verifier
-from fleet_rlm.evals.verifiers import evaluate_verifier
+from fleet_rlm.optimize.datasets import parse_verifier
+from fleet_rlm.optimize.verifiers import evaluate_verifier
 
 _ITERATION_LIMIT_MULTIPLIER = 0.75
 _PYTHON_ERROR_PENALTY = 0.05

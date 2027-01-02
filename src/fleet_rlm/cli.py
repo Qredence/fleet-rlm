@@ -30,7 +30,7 @@ from fleet_rlm.resources import bundled
 
 if TYPE_CHECKING:
     from fleet_rlm.db import OptimizationRun
-    from fleet_rlm.optimize_runs import Request
+    from fleet_rlm.optimize.jobs import Request
 
 PYPI_URL = "https://pypi.org/pypi/fleet-rlm/json"
 IMAGE_DOCKERFILE = "backend/snapshot/Dockerfile"
@@ -353,9 +353,9 @@ def optimize(
     model: Annotated[str | None, typer.Option(help="Use this model instead of yours")] = None,
 ) -> None:
     """Score or improve a program with DSPy."""
-    from fleet_rlm.datasets import read_dataset
     from fleet_rlm.db import OptimizationBusyError
-    from fleet_rlm.optimize_runs import BUILTIN, Request, builtin_rows
+    from fleet_rlm.optimize.datasets import read_dataset
+    from fleet_rlm.optimize.jobs import BUILTIN, Request, builtin_rows
 
     tk = toolkit()
     load_dotenv(ENV_FILE, override=False)  # DSPy reads TYPESAFE_API_KEY from the environment.
@@ -385,7 +385,7 @@ async def _optimize(
     from sqlalchemy.orm import undefer
 
     from fleet_rlm import db as store
-    from fleet_rlm import optimize_runs
+    from fleet_rlm.optimize import jobs as optimize_runs
 
     def show(progress: dict[str, Any]) -> None:
         total = f" of {progress['total']}" if progress["total"] else ""

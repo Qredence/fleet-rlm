@@ -13,7 +13,7 @@ from xml.etree import ElementTree
 
 import dspy
 
-from fleet_rlm.datasets import (
+from fleet_rlm.optimize.datasets import (
     ArtifactCheck,
     ArtifactVerifier,
     ExactVerifier,
@@ -24,7 +24,7 @@ from fleet_rlm.datasets import (
     SvgBars,
     Verifier,
 )
-from fleet_rlm.evals.judge import verify_rubric
+from fleet_rlm.optimize.judge import verify_rubric
 from fleet_rlm.skills import registry
 
 

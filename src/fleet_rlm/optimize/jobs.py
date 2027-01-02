@@ -21,10 +21,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import undefer
 
-from fleet_rlm import datasets
 from fleet_rlm import db as store
 from fleet_rlm.config import ARTIFACT_LIMITS, LM_LIMITS, RLM_LIMITS, Settings, scrub_secrets
 from fleet_rlm.llm import factory, gateway, resolution
+from fleet_rlm.optimize import datasets as optimize_datasets
 from fleet_rlm.optimize.specs import BUILTIN as BUILTIN
 from fleet_rlm.optimize.specs import Budget as Budget
 from fleet_rlm.optimize.specs import Job, ModelRole, ProgramName, Request
@@ -97,7 +97,7 @@ _STOP_SECONDS = 60.0
 @cache
 def builtin_rows(program: ProgramName) -> list[dict[str, Any]]:
     """The cases that ship with Fleet."""
-    return datasets.read_dataset(
+    return optimize_datasets.read_dataset(
         (bundled("eval_datasets") / f"{program}.jsonl").read_bytes(), program
     )
 

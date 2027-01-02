@@ -12,13 +12,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import undefer, undefer_group
 
-from fleet_rlm import datasets, optimize_runs
 from fleet_rlm import db as store
 from fleet_rlm.api.deps import DbDep, DisplayName, RuntimeDep, skill_registry
 from fleet_rlm.config import Settings
 from fleet_rlm.llm import catalog, credentials, factory
 from fleet_rlm.llm.access import effective_settings, open_decision_lm
 from fleet_rlm.memory.module import memory_calibration_applies
+from fleet_rlm.optimize import datasets as optimize_datasets
+from fleet_rlm.optimize import jobs as optimize_runs
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills.router import skill_calibration_applies
 from fleet_rlm.tracing import experiment_link
@@ -229,7 +230,7 @@ async def choose_version(program: store.ProgramName, payload: VersionChoice, db:
 @router.post(
     "/datasets",
     status_code=201,
-    max_body_size=datasets.MAX_DATASET_BYTES + 64 * 1024,
+    max_body_size=optimize_datasets.MAX_DATASET_BYTES + 64 * 1024,
     form_limits={"max_files": 1, "max_fields": 4, "max_part_size": 64 * 1024},
 )
 async def upload(
@@ -239,8 +240,8 @@ async def upload(
     runtime: RuntimeDep,
 ) -> DatasetView:
     try:
-        rows = await asyncio.to_thread(datasets.read_dataset, await file.read(), program)
-    except datasets.DatasetValidationError as error:
+        rows = await asyncio.to_thread(optimize_datasets.read_dataset, await file.read(), program)
+    except optimize_datasets.DatasetValidationError as error:
         raise HTTPException(422, str(error)) from error
     saved = store.Dataset(program=program, name=name, rows=rows)
     try:

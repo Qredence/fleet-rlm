@@ -37,9 +37,9 @@ from support.workspace import OfflineStore
 
 from fleet_rlm import api, db
 from fleet_rlm.config import Settings
-from fleet_rlm.evals import rlm_metric
 from fleet_rlm.llm import resolution
 from fleet_rlm.memory import module as memories_api
+from fleet_rlm.optimize.metrics import rlm_metric
 from fleet_rlm.resources import PROJECT_ROOT
 from fleet_rlm.rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.sandbox import files as sandbox_files
