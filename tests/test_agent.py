@@ -101,7 +101,7 @@ from fleet_rlm.skills.router import select_skills, select_skills_async
 from fleet_rlm.tracing import redact_data_uris as _redact_data_uris
 from fleet_rlm.turn import runner as turn_execution
 from fleet_rlm.turn import workspace as turn_workspace
-from fleet_rlm.ui_stream import UiStream
+from fleet_rlm.turn.sse import UiStream
 
 TINY_PNG = (
     "data:image/png;base64,"

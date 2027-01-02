@@ -1,13 +1,71 @@
-"""Map an invocation's domain events to AI SDK v1 chunks and message snapshots."""
+"""AI SDK stream frames, and the live run that viewers follow."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
-from fleet_rlm.activity import Row, RunActivity
 from fleet_rlm.rlm import tools
+from fleet_rlm.turn.callbacks import Row, RunActivity
+from fleet_rlm.turn.state import Turn
+
+
+@dataclass
+class LiveRun:
+    turn: Turn
+    snapshot: dict[tuple, dict] = field(default_factory=dict)
+    readers: set[asyncio.Queue[dict]] = field(default_factory=set)
+    ended: bool = False
+
+    async def put(self, frame: dict) -> None:
+        kind = frame["type"]
+        # Preliminary output and child updates replace the preceding snapshot.
+        if kind.startswith("tool-output-"):
+            key = ("output", frame["toolCallId"])
+        elif kind.startswith("data-") and "id" in frame:
+            key = (kind, frame["id"])
+        else:
+            key = (len(self.snapshot),)
+        self.snapshot[key] = frame
+        for reader in tuple(self.readers):
+            if frame.get("preliminary") and reader.qsize() >= 64:
+                continue  # A slow viewer skips progress. A later frame supersedes it.
+            try:
+                reader.put_nowait(frame)
+            except asyncio.QueueFull:
+                self.readers.discard(reader)
+                reader.shutdown(immediate=True)
+
+    def close(self) -> None:
+        self.ended = True
+        for reader in self.readers:
+            reader.shutdown()
+
+    def follow(self) -> AsyncIterator[dict]:
+        """Attach a viewer now: the current snapshot, then every later frame."""
+        reader: asyncio.Queue[dict] = asyncio.Queue(maxsize=256)
+        self.readers.add(reader)
+        if self.ended:
+            reader.shutdown()
+        return self._stream(reader, tuple(self.snapshot.values()))
+
+    async def _stream(
+        self, reader: asyncio.Queue[dict], snapshot: tuple[dict, ...]
+    ) -> AsyncIterator[dict]:
+        try:
+            for frame in snapshot:
+                yield frame
+            try:
+                while True:
+                    yield await reader.get()
+            except asyncio.QueueShutDown:
+                if reader not in self.readers:
+                    raise ConnectionError(
+                        "Viewer fell behind. Reattach to the current snapshot."
+                    ) from None
+        finally:
+            self.readers.discard(reader)
 
 
 class UiPartAccumulator:

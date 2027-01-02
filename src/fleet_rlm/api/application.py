@@ -15,19 +15,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from fleet_rlm import db as store
 from fleet_rlm import optimize_runs
-from fleet_rlm.api import (
-    chat,
-    files,
-    memories,
-    optimize,
-    projects,
-    providers,
-    sessions,
-    settings,
-    skills,
-)
-from fleet_rlm.api.access import WorkspaceAccess, require_auth
-from fleet_rlm.api.dependencies import DbDep, RuntimeDep
+from fleet_rlm.api import chat, files, knowledge, optimize, projects, providers, sessions
+from fleet_rlm.api.deps import DbDep, RuntimeDep, WorkspaceAccess, require_auth
 from fleet_rlm.config import WORKSPACE_STARTUP_HELP, Settings
 from fleet_rlm.db.projects import ProjectError
 from fleet_rlm.llm import catalog, factory, gateway, resolution
@@ -35,10 +24,10 @@ from fleet_rlm.llm.access import ModelDiscoveryError
 from fleet_rlm.resources import bundled
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.sandbox.daytona import DaytonaError, SandboxStartupError, make_daytona_client
-from fleet_rlm.session_cleanup import sweep_objects
 from fleet_rlm.skills.registry import SkillRegistry
 from fleet_rlm.storage import ObjectStorage, StorageError, StorageObjectMissing
 from fleet_rlm.tracing import tracking_client
+from fleet_rlm.turn.cleanup import sweep_objects
 
 _LOG = logging.getLogger(__name__)
 
@@ -185,10 +174,10 @@ api_router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 for router in (
     sessions.router,
     files.router,
-    memories.router,
-    skills.router,
+    knowledge.memories_router,
+    knowledge.skills_router,
     projects.router,
-    settings.router,
+    providers.settings_router,
     providers.router,
     optimize.router,
     chat.router,

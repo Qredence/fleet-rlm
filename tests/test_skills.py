@@ -36,7 +36,6 @@ from support.sandbox import LocalSandbox
 from support.workspace import OfflineStore
 
 from fleet_rlm import api, db
-from fleet_rlm.activity import RunActivity
 from fleet_rlm.config import Settings
 from fleet_rlm.evals import rlm_metric
 from fleet_rlm.llm import resolution
@@ -57,6 +56,7 @@ from fleet_rlm.skills.router import (
 )
 from fleet_rlm.turn import routing as turn_routing
 from fleet_rlm.turn import runner as turns
+from fleet_rlm.turn.callbacks import RunActivity
 from fleet_rlm.turn.state import Turn, TurnPermit
 
 

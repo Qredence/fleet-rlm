@@ -1,5 +1,6 @@
-"""Workspace-authorized projects and explicit publication."""
+"""Projects, their files and published results."""
 
+import unicodedata
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
@@ -10,22 +11,73 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from fleet_rlm.api.dependencies import (
-    DbDep,
-    DisplayName,
-    RuntimeDep,
-    skill_registry,
-    stream_temp_download,
-)
-from fleet_rlm.api.publication import (
-    Version,
-    checked_path,
-    save_edit,
-    save_to_project,
-    version_of,
-)
+from fleet_rlm.api.deps import DbDep, DisplayName, RuntimeDep, skill_registry, stream_temp_download
 from fleet_rlm.db import projects as catalog
-from fleet_rlm.db.models import Project, Skill
+from fleet_rlm.db.models import Project, ProjectFile, Skill
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.sandbox.files import safe_component
+from fleet_rlm.turn.workspace import store_bytes
+
+
+class Version(BaseModel, from_attributes=True):
+    id: UUID
+    project_id: UUID
+    path: str
+    revision: int
+    sha256: str
+    size_bytes: int
+    source_kind: str
+    source_session_id: UUID | None
+    source_file_id: UUID | None
+    source_run_id: UUID | None
+    dependency_ids: list[UUID] | None
+    created_at: datetime
+    freshness: catalog.Freshness | None = None
+
+
+def checked_path(raw: str) -> str:
+    path = unicodedata.normalize("NFC", raw)
+    folder, _, name = path.partition("/")
+    if (
+        folder not in {"sources", "results", "notes"}
+        or not safe_component(name)
+        or name.startswith("inline-message-")
+    ):
+        raise HTTPException(422, "Use sources, results or notes followed by one safe filename")
+    return path
+
+
+def version_of(row: ProjectFile, freshness: catalog.Freshness | None = None) -> Version:
+    return Version.model_validate(row).model_copy(update={"freshness": freshness})
+
+
+async def _saved(db: AsyncSession, row: ProjectFile) -> Version:
+    verdicts = await catalog.freshness(db, row.project_id, row.revision, [row])
+    return version_of(row, verdicts[row.id])
+
+
+async def save_to_project(project_id: UUID, payload: catalog.Save, runtime: Runtime) -> Version:
+    answer = None
+    if isinstance(payload.source, catalog.AnswerSource):
+        async with runtime.sessionmaker() as db:
+            content = await catalog.reviewed_answer(db, payload.source)
+        answer = await store_bytes(runtime, content, payload.path)
+    async with runtime.sessionmaker.begin() as db:
+        return await _saved(db, await catalog.save_file(db, project_id, payload, answer))
+
+
+async def save_edit(
+    project_id: UUID, file_id: UUID, upload: UploadFile, runtime: Runtime
+) -> Version:
+    content = await upload.read()  # The route bounds the body.
+    if len(content) > catalog.MAX_EDIT_BYTES:
+        raise HTTPException(413, "File exceeds 20 MiB")
+    async with runtime.sessionmaker() as db:
+        path = (await catalog.get_file(db, project_id, file_id)).path
+    stored = await store_bytes(runtime, content, path)
+    async with runtime.sessionmaker.begin() as db:
+        return await _saved(db, await catalog.save_edit(db, project_id, file_id, stored))
+
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 Limit = Annotated[int, Query(ge=1, le=100)]

@@ -20,8 +20,7 @@ from pydantic import SecretStr, TypeAdapter
 from support.models import PromptCapture
 from support.sandbox import LocalSandbox
 
-from fleet_rlm import api, resources, ui_stream
-from fleet_rlm.activity import RunActivity
+from fleet_rlm import api, resources
 from fleet_rlm.evals import judge
 from fleet_rlm.memory import module as memory
 from fleet_rlm.optimize.cases import AgentCases
@@ -33,7 +32,9 @@ from fleet_rlm.rlm.module import build_program, scoped_program
 from fleet_rlm.sandbox.interpreter import make_interpreter_factory
 from fleet_rlm.skills import registry as skills_registry
 from fleet_rlm.skills import router
-from fleet_rlm.turn.project_files import ProjectFiles
+from fleet_rlm.turn import sse as ui_stream
+from fleet_rlm.turn.callbacks import RunActivity
+from fleet_rlm.turn.project_tools import ProjectFiles
 from fleet_rlm.turn.workspace import session_tools
 
 LABELS = frozenset({"title", "description"})

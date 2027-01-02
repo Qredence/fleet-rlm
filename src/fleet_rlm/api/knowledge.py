@@ -1,9 +1,9 @@
-"""Review memories and save a turn as a procedure."""
+"""Reviewed memories and installed Skills."""
 
 import asyncio
 import logging
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import mlflow
@@ -13,17 +13,20 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fleet_rlm import db as store
-from fleet_rlm.api.dependencies import DbDep, RuntimeDep
+from fleet_rlm.api.deps import DbDep, RuntimeDep, skill_registry
+from fleet_rlm.api.files import read_workspace_file, workspace_file
 from fleet_rlm.config import Settings
 from fleet_rlm.db.core import lock_session
-from fleet_rlm.db.projects import lock_active_project
+from fleet_rlm.db.projects import lock_active_project, lock_member
 from fleet_rlm.llm.access import effective_settings, open_decision_lm, open_sub_lm
 from fleet_rlm.llm.factory import is_timeout_error
 from fleet_rlm.memory import module as memories_api
 from fleet_rlm.runtime import Runtime
+from fleet_rlm.skills.registry import MAX_SKILL_BYTES
+from fleet_rlm.storage import StorageIntegrityError
 from fleet_rlm.tracing import active_span, record, record_trace_failure, root_trace
 
-router = APIRouter(prefix="/memories", tags=["memories"])
+memories_router = APIRouter(prefix="/memories", tags=["memories"])
 _LOG = logging.getLogger(__name__)
 
 
@@ -78,7 +81,7 @@ class MemoryQuery(BaseModel):
     before_id: UUID | None = None
 
 
-@router.get("")
+@memories_router.get("")
 async def list_memories(
     db: DbDep,
     query: Annotated[MemoryQuery, Query()],
@@ -226,7 +229,7 @@ def _check_expected_memory(memory: store.Memory, payload: MemoryEdit) -> None:
         )
 
 
-@router.patch("/{memory_id}")
+@memories_router.patch("/{memory_id}")
 async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> MemoryView:
     content = memories_api.memory_fact(payload.content) if payload.content is not None else None
     if content == "":
@@ -254,7 +257,7 @@ async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> Memory
     return view
 
 
-@router.delete("/{memory_id}", status_code=204)
+@memories_router.delete("/{memory_id}", status_code=204)
 async def delete_memory(memory_id: UUID, db: DbDep) -> None:
     async with db.begin():
         memory = await db.get(store.Memory, memory_id)
@@ -321,7 +324,7 @@ async def _run_refinement(
         return draft, suggested_scope
 
 
-@router.post("")
+@memories_router.post("")
 async def refine_turn(turn: TurnSource, runtime: RuntimeDep) -> RefineTurnView:
     """Learn a procedure from a completed turn."""
     async with runtime.sessionmaker() as db:
@@ -359,3 +362,87 @@ async def refine_turn(turn: TurnSource, runtime: RuntimeDep) -> RefineTurnView:
         )
         [view] = await _memory_views(db, [memory])
     return RefineTurnView(memory=view)
+
+
+skills_router = APIRouter(prefix="/skills", tags=["skills"])
+
+
+class SkillView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    name: str
+    description: str
+
+
+class SkillDetail(SkillView):
+    body: str
+
+
+class SkillInstall(BaseModel, extra="forbid"):
+    session_id: UUID
+    path: str = Field(min_length=1, max_length=4096)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    scope: Literal["project", "global"] = "project"
+
+
+@skills_router.get("")
+async def list_skills(runtime: RuntimeDep, project_id: UUID | None = None) -> list[SkillView]:
+    registry = await skill_registry(runtime, project_id)
+    return [
+        SkillView.model_validate(skill) for skill in registry.available_skills(runtime.settings)
+    ]
+
+
+@skills_router.get("/{name}")
+async def get_skill(name: str, runtime: RuntimeDep, project_id: UUID | None = None) -> SkillDetail:
+    registry = await skill_registry(runtime, project_id)
+    skill = registry.pin_names().get(name)
+    if skill and not skill.unavailable_reason(runtime.settings):
+        return SkillDetail.model_validate(skill)
+    raise HTTPException(404, "Skill not found")
+
+
+@skills_router.post("", status_code=201)
+async def install_skill(payload: SkillInstall, runtime: RuntimeDep) -> SkillView:
+    if not payload.path.startswith("artifacts/") or not payload.path.endswith("/SKILL.md"):
+        raise HTTPException(400, "Only generated SKILL.md artifacts can be installed")
+    file = await workspace_file(runtime, payload.session_id, payload.path)
+    if file.kind != "artifact":
+        raise HTTPException(400, "Only generated SKILL.md artifacts can be installed")
+    if file.size_bytes > MAX_SKILL_BYTES:
+        raise HTTPException(413, "SKILL.md must be at most 64 KiB")
+    if file.sha256 != payload.sha256:
+        raise HTTPException(409, "The artifact changed. Reopen its preview and try again.")
+    try:
+        content = await read_workspace_file(
+            runtime, file, max_bytes=MAX_SKILL_BYTES, expected_sha=payload.sha256
+        )
+    except StorageIntegrityError as error:
+        raise HTTPException(
+            409, "The artifact changed. Reopen its preview and try again."
+        ) from error
+    try:
+        skill = runtime.skills.validate_install(content)
+    except FileExistsError as error:
+        raise HTTPException(409, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    try:
+        async with runtime.sessionmaker.begin() as db:
+            member = await lock_member(db, payload.session_id)
+            target_project_id = member.project_id if payload.scope == "project" else None
+            await store.install_skill(db, skill.name, content, target_project_id)
+    except store.SkillConflictError as error:
+        raise HTTPException(409, str(error)) from error
+    return SkillView.model_validate(skill)
+
+
+@skills_router.delete("/{name}", status_code=204)
+async def remove_global_skill(name: str, runtime: RuntimeDep) -> None:
+    try:
+        async with runtime.sessionmaker.begin() as db:
+            deleted = await store.delete_global_skill(db, name)
+    except store.SkillConflictError as error:
+        raise HTTPException(409, str(error)) from error
+    if not deleted:
+        raise HTTPException(404, "Global Skill not found")
