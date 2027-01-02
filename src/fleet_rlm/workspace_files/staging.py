@@ -88,12 +88,15 @@ async def verify_staged_files(
             )
 
 
-async def _stage_bytes(sandbox: AsyncSandbox, files: Mapping[str, bytes], *, timeout: int) -> None:
+async def _stage_bytes(
+    sandbox: AsyncSandbox, files: Mapping[str, bytes], *, timeout: int
+) -> dict[str, tuple[str, int]]:
     """Write in-memory files to absolute paths and verify them there."""
     expected = {path: (hashlib.sha256(data).hexdigest(), len(data)) for path, data in files.items()}
     async with asyncio.timeout(timeout):
         await _write_files(sandbox, files)
         await verify_staged_files(sandbox, expected, timeout=timeout)
+    return expected
 
 
 async def stage_verified_file(
@@ -130,17 +133,20 @@ async def stage_workspace_bytes(
         staged[relative_path] = bytes(payload)
 
     await reset_managed_workspace(sandbox, timeout=timeout)
-    if staged:
-        absolute = {f"{interpreter.WORKSPACE}/{path}": data for path, data in staged.items()}
-        await _stage_bytes(sandbox, absolute, timeout=timeout)
+    if not staged:
+        return []
+    prefix = f"{interpreter.WORKSPACE}/"
+    expected = await _stage_bytes(
+        sandbox, {f"{prefix}{path}": data for path, data in staged.items()}, timeout=timeout
+    )
     return [
         {
-            "path": path,
+            "path": path.removeprefix(prefix),
             "kind": "input",
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "size_bytes": len(data),
+            "sha256": digest,
+            "size_bytes": size,
         }
-        for path, data in sorted(staged.items())
+        for path, (digest, size) in sorted(expected.items())
     ]
 
 

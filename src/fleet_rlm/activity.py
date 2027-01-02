@@ -232,7 +232,8 @@ class RunActivity:
             row["elapsed_ms"] = round((monotonic() - entry.started) * 1000)
         row["status"] = status
         entry.row = {**row, **fields}
-        self._queue(entry.row)
+        if not self._closed:
+            self._queue(entry.row)
 
     @contextmanager
     def step(self, kind: Kind, **fields: Unpack[Fields]) -> Generator[tuple[str | None, Fields]]:

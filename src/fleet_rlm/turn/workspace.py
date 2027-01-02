@@ -28,7 +28,6 @@ from fleet_rlm.tracing import record
 from fleet_rlm.tracing import span as workspace_span
 from fleet_rlm.turn.state import ToolGuidanceError, Turn, guided, parse_tool_uuid
 from fleet_rlm.workspace_files import (
-    ArtifactSizeMismatch,
     download_workspace_file,
     list_new_artifacts,
     publication_candidates,
@@ -112,25 +111,22 @@ async def hydrate_workspace(
 ) -> int:
     if any(not valid_file_path(file.path) for file in files):
         raise StorageError("Invalid durable workspace path")
+    metadata = {file.path: (file.sha256, file.size_bytes) for file in files}
     if reused and files:
-        matched = await reconcile_managed_workspace(
-            sandbox, {file.path: (file.sha256, file.size_bytes) for file in files}, timeout=timeout
-        )
+        matched = await reconcile_managed_workspace(sandbox, metadata, timeout=timeout)
         files = [file for file in files if file.path not in matched]
     else:
         await reset_managed_workspace(sandbox, timeout=timeout)
-    targets = {f"{WORKSPACE}/{file.path}": file for file in files}
     with TemporaryDirectory(prefix="fleet-hydrate-") as temporary:
-        remaining = iter(targets.items())
+        remaining = iter(files)
 
         async def restore(worker: int) -> None:
             local = Path(temporary) / str(worker)
-            for path, file in remaining:
-                await runtime.storage.download(
-                    file.object_key, local, sha256=file.sha256, size=file.size_bytes
-                )
+            for file in remaining:
+                digest, size = metadata[file.path]
+                await runtime.storage.download(file.object_key, local, sha256=digest, size=size)
                 async with asyncio.timeout(timeout):
-                    await sandbox.fs.upload_file(local, path, atomic=True)
+                    await sandbox.fs.upload_file(local, f"{WORKSPACE}/{file.path}", atomic=True)
 
         try:
             async with asyncio.TaskGroup() as workers:
@@ -140,7 +136,7 @@ async def hydrate_workspace(
             # Preserve the transfer error and its cause after sibling transfers stop.
             error = failures.exceptions[0]
             raise error from error.__cause__
-    expected = {path: (file.sha256, file.size_bytes) for path, file in targets.items()}
+    expected = {f"{WORKSPACE}/{file.path}": metadata[file.path] for file in files}
     await verify_staged_files(sandbox, expected, timeout=timeout)
     return len(files)
 
@@ -242,8 +238,6 @@ async def stage_turn_artifacts(
                 timeout=settings.daytona_exec_timeout_seconds,
                 expected_size=expected_size,
             )
-            if local.stat().st_size != expected_size:
-                raise ArtifactSizeMismatch
             stored = await store_file(
                 runtime, local, searchable_as=path, expected_digest=expected_digest
             )

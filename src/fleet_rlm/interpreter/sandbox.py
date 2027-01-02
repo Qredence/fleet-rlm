@@ -8,7 +8,6 @@ from contextlib import (
     suppress,
 )
 from importlib.metadata import version
-from typing import Literal
 from uuid import uuid4
 
 from daytona import AsyncDaytona, DaytonaConfig
@@ -257,52 +256,35 @@ async def get_running_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSa
     return sandbox if sandbox.state == "started" else None
 
 
-type _ReuseOutcome = Literal["ready", "discard", "gone"]
-
-
-async def _prepare_reusable_sandbox(sandbox: AsyncSandbox) -> _ReuseOutcome:
-    try:
-        await prepare_sandbox(sandbox, reuse=True)
-    except SandboxStartupError as error:
-        cause = error.__cause__
-        if (
-            sandbox.state in _DELETING_SANDBOX_STATES
-            or isinstance(cause, NotFoundError)
-            or (
-                isinstance(cause, SandboxTerminalStateError)
-                and cause.state in _DELETING_SANDBOX_STATES
-            )
-        ):
-            return "gone"
-        if (
-            isinstance(error, StaleImageError)
-            or sandbox.state in _TERMINAL_SANDBOX_STATES
-            or isinstance(cause, SandboxTerminalStateError)
-        ):
-            return "discard"
-        raise
-    return "ready"
-
-
-async def _reuse_outcome(sandbox: AsyncSandbox) -> _ReuseOutcome:
-    if sandbox.state in _DELETING_SANDBOX_STATES:
-        return "gone"
-    if sandbox.state == "started" or sandbox.state in _STARTING_SANDBOX_STATES:
-        return await _prepare_reusable_sandbox(sandbox)
-    if sandbox.state in _TERMINAL_SANDBOX_STATES:
-        return "discard"
-    raise SandboxStartupError("Daytona workspace is in an unexpected state")
-
-
 async def reusable_session_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSandbox | None:
     """Return a session's sandbox if the next turn can use it. Otherwise retire it."""
     try:
         sandbox = await daytona.v2.get(sandbox_id)
-        outcome = await _reuse_outcome(sandbox)
-        if outcome == "ready":
-            return sandbox
-        if outcome == "discard":
-            await discard_sandbox(daytona, sandbox.id)
+        if sandbox.state in _DELETING_SANDBOX_STATES:
+            return None
+        if sandbox.state == "started" or sandbox.state in _STARTING_SANDBOX_STATES:
+            try:
+                await prepare_sandbox(sandbox, reuse=True)
+            except SandboxStartupError as error:
+                cause = error.__cause__
+                state = cause.state if isinstance(cause, SandboxTerminalStateError) else None
+                if (
+                    sandbox.state in _DELETING_SANDBOX_STATES
+                    or isinstance(cause, NotFoundError)
+                    or state in _DELETING_SANDBOX_STATES
+                ):
+                    return None
+                if not (
+                    isinstance(error, StaleImageError)
+                    or sandbox.state in _TERMINAL_SANDBOX_STATES
+                    or isinstance(cause, SandboxTerminalStateError)
+                ):
+                    raise
+            else:
+                return sandbox
+        elif sandbox.state not in _TERMINAL_SANDBOX_STATES:
+            raise SandboxStartupError("Daytona workspace is in an unexpected state")
+        await discard_sandbox(daytona, sandbox.id)
     except NotFoundError:
         pass  # Daytona confirmed the binding is gone.
     except DaytonaError as error:

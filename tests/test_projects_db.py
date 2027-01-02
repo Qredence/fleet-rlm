@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi import BackgroundTasks
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, event, func, select, update
 from support.sandbox import MemorySandbox
 from support.workspace import (
     OfflineStorage,
@@ -883,6 +883,46 @@ async def test_history_shows_only_completed_turns_of_other_threads(project):
             with pytest.raises(ValueError, match="No visible"):
                 await history.runs(conn, pid, t.a, thread, "", ())
     await db.finish_run(t.db, running.id, status="cancelled")
+
+
+async def test_history_batches_file_references_without_changing_pagination(project):
+    t = project
+    pid = UUID(t.p)
+    peer = await db.create_session(t.db, project_id=pid)
+    runs = []
+    workspace_paths = []
+    for index in range(5):
+        run = await db.start_run(t.db, peer.id, "private-marker")
+        paths = [f"artifacts/{index}-z.txt", f"artifacts/{index}-a.txt"] if index else []
+        files = [await stage(t.db, path, b"source", storage=t.storage) for path in paths]
+        assert await db.finish_run(t.db, run.id, status="completed", answer="source", files=files)
+        workspace_paths.extend(paths)
+        runs.append((run.id, sorted(workspace_paths)))
+
+    statements = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    async with t.db() as conn:
+        connection = (await conn.connection()).sync_connection
+        event.listen(connection, "before_cursor_execute", capture)
+        try:
+            page = await history.runs(conn, pid, t.a, peer.id, "", ("private-marker",))
+        finally:
+            event.remove(connection, "before_cursor_execute", capture)
+        assert len(statements) == 3
+        assert page["next_cursor"] == str(runs[3][0])
+        assert [row["run_id"] for row in page["items"]] == [str(run) for run, _ in runs[:4]]
+        for row, (run_id, paths) in zip(page["items"], runs[:4], strict=True):
+            assert row["user"] == "[REDACTED]"
+            assert [file["path"] for file in row["files"]] == paths
+            for file in row["files"]:
+                original = await history.original(conn, pid, t.a, run_id, UUID(file["file_id"]))
+                assert original.path == file["path"] and original.sha256 == file["sha256"]
+        last = await history.runs(conn, pid, t.a, peer.id, page["next_cursor"], ())
+        assert [row["run_id"] for row in last["items"]] == [str(runs[-1][0])]
+        assert last["next_cursor"] == ""
 
 
 async def test_originals_survive_replacement_until_their_thread_is_deleted(project):
