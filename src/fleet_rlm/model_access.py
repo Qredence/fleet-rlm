@@ -37,6 +37,7 @@ class UnavailableThreadModelError(llm.InvalidWorkspaceSettings):
 
 
 type ChatModelRole = Literal["llm_model", "sub_llm_model"]
+type _RegisteredModel = tuple[store.LLMProvider, str]
 
 
 async def _gateway_chat_models(settings: Settings, role: ChatModelRole) -> tuple[str, ...] | None:
@@ -80,17 +81,19 @@ async def ensure_usable_env_override(settings: Settings, override: str) -> None:
         ) from None
 
 
-async def _usable_override(runtime: Runtime, override: str | None) -> str | None:
-    """Drop a deleted provider override, or reject an unavailable environment override."""
+async def _usable_override(
+    runtime: Runtime, override: str | None
+) -> tuple[str | None, _RegisteredModel | None]:
+    """Keep the saved provider row for the turn, or fall back if it was deleted."""
     if override is None:
-        return None
+        return None, None
     if not override.startswith("provider/"):
         await ensure_usable_env_override(runtime.settings, override)
-        return override
-    provider_id, _ = registered_model_reference(override)
-    if await store.get_llm_provider(runtime.sessionmaker, provider_id) is None:
-        return None
-    return override
+        return override, None
+    provider_id, name = registered_model_reference(override)
+    if (provider := await store.get_llm_provider(runtime.sessionmaker, provider_id)) is None:
+        return None, None
+    return override, (provider, name)
 
 
 @asynccontextmanager
@@ -117,7 +120,7 @@ def registered_model_reference(selected: str) -> tuple[UUID, str]:
     return parsed
 
 
-async def _registered_model(runtime: Runtime, selected: str) -> tuple[store.LLMProvider, str]:
+async def _registered_model(runtime: Runtime, selected: str) -> _RegisteredModel:
     provider_id, name = registered_model_reference(selected)
     provider = await store.get_llm_provider(runtime.sessionmaker, provider_id)
     if provider is None:
@@ -131,7 +134,6 @@ async def _provider_config(
     name: str,
     *,
     include_secret: bool = True,
-    reasoning_effort: ReasoningEffort | None = None,
 ) -> llm.RoleModelConfig:
     # In a thread because checking a custom address resolves its name.
     return await asyncio.to_thread(
@@ -140,7 +142,6 @@ async def _provider_config(
         provider,
         name,
         include_secret=include_secret,
-        reasoning_effort=reasoning_effort,
     )
 
 
@@ -150,15 +151,29 @@ async def _role_model(
     role: llm.WorkspaceModelRole,
     override: str | None = None,
     effort: ReasoningEffort | None = None,
+    *,
+    registered: _RegisteredModel | None = None,
+    preference: dict | None = None,
 ) -> tuple[dspy.BaseLM, bool, str | None]:
-    """A role's model, whether this request must close it, and its saved provider's name."""
+    """A role's model, whether this request must close it, and its registered label."""
     selected = override or getattr(effective, role)
     gate = role == "decision_model"
     if selected.startswith("provider/"):
-        provider, name = await _registered_model(runtime, selected)
-        config = await _provider_config(effective, provider, name, reasoning_effort=effort)
+        try:
+            provider, name = registered or await _registered_model(runtime, selected)
+            config = await _provider_config(effective, provider, name)
+        except ValueError as error:
+            if preference:
+                raise llm.InvalidWorkspaceSettings(str(error)) from error
+            raise
+        if preference and preference.get("model") == selected:
+            efforts = _cached_efforts(provider, name)
+            if not efforts:
+                _, efforts = await _chat_details(effective, config, name, efforts)
+            if effort := applied_effort(selected, efforts, preference):
+                config = config.model_copy(update={"reasoning_effort": effort})
         lm = llm.role_lm(config, settings=effective, gate=gate, allow_prompt_cache=not gate)
-        return lm, True, provider.name
+        return lm, True, f"{provider.name} · {name}"
     if override is None and selected == getattr(runtime.settings, role):
         # The model the server started with. A copy shares its pool, which stays the runtime's.
         shared = getattr(runtime, _SHARED[role])
@@ -179,17 +194,22 @@ async def open_chat_model(
     *,
     owned_lms: llm.OwnedLMs | None = None,
 ) -> AsyncGenerator[tuple[dspy.BaseLM, str]]:
-    override = await _usable_override(runtime, override)
+    override, registered = await _usable_override(runtime, override)
     selected = override or effective.llm_model
-    effort = (
-        applied_effort(await primary_chat_model(runtime, effective, override), preference)
-        if preference
-        else None
+    effort = None
+    if preference and not selected.startswith("provider/"):
+        model = await primary_chat_model(runtime, effective, override)
+        effort = applied_effort(model.id, model.efforts, preference)
+    lm, owned, label = await _role_model(
+        runtime,
+        effective,
+        "llm_model",
+        override,
+        effort,
+        registered=registered,
+        preference=preference,
     )
-    lm, owned, provider = await _role_model(runtime, effective, "llm_model", override, effort)
-    if provider:
-        label = f"{provider} · {registered_model_reference(selected)[1]}"
-    else:
+    if label is None:
         gateway_url = (
             effective.neon_ai_gateway_base_url
             if llm.uses_env_neon_gateway(effective, "llm_model")
@@ -281,6 +301,21 @@ def _supports_reasoning(lm: dspy.LM) -> bool:
         return False
 
 
+def _cached_efforts(provider: store.LLMProvider, name: str) -> tuple[str, ...]:
+    return next((model.efforts for model in llm.cached_models(provider) if model.id == name), ())
+
+
+async def _chat_details(
+    effective: Settings, config: llm.RoleModelConfig, name: str, efforts: tuple[str, ...]
+) -> tuple[str, tuple[str, ...]]:
+    lm = llm.role_lm(config, settings=effective)
+    async with _closing_owned(lm, True, None):
+        name, direct = _direct_route(lm, name)
+        if direct and not efforts and await asyncio.to_thread(_supports_reasoning, lm):
+            efforts = _STANDARD_EFFORTS
+    return name, efforts
+
+
 async def primary_chat_model(
     runtime: Runtime,
     effective: Settings,
@@ -288,38 +323,31 @@ async def primary_chat_model(
     *,
     fallback_deleted_provider: bool = False,
 ) -> ChatModel:
+    registered = None
     if fallback_deleted_provider:
         try:
-            override = await _usable_override(runtime, override)
+            override, registered = await _usable_override(runtime, override)
         except ValueError as error:
             raise llm.InvalidWorkspaceSettings(str(error)) from error
     selected = override or effective.llm_model
     efforts: tuple[str, ...] = ()
     if selected.startswith("provider/"):
         try:
-            provider, name = await _registered_model(runtime, selected)
+            provider, name = registered or await _registered_model(runtime, selected)
             config = await _provider_config(effective, provider, name, include_secret=False)
         except ValueError as error:
             raise llm.InvalidWorkspaceSettings(str(error)) from error
-        efforts = next((m.efforts for m in llm.cached_models(provider) if m.id == name), ())
+        efforts = _cached_efforts(provider, name)
     else:
         name = re.split(r"[/:]", selected, maxsplit=1)[-1]
         config = llm.resolve_env_role_config(effective, "llm_model", selected)
-    lm = llm.role_lm(config, settings=effective)
-    try:
-        name, direct = _direct_route(lm, name)
-        if direct and not efforts and await asyncio.to_thread(_supports_reasoning, lm):
-            efforts = _STANDARD_EFFORTS
-    finally:
-        await llm.close_lm(lm)
+    name, efforts = await _chat_details(effective, config, name, efforts)
     return ChatModel(id=selected, label=chat_model_label(name), efforts=efforts)
 
 
-def applied_effort(model: ChatModel, preference: dict | None) -> ReasoningEffort | None:
-    if (
-        preference
-        and preference.get("model") == model.id
-        and preference.get("effort") in model.efforts
-    ):
+def applied_effort(
+    model_id: str, efforts: tuple[str, ...], preference: dict | None
+) -> ReasoningEffort | None:
+    if preference and preference.get("model") == model_id and preference.get("effort") in efforts:
         return cast(ReasoningEffort, preference["effort"])
     return None

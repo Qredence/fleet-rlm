@@ -1594,11 +1594,16 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
             base_url=None,
             api_key_ciphertext=None,
             credential_source="explicit",
-            cached_models_json=[],
+            cached_models_json=(
+                [{"id": "gpt-4.1", "efforts": ["low", "medium", "high"]}]
+                if dialect == "openai"
+                else []
+            ),
         )
         for name, dialect in (("Registered OpenAI", "openai"), ("Registered Jev", "typesafe"))
     ]
-    monkeypatch.setattr(db, "get_llm_provider", store.get)
+    get_provider = AsyncMock(side_effect=store.get)
+    monkeypatch.setattr(db, "get_llm_provider", get_provider)
 
     closed: list[dspy.BaseLM] = []
 
@@ -1624,19 +1629,35 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
 
     # Normal exit closes owned chat, sub, and decision LMs with expected bounds.
     owned_lms = llm.OwnedLMs()
+    pinned_model = f"provider/{chat_provider.id}/gpt-4.1"
     async with model_access.open_chat_model(
         runtime,  # type: ignore[arg-type]
         effective,
-        f"provider/{chat_provider.id}/gpt-4.1",
+        pinned_model,
+        {"model": pinned_model, "effort": "medium"},
         owned_lms=owned_lms,
     ) as (chat_lm, label):
         assert label == "Registered OpenAI · gpt-4.1"
+        assert chat_lm.kwargs["reasoning_effort"] == "medium"
         assert chat_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
             connect=6.0, read=88.0, write=19.0, pool=7.0
         )
         assert chat_lm.num_retries == 2
         assert owned_lms.is_deferred(chat_lm) is False
+    get_provider.assert_awaited_once_with(runtime.sessionmaker, chat_provider.id)
     assert closed == [chat_lm]
+
+    chat_provider.cached_models_json = []
+    get_provider.reset_mock()
+    async with model_access.open_chat_model(
+        runtime,  # type: ignore[arg-type]
+        effective,
+        pinned_model,
+        {"model": "openai/gpt-4o-mini", "effort": "medium"},
+    ) as (chat_with_stale_preference, _):
+        assert chat_with_stale_preference.kwargs.get("reasoning_effort") is None
+    get_provider.assert_awaited_once_with(runtime.sessionmaker, chat_provider.id)
+    assert closed == [chat_lm, chat_with_stale_preference]
 
     async with model_access.open_sub_lm(
         runtime,  # type: ignore[arg-type]

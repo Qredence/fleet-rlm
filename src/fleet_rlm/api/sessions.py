@@ -137,7 +137,8 @@ async def get_chat_model(session_id: UUID, response: Response, runtime: RuntimeD
         runtime, settings, session.model_override, fallback_deleted_provider=True
     )
     response.headers["Cache-Control"] = "private, no-store"
-    return model.model_copy(update={"effort": applied_effort(model, session.reasoning_override)})
+    effort = applied_effort(model.id, model.efforts, session.reasoning_override)
+    return model.model_copy(update={"effort": effort})
 
 
 @router.patch("/{session_id}")
