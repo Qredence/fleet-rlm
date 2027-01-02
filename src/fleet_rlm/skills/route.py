@@ -16,7 +16,8 @@ from dspy.experimental import Noul
 from pydantic import BaseModel, Field
 
 from fleet_rlm.config import Settings
-from fleet_rlm.llm import is_floating_decision_model, resolve_decision_lm
+from fleet_rlm.llm.factory import is_floating_decision_model
+from fleet_rlm.llm.resolution import resolve_decision_lm
 from fleet_rlm.skills.definition import (
     SkillDefinition,
     host_tools_path,

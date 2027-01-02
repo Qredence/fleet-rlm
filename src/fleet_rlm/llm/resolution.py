@@ -17,11 +17,19 @@ from fleet_rlm.config import (
     Settings,
     WorkspaceSettingsPatch,
 )
-from fleet_rlm.llm.catalog import ProviderModel, discover_gateway_decision_model_sync
+from fleet_rlm.llm.catalog import (
+    ProviderModel,
+    discover_gateway_decision_model_sync,
+    validate_endpoint_url,
+)
 from fleet_rlm.llm.credentials import decrypt_secret
-from fleet_rlm.llm.dialects import KEYLESS_API_KEY, PROVIDER_DIALECTS
-from fleet_rlm.llm.endpoints import validate_endpoint_url
-from fleet_rlm.llm.factory import RoleModelConfig, resolve_lm15_route, role_lm
+from fleet_rlm.llm.factory import (
+    KEYLESS_API_KEY,
+    PROVIDER_DIALECTS,
+    RoleModelConfig,
+    resolve_lm15_route,
+    role_lm,
+)
 from fleet_rlm.llm.gateway import (
     NEON_ANTHROPIC_PROVIDER,
     NEON_CHAT_PROVIDER,

@@ -1,16 +1,53 @@
-"""The workspace DSPy program, its prompts and its saved state."""
+"""The native DSPy RLM program and its turn telemetry."""
 
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
-from typing import Any, cast
+from dataclasses import dataclass, field
+from typing import Any, Literal, cast
 
 import dspy
 from dspy import AdapterParseError, CodeExecutionError
 from dspy_dsml_adapter import DSMLAdapter
 
-from fleet_rlm import llm
 from fleet_rlm.config import DAYTONA_EXECUTION_INSTRUCTIONS, Settings
+from fleet_rlm.llm import resolution
+
+_TRAJECTORY_ERROR_PREFIXES = ("[Error]", "[Type Error]")
+
+
+@dataclass
+class TurnTelemetry:
+    root_actions: int = 0
+    child_rlms: int = 0
+    sub_lm_queries: int = 0
+    started_at: float | None = None
+    elapsed_ms: float | None = None
+    completion: Literal["submit", "iteration_limit", "unknown"] = "unknown"
+    python_errors: int = 0
+    error_samples: list[str] = field(default_factory=list)
+
+    def python_error(self, message: str) -> None:
+        self.python_errors += 1
+        if len(self.error_samples) < 5:
+            self.error_samples.append(message[:160])
+
+    def record_completion(self, result: dspy.Prediction, *, used_extract: bool) -> None:
+        trajectory = getattr(result, "trajectory", []) or []
+        self.root_actions = len(trajectory)
+        self.python_errors = 0
+        self.error_samples = []
+        for step in trajectory:
+            output = str(step.get("output", "")) if isinstance(step, Mapping) else ""
+            if output.startswith(_TRAJECTORY_ERROR_PREFIXES):
+                self.python_error(output)
+        if used_extract:
+            self.completion = "iteration_limit"
+            return
+        if trajectory and isinstance(trajectory[-1], Mapping):
+            final_output = str(trajectory[-1].get("output", ""))
+            if final_output.startswith("FINAL: "):
+                self.completion = "submit"
 
 
 def _speaks_dsml(lm: dspy.BaseLM) -> bool:
@@ -208,7 +245,7 @@ def build_program(
     optimized_state: dict[str, Any] | None = None,
 ) -> dspy.RLM:
     resolved_sub_lm = (
-        sub_lm if sub_lm is not None else llm.settings_lm(settings, settings.sub_llm_model)
+        sub_lm if sub_lm is not None else resolution.settings_lm(settings, settings.sub_llm_model)
     )
     program = _construct_rlm(
         max_iters=settings.rlm_max_iters,

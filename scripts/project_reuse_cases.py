@@ -720,7 +720,6 @@ def run(args):
                 root / "uv.lock",
                 root / "scripts/diagnostics/project_cases.py",
                 *sorted((root / "src/fleet_rlm/turn").glob("*.py")),
-                root / "src/fleet_rlm/agent.py",
                 root / "eval_datasets/project_routing.jsonl",
                 *sorted((root / "src/fleet_rlm/rlm").glob("*.py")),
                 *sorted((root / "src/fleet_rlm/skills").glob("*.py")),

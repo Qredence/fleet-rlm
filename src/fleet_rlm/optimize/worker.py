@@ -23,10 +23,11 @@ from mlflow.environment_variables import (
     MLFLOW_HTTP_REQUEST_TIMEOUT,
 )
 
-from fleet_rlm import llm, rlm
 from fleet_rlm.config import Settings
+from fleet_rlm.llm import factory
 from fleet_rlm.optimize.programs import THREADS, Work, prepare
 from fleet_rlm.optimize.specs import Job
+from fleet_rlm.rlm import module
 from fleet_rlm.tracing import (
     capture,
     drop_stock_callback,
@@ -85,7 +86,7 @@ def run_job(job: Job, reporter: Reporter) -> dict[str, Any]:
         prepare(job, settings, reporter.case) as work,
         dspy.context(
             lm=work.lm,
-            **({"adapter": rlm.default_agent_adapter()} if job.program == "agent" else {}),
+            **({"adapter": module.default_agent_adapter()} if job.program == "agent" else {}),
         ),
     ):
         reporter.stage("Scoring the version in use", len(work.held_out))
@@ -184,7 +185,7 @@ def _tracked(settings: Settings, job: Job) -> Generator[str | None]:
     try:
         with capture(
             settings,
-            secrets=llm.optimizer_secrets(settings, job.providers),
+            secrets=factory.optimizer_secrets(settings, job.providers),
             worker=True,
         ):
             yield active.info.run_id

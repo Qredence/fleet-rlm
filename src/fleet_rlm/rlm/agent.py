@@ -20,10 +20,10 @@ from dspy.lm15 import AudioPart, DocumentPart, ImagePart, Request, Response, Tex
 from dspy.utils import BaseCallback
 from mlflow.entities import LiveSpan
 
-from fleet_rlm import tools
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.config import Settings
-from fleet_rlm.rlm import (
+from fleet_rlm.rlm import tools
+from fleet_rlm.rlm.module import (
     TurnTelemetry,
     build_program,
     default_agent_adapter,

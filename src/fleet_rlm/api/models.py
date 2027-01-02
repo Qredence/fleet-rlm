@@ -5,7 +5,6 @@ import re
 from pydantic import BaseModel
 
 from fleet_rlm import db as store
-from fleet_rlm import llm
 from fleet_rlm.config import (
     ExecTimeoutSeconds,
     HistoryMaxChars,
@@ -17,7 +16,8 @@ from fleet_rlm.config import (
     RlmMaxOutputChars,
     Settings,
 )
-from fleet_rlm.model_access import (
+from fleet_rlm.llm import gateway, resolution
+from fleet_rlm.llm.access import (
     ChatModelRole,
     _gateway_chat_models,
     _listed_gateway_model,
@@ -67,11 +67,11 @@ async def env_chat_models(
     entries: list[tuple[str, str, ProviderDialect | None]] = []
     for name in candidates:
         try:
-            llm.validate_env_model(base, role, name)
+            resolution.validate_env_model(base, role, name)
         except ValueError:
             continue
         if gateway_models is None or _listed_gateway_model(effective, role, name, gateway_models):
-            entries.append((name, provider, llm.env_model_dialect(effective, role, name)))
+            entries.append((name, provider, resolution.env_model_dialect(effective, role, name)))
     return entries
 
 
@@ -80,14 +80,14 @@ def _ensure_provider_chat_model(provider: store.LLMProvider, name: str) -> None:
         raise ValueError("Select a chat model. TypeSafe models only make decisions")
     if provider.dialect == "neon_ai_gateway":
         cached_role = next(
-            (item.role for item in llm.cached_models(provider) if item.id == name), None
+            (item.role for item in resolution.cached_models(provider) if item.id == name), None
         )
-        if cached_role == "decision" or llm.is_neon_jev_model(name):
+        if cached_role == "decision" or gateway.is_neon_jev_model(name):
             raise ValueError("Select a chat model. TypeSafe models only make decisions")
 
 
 async def validate_workspace_model(
-    runtime: Runtime, role: llm.WorkspaceModelRole, selection: str
+    runtime: Runtime, role: gateway.WorkspaceModelRole, selection: str
 ) -> None:
     """Validate a workspace Settings model override for *role*."""
     if role == "decision_model":
@@ -97,7 +97,7 @@ async def validate_workspace_model(
         provider, name = await _registered_model(runtime, selection)
         _ensure_provider_chat_model(provider, name)
         return
-    llm.validate_env_model(runtime.settings, role, selection)
+    resolution.validate_env_model(runtime.settings, role, selection)
 
 
 async def validate_chat_model(
@@ -111,7 +111,7 @@ async def validate_chat_model(
         provider, name = await _registered_model(runtime, selection)
         _ensure_provider_chat_model(provider, name)
         return
-    llm.validate_env_model(runtime.settings, "llm_model", selection)
+    resolution.validate_env_model(runtime.settings, "llm_model", selection)
     resolved = effective if effective is not None else await effective_settings(runtime)
     entries = await env_chat_models(runtime.settings, resolved, "llm_model")
     if all(selection != name for name, _, _ in entries):
@@ -121,18 +121,18 @@ async def validate_chat_model(
 async def validate_decision_model(runtime: Runtime, selection: str) -> None:
     if selection.startswith("provider/"):
         provider, model = await _registered_model(runtime, selection)
-        if provider.dialect == "typesafe" and llm.is_valid_decision_model_name(model):
+        if provider.dialect == "typesafe" and resolution.is_valid_decision_model_name(model):
             return
-        if provider.dialect == "neon_ai_gateway" and llm.is_valid_decision_model_name(
+        if provider.dialect == "neon_ai_gateway" and resolution.is_valid_decision_model_name(
             model, allow_neon_gateway=True
         ):
             return
         raise ValueError("Select a compatible TypeSafe Jev decision model")
-    uses_gateway = llm.uses_env_neon_gateway(runtime.settings, "decision_model")
-    if selection.startswith("typesafe:") and llm.is_valid_decision_model_name(
+    uses_gateway = gateway.uses_env_neon_gateway(runtime.settings, "decision_model")
+    if selection.startswith("typesafe:") and resolution.is_valid_decision_model_name(
         selection, allow_neon_gateway=uses_gateway
     ):
         return
-    if uses_gateway and llm.is_valid_decision_model_name(selection, allow_neon_gateway=True):
+    if uses_gateway and resolution.is_valid_decision_model_name(selection, allow_neon_gateway=True):
         return
     raise ValueError("Select a compatible TypeSafe Jev decision model")

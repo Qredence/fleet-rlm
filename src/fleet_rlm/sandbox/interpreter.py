@@ -44,7 +44,7 @@ from daytona.v2 import ConnectionError as DaytonaConnectionError
 from dspy import CodeExecutionError, CodeInterpreterError, FinalOutput
 
 from fleet_rlm.config import DAYTONA_EXECUTION_INSTRUCTIONS, Settings
-from fleet_rlm.llm import is_timeout_error, iter_error_chain
+from fleet_rlm.llm.factory import is_timeout_error, iter_error_chain
 from fleet_rlm.resources import guest_script
 from fleet_rlm.sandbox.daytona import WORKSPACE, SandboxCleanupError, sandbox_cleanup_failed
 from fleet_rlm.tracing import active_span, bounded_capture, record

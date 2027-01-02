@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from fleet_rlm import db as store
-from fleet_rlm import llm, optimize_runs
+from fleet_rlm import optimize_runs
 from fleet_rlm.api import (
     chat,
     files,
@@ -30,7 +30,8 @@ from fleet_rlm.api.access import WorkspaceAccess, require_auth
 from fleet_rlm.api.dependencies import DbDep, RuntimeDep
 from fleet_rlm.config import WORKSPACE_STARTUP_HELP, Settings
 from fleet_rlm.db.projects import ProjectError
-from fleet_rlm.model_access import ModelDiscoveryError
+from fleet_rlm.llm import catalog, factory, gateway, resolution
+from fleet_rlm.llm.access import ModelDiscoveryError
 from fleet_rlm.resources import bundled
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.sandbox.daytona import DaytonaError, SandboxStartupError, make_daytona_client
@@ -44,14 +45,14 @@ _LOG = logging.getLogger(__name__)
 
 async def _warm_neon_gateway_catalog(settings: Settings) -> None:
     if not any(
-        llm.uses_env_neon_gateway(settings, role)
+        gateway.uses_env_neon_gateway(settings, role)
         for role in ("llm_model", "sub_llm_model", "decision_model")
     ):
         return
-    host, token = llm.resolve_branch_gateway_credentials(settings)
+    host, token = resolution.resolve_branch_gateway_credentials(settings)
     try:
-        await llm.list_models("neon_ai_gateway", host, token)
-    except (llm.ProviderProbeError, ValueError) as error:
+        await catalog.list_models("neon_ai_gateway", host, token)
+    except (catalog.ProviderProbeError, ValueError) as error:
         _LOG.warning("Could not warm Neon AI Gateway model catalog (%s)", type(error).__name__)
 
 
@@ -73,13 +74,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         await _warm_neon_gateway_catalog(settings)
         async with AsyncExitStack() as clients:
             clients.enter_context(dspy.context(disable_history=True))
-            lm = llm.settings_lm(settings, settings.llm_model)
-            clients.push_async_callback(llm.close_lm, lm)
-            sub_lm = llm.settings_lm(settings, settings.sub_llm_model)
-            clients.push_async_callback(llm.close_lm, sub_lm)
-            decision_lm = llm.resolve_decision_lm(settings, allow_sync_discovery=False)
-            if not llm.is_ambient_lm(decision_lm):
-                clients.push_async_callback(llm.close_lm, decision_lm)
+            lm = resolution.settings_lm(settings, settings.llm_model)
+            clients.push_async_callback(factory.close_lm, lm)
+            sub_lm = resolution.settings_lm(settings, settings.sub_llm_model)
+            clients.push_async_callback(factory.close_lm, sub_lm)
+            decision_lm = resolution.resolve_decision_lm(settings, allow_sync_discovery=False)
+            if not factory.is_ambient_lm(decision_lm):
+                clients.push_async_callback(factory.close_lm, decision_lm)
             storage = clients.enter_context(closing(ObjectStorage(settings)))
             daytona = await clients.enter_async_context(make_daytona_client(settings))
             runtime = Runtime(
@@ -149,7 +150,7 @@ app = FastAPI(
     max_body_size=1 * 1024 * 1024,
     exception_handlers={
         RequestValidationError: _invalid_request,
-        llm.InvalidWorkspaceSettings: _answer(409),
+        resolution.InvalidWorkspaceSettings: _answer(409),
         ModelDiscoveryError: _answer(503),
         ProjectError: _project_error,
         store.ProviderConflictError: _answer(409),

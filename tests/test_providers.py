@@ -22,23 +22,27 @@ from dspy.experimental import Noul
 from pydantic import SecretStr
 from support.workspace import MemoryProviders, public_address
 
-from fleet_rlm import api, db, llm, model_access, optimize_runs
+from fleet_rlm import api, db, optimize_runs
 from fleet_rlm.config import Settings, normalize_neon_ai_gateway_base_url
-from fleet_rlm.llm import (
-    KEYLESS_API_KEY,
-    PROVIDER_DIALECTS,
-    CredentialEncryptionError,
+from fleet_rlm.llm import access as model_access
+from fleet_rlm.llm import catalog as llm_catalog
+from fleet_rlm.llm import credentials, factory, gateway, resolution
+from fleet_rlm.llm import gateway as llm_gateway
+from fleet_rlm.llm.catalog import (
     EndpointValidationError,
     ProviderModel,
     ProviderProbeError,
+    list_models,
+    validate_endpoint_url,
+)
+from fleet_rlm.llm.credentials import (
+    CredentialEncryptionError,
     decrypt_secret,
     encrypt_secret,
     encryption_configured,
-    list_models,
-    settings_lm,
-    validate_endpoint_url,
 )
-from fleet_rlm.llm import gateway as llm_gateway
+from fleet_rlm.llm.factory import KEYLESS_API_KEY, PROVIDER_DIALECTS
+from fleet_rlm.llm.resolution import settings_lm
 from fleet_rlm.optimize import programs as optimize_programs
 from fleet_rlm.turn.state import is_timeout_error, turn_failure_message
 
@@ -46,9 +50,9 @@ from fleet_rlm.turn.state import is_timeout_error, turn_failure_message
 def build_lm(dialect, api_mode, model, api_key=None, base_url=None, *, settings=None, **choice):
     """Build as a resolver would: a gateway model is compiled to its route first."""
     if dialect == "neon_ai_gateway":
-        model, api_mode, base_url = llm.compile_gateway_route(base_url, model, api_mode)
+        model, api_mode, base_url = gateway.compile_gateway_route(base_url, model, api_mode)
         dialect = None
-    config = llm.RoleModelConfig(
+    config = factory.RoleModelConfig(
         model=model,
         dialect=dialect,
         api_mode=api_mode,
@@ -56,7 +60,7 @@ def build_lm(dialect, api_mode, model, api_key=None, base_url=None, *, settings=
         base_url=base_url,
         **choice,
     )
-    return llm.role_lm(config, settings=settings)
+    return factory.role_lm(config, settings=settings)
 
 
 class _Sent(BaseException):
@@ -481,7 +485,7 @@ def _decision(text):
 
 
 def test_gateway_route_compilation_and_wire_requests(sent_by):
-    llm.record_gateway_models(
+    gateway.record_gateway_models(
         GATEWAY_HOST,
         [
             ("claude-sonnet-5-5", ["/anthropic/v1/messages", "/v1/chat/completions"]),
@@ -508,7 +512,9 @@ def test_gateway_route_compilation_and_wire_requests(sent_by):
         assert request.url == expected_url
         assert dict(request.headers)["Authorization"] == f"Bearer {GATEWAY_TOKEN}"
 
-    decision_lm = llm.resolve_decision_lm(_gateway_settings(decision_model="typesafeai-jev-1-14-0"))
+    decision_lm = resolution.resolve_decision_lm(
+        _gateway_settings(decision_model="typesafeai-jev-1-14-0")
+    )
     assert decision_lm.supports_decision_requests is True
     with dspy.context(lm=decision_lm):
         request = sent_by(_decision)
@@ -544,7 +550,7 @@ def test_gateway_billing_through_dspy(monkeypatch, route, status):
         )
 
     monkeypatch.setattr(StdlibTransport, "stream", denied)
-    llm.record_gateway_models(
+    gateway.record_gateway_models(
         GATEWAY_HOST,
         [
             ("claude-sonnet-4-6", ["/anthropic/v1/messages"]),
@@ -552,7 +558,9 @@ def test_gateway_billing_through_dspy(monkeypatch, route, status):
         ],
     )
     if route == "decision":
-        lm = llm.resolve_decision_lm(_gateway_settings(decision_model="typesafeai-jev-1-16-0"))
+        lm = resolution.resolve_decision_lm(
+            _gateway_settings(decision_model="typesafeai-jev-1-16-0")
+        )
     elif route == "chat":
         lm = build_lm("neon_ai_gateway", "auto", "claude-sonnet-4-6", GATEWAY_TOKEN, GATEWAY_HOST)
     else:
@@ -567,7 +575,7 @@ def test_gateway_billing_through_dspy(monkeypatch, route, status):
         if route == "decision":
             assert url in message
     else:
-        assert llm.extract_gateway_billing_error(caught.value) is None
+        assert gateway.extract_gateway_billing_error(caught.value) is None
         assert message == "Workspace model authentication failed. Check provider credentials."
 
 
@@ -612,7 +620,7 @@ async def test_gateway_catalog_filters_disabled_embeddings_and_classifies_roles(
         return httpx.Response(200, json=payload)
 
     monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
-    models = await llm.list_models("neon_ai_gateway", GATEWAY_HOST, GATEWAY_TOKEN)
+    models = await llm_catalog.list_models("neon_ai_gateway", GATEWAY_HOST, GATEWAY_TOKEN)
     by_id = {m.id: m for m in models}
     assert set(by_id) == {"claude-sonnet-5-5", "typesafeai-jev-1-14-0"}
     assert by_id["claude-sonnet-5-5"].role == "chat"
@@ -625,21 +633,21 @@ async def test_gateway_catalog_filters_disabled_embeddings_and_classifies_roles(
 
 
 def test_optimizer_floating_decision_model_guard_not_bypassed_on_warm_gateway_cache() -> None:
-    llm.record_gateway_models(
+    gateway.record_gateway_models(
         GATEWAY_HOST,
         [("typesafeai-jev-1-16-0", ["/typesafe/v1/systemone"])],
     )
     settings = _gateway_settings()  # decision_model == "typesafe:jev-latest"
 
     # Evaluate mode may expand floating alias to concrete gateway decision model.
-    eval_role = llm.resolve_env_role_config(
+    eval_role = resolution.resolve_env_role_config(
         settings, "decision_model", allow_floating_expansion=True
     )
     assert eval_role is not None
     assert eval_role.model == "typesafe:typesafeai-jev-1-16-0"
 
     # Optimize mode NEVER silently pins a floating configured decision_model.
-    opt_role = llm.resolve_env_role_config(
+    opt_role = resolution.resolve_env_role_config(
         settings, "decision_model", allow_floating_expansion=False
     )
     assert opt_role is not None
@@ -684,7 +692,7 @@ def test_gateway_billing_payload_trust_boundary_validation_and_scrubbing() -> No
         )
         assert reason == "paid_plan_required"
         assert recovery is None, bad_url
-        err = llm.GatewayBillingError("paid_plan_required", bad_url)
+        err = gateway.GatewayBillingError("paid_plan_required", bad_url)
         assert err.recovery_url is None
         assert bad_url not in str(err)
 
@@ -696,11 +704,11 @@ def test_gateway_billing_payload_trust_boundary_validation_and_scrubbing() -> No
     ):
         reason, _ = llm_gateway.parse_gateway_error_payload({"unavailable_reason": bad_reason})
         assert reason == "gateway_unavailable", bad_reason
-        err = llm.GatewayBillingError(bad_reason)
+        err = gateway.GatewayBillingError(bad_reason)
         assert err.reason == "gateway_unavailable"
         assert bad_reason not in str(err)
 
-    secret_err = llm.GatewayBillingError(
+    secret_err = gateway.GatewayBillingError(
         "paid_plan_required", message=f"Failed with {GATEWAY_TOKEN}"
     )
     assert GATEWAY_TOKEN not in turn_failure_message(secret_err, "claude-sonnet-4-6")
@@ -720,9 +728,9 @@ async def test_gateway_catalog_rejects_redirects_and_server_errors(
         )
 
     monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
-    with pytest.raises(llm.ProviderProbeError, match=f"HTTP {status}") as exc_info:
-        await llm.list_models("neon_ai_gateway", GATEWAY_HOST, GATEWAY_TOKEN)
-    assert not isinstance(exc_info.value, llm.GatewayBillingError)
+    with pytest.raises(llm_catalog.ProviderProbeError, match=f"HTTP {status}") as exc_info:
+        await llm_catalog.list_models("neon_ai_gateway", GATEWAY_HOST, GATEWAY_TOKEN)
+    assert not isinstance(exc_info.value, gateway.GatewayBillingError)
 
 
 @pytest.fixture
@@ -738,7 +746,7 @@ def providers(offline, monkeypatch):
         "update_workspace_settings_overrides": store.update_overrides,
     }.items():
         monkeypatch.setattr(db, name, method)
-    monkeypatch.setattr(llm.endpoints.socket, "getaddrinfo", public_address)
+    monkeypatch.setattr(llm_catalog.socket, "getaddrinfo", public_address)
     key = SecretStr(Fernet.generate_key().decode("ascii"))
     settings = offline.settings.model_copy(
         update={
@@ -865,7 +873,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     assert stored_row.api_key_ciphertext is not None
     assert "supersecretkey" not in stored_row.api_key_ciphertext
     assert (
-        llm.decrypt_secret(stored_row.api_key_ciphertext, providers.settings)
+        credentials.decrypt_secret(stored_row.api_key_ciphertext, providers.settings)
         == "sk-proj-supersecretkey9a4f"
     )
 
@@ -893,7 +901,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     # List returns encryption_configured & allow_private_endpoints
     listed = (await client.get("/api/providers", headers=admin)).json()
     dialects = {item["dialect"]: item for item in listed["dialects"]}
-    assert dialects.keys() == llm.PROVIDER_DIALECTS.keys()
+    assert dialects.keys() == factory.PROVIDER_DIALECTS.keys()
     assert all(
         dialects[name]["default_api_mode"] == "auto" for name in ("openrouter", "groq", "deepseek")
     )
@@ -909,11 +917,11 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     async def fake_list(dialect, base_url, api_key):
         observed_probe.update({"dialect": dialect, "base_url": base_url, "api_key": api_key})
         return [
-            llm.ProviderModel(id="gpt-4.1", label="GPT-4.1", efforts=("low", "max")),
-            llm.ProviderModel(id="gpt-4.1-mini", label="GPT-4.1 Mini"),
+            llm_catalog.ProviderModel(id="gpt-4.1", label="GPT-4.1", efforts=("low", "max")),
+            llm_catalog.ProviderModel(id="gpt-4.1-mini", label="GPT-4.1 Mini"),
         ]
 
-    monkeypatch.setattr(llm, "list_models", fake_list)
+    monkeypatch.setattr(llm_catalog, "list_models", fake_list)
     # Ollama's default address is private, so it needs the same permission as a typed one.
     local = (await client.post(probe_url, headers=admin, json={"dialect": "ollama"})).json()
     assert local["ok"] is False and "Private" in local["error"]
@@ -956,7 +964,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
         return []
 
     with monkeypatch.context() as racing:
-        racing.setattr(llm, "list_models", rotate_during_fetch)
+        racing.setattr(llm_catalog, "list_models", rotate_during_fetch)
         stale = await client.post(f"/api/providers/{provider_id}/models", headers=admin)
         assert stale.status_code == 409
 
@@ -1003,7 +1011,7 @@ async def test_provider_edits_keep_replace_or_clear_the_saved_key(providers) -> 
     async def edit(**changes):
         response = await providers.client.patch(url, headers=providers.admin, json=changes)
         key = row.api_key_ciphertext
-        return response.status_code, key and llm.decrypt_secret(key, providers.settings)
+        return response.status_code, key and credentials.decrypt_secret(key, providers.settings)
 
     first = "sk-proj-first-key-1111"
     for changes in (
@@ -1242,13 +1250,13 @@ async def test_workspace_settings_upsert_validates_before_committing():
     )
     transaction.__aenter__.return_value = SimpleNamespace(execute=execute)
 
-    with pytest.raises(llm.InvalidWorkspaceSettings, match="Reset Settings"):
+    with pytest.raises(resolution.InvalidWorkspaceSettings, match="Reset Settings"):
         await db.update_workspace_settings_overrides(
             SimpleNamespace(begin=lambda: transaction), {"history_max_turns": 6}
         )
 
     execute.assert_awaited_once()
-    assert transaction.__aexit__.await_args.args[0] is llm.InvalidWorkspaceSettings
+    assert transaction.__aexit__.await_args.args[0] is resolution.InvalidWorkspaceSettings
 
 
 async def test_sanitize_overrides_and_cli_reject_invalid_values_without_leaking_secrets(
@@ -1256,7 +1264,7 @@ async def test_sanitize_overrides_and_cli_reject_invalid_values_without_leaking_
 ):
     from fleet_rlm import cli, optimize_runs
 
-    assert llm.sanitize_overrides(
+    assert resolution.sanitize_overrides(
         {
             "rlm_max_iters": 12,
             "unknown_legacy_key": "ignored",
@@ -1274,11 +1282,11 @@ async def test_sanitize_overrides_and_cli_reject_invalid_values_without_leaking_
         {"llm_model": "   "},
         {"rlm_max_iters": secret},
     ):
-        with pytest.raises(llm.InvalidWorkspaceSettings, match="Reset Settings") as caught:
-            llm.sanitize_overrides(invalid)
+        with pytest.raises(resolution.InvalidWorkspaceSettings, match="Reset Settings") as caught:
+            resolution.sanitize_overrides(invalid)
         assert secret not in str(caught.value)
-        with pytest.raises(llm.InvalidWorkspaceSettings, match="Reset Settings") as merged:
-            llm.merge_settings(settings, invalid)
+        with pytest.raises(resolution.InvalidWorkspaceSettings, match="Reset Settings") as merged:
+            resolution.merge_settings(settings, invalid)
         assert secret not in str(merged.value)
 
     engine = SimpleNamespace(dispose=AsyncMock())
@@ -1291,7 +1299,7 @@ async def test_sanitize_overrides_and_cli_reject_invalid_values_without_leaking_
     monkeypatch.setattr(optimize_runs, "start", start_opt)
 
     request = optimize_runs.Request(program="memory", kind="evaluate", rows=[])
-    with pytest.raises(llm.InvalidWorkspaceSettings, match="Reset Settings") as cli_error:
+    with pytest.raises(resolution.InvalidWorkspaceSettings, match="Reset Settings") as cli_error:
         await cli._optimize(settings, request, lambda _line: None)
     assert secret not in str(cli_error.value)
     start_opt.assert_not_awaited()
@@ -1504,7 +1512,9 @@ def test_lm_builders_attach_finite_lm15_timeouts_retry_bounds_and_cache(
     expected_retries: int,
 ) -> None:
     if dialect == "neon_ai_gateway":
-        llm.record_gateway_models(GATEWAY_HOST, [("claude-sonnet-4-6", ["/anthropic/v1/messages"])])
+        gateway.record_gateway_models(
+            GATEWAY_HOST, [("claude-sonnet-4-6", ["/anthropic/v1/messages"])]
+        )
     lm = build_lm(dialect, "auto", model, "stub-key", base_url)
     timeout = lm.kwargs["timeout"]
     assert isinstance(timeout, dspy.lm15.Timeouts)
@@ -1530,21 +1540,21 @@ def test_lm_builders_attach_finite_lm15_timeouts_retry_bounds_and_cache(
         connect=7.0, read=95.0, write=20.0, pool=8.0
     )
     assert chat_lm.num_retries == 2
-    gate_lm = llm.resolve_decision_lm(custom_settings)
+    gate_lm = resolution.resolve_decision_lm(custom_settings)
     assert gate_lm.kwargs["timeout"] == dspy.lm15.Timeouts(
         connect=7.0, read=15.0, write=20.0, pool=8.0
     )
     assert gate_lm.num_retries == 1
 
     # role_lm applies chat and gate bounds.
-    chat_role_lm = llm.role_lm(
-        llm.RoleModelConfig(model="gpt-4.1", dialect="openai", api_key="stub-key"),
+    chat_role_lm = factory.role_lm(
+        factory.RoleModelConfig(model="gpt-4.1", dialect="openai", api_key="stub-key"),
         settings=custom_settings,
     )
     assert chat_role_lm.kwargs["timeout"] == chat_lm.kwargs["timeout"]
     assert chat_role_lm.num_retries == 2
-    gate_role_lm = llm.role_lm(
-        llm.RoleModelConfig(model="typesafe/jev-1.14.0", api_key="stub-key"),
+    gate_role_lm = factory.role_lm(
+        factory.RoleModelConfig(model="typesafe/jev-1.14.0", api_key="stub-key"),
         settings=custom_settings,
         allow_prompt_cache=False,
     )
@@ -1610,8 +1620,8 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
     async def track_close(model: dspy.BaseLM) -> None:
         closed.append(model)
 
-    monkeypatch.setattr(llm, "close_lm", track_close)
-    monkeypatch.setattr(llm.factory, "close_lm", track_close)
+    monkeypatch.setattr(factory, "close_lm", track_close)
+    monkeypatch.setattr(factory, "close_lm", track_close)
 
     runtime = SimpleNamespace(
         settings=custom_settings,
@@ -1628,7 +1638,7 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
     )
 
     # Normal exit closes owned chat, sub, and decision LMs with expected bounds.
-    owned_lms = llm.OwnedLMs()
+    owned_lms = factory.OwnedLMs()
     pinned_model = f"provider/{chat_provider.id}/gpt-4.1"
     async with model_access.open_chat_model(
         runtime,  # type: ignore[arg-type]
@@ -1682,7 +1692,7 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
 
     # Deferred close skips premature close_lm on exit and closes once the worker future finishes.
     closed.clear()
-    deferred_owned = llm.OwnedLMs()
+    deferred_owned = factory.OwnedLMs()
     worker_future: asyncio.Future[object] = asyncio.get_running_loop().create_future()
     async with (
         model_access.open_chat_model(
@@ -1799,7 +1809,7 @@ async def test_open_decision_lm_never_closes_borrowed_ambient_lm(monkeypatch) ->
     async def track_close(model: dspy.BaseLM) -> None:
         closed.append(model)
 
-    monkeypatch.setattr(llm, "close_lm", track_close)
+    monkeypatch.setattr(factory, "close_lm", track_close)
 
     base_settings = _make_settings(decision_model="typesafe:jev-1.14.0")
     effective = base_settings.model_copy(update={"decision_model": "typesafe:jev-1.15.0"})
@@ -1860,8 +1870,8 @@ def test_build_dspy_lm_accepts_settings_and_detects_neon_jev_gate_models() -> No
     )
     assert gate_lm.num_retries == 1
 
-    gateway_jev_role = llm.role_lm(
-        llm.RoleModelConfig(
+    gateway_jev_role = factory.role_lm(
+        factory.RoleModelConfig(
             model="typesafeai-jev-1-14-0",
             dialect="neon_ai_gateway",
             api_key="stub-key",
@@ -1884,7 +1894,7 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     gateway_host = "https://br-env-catalog-api.ai.us-east-2.aws.neon.tech"
 
     # 1. Gateway cache filters out decision & non-chat endpoints and enforces TTL.
-    llm.record_gateway_models(
+    gateway.record_gateway_models(
         gateway_host,
         [
             ("claude-sonnet-5-5", ("/anthropic/v1/messages",)),
@@ -1893,7 +1903,7 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
             ("text-embedding-3-large", ("/v1/embeddings",)),
         ],
     )
-    assert llm.cached_gateway_chat_models(gateway_host) == ("claude-sonnet-5-5", "gpt-5-mini")
+    assert gateway.cached_gateway_chat_models(gateway_host) == ("claude-sonnet-5-5", "gpt-5-mini")
 
     # 2. GET /api/settings/models populates Neon AI Gateway cached chat models + normalized labels.
     gateway_settings = runtime.settings.model_copy(
@@ -1919,8 +1929,8 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     # Decision alias expires on TTL, while cached gateway chat routes stay until discovery replaces.
     future = llm_gateway.time.monotonic() + llm_gateway._CACHE_TTL_SECONDS + 10.0
     monkeypatch.setattr(llm_gateway.time, "monotonic", lambda: future)
-    assert llm.cached_gateway_decision_model(gateway_host) is None
-    assert llm.cached_gateway_chat_models(gateway_host) == ("claude-sonnet-5-5", "gpt-5-mini")
+    assert gateway.cached_gateway_decision_model(gateway_host) is None
+    assert gateway.cached_gateway_chat_models(gateway_host) == ("claude-sonnet-5-5", "gpt-5-mini")
 
     # Warm gateway cache rejects a retired gateway model, while cold cache after restart keeps
     # valid saved gateway overrides usable and still blocks invalid/decision overrides with 409.
@@ -1928,15 +1938,17 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     session.model_override = "claude-retired"
     assert (await offline.client.get(f"{offline.base}/chat-model")).status_code == 409
 
-    llm.invalidate_gateway_cache(gateway_host)
+    gateway.invalidate_gateway_cache(gateway_host)
     session.model_override = "vendor/reasoning-1"
     discover = AsyncMock(side_effect=ProviderProbeError("Temporarily unavailable"))
-    monkeypatch.setattr(llm, "list_models", discover)
+    monkeypatch.setattr(llm_catalog, "list_models", discover)
     assert (await offline.client.get(f"{offline.base}/chat-model")).status_code == 503
     discover.assert_awaited_once_with("neon_ai_gateway", gateway_host, "gw-env-token")
 
     async def discover_responses_model(*_args):
-        llm.record_gateway_models(gateway_host, [("vendor/reasoning-1", ("/openai/v1/responses",))])
+        gateway.record_gateway_models(
+            gateway_host, [("vendor/reasoning-1", ("/openai/v1/responses",))]
+        )
         return []
 
     discover.side_effect = discover_responses_model
@@ -1945,14 +1957,14 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     assert cold_ok.json()["id"] == "vendor/reasoning-1"
     # Use the actual model factory for this assertion instead of the offline fixture's LM.
     with monkeypatch.context() as routing:
-        routing.setattr(llm, "settings_lm", settings_lm)
+        routing.setattr(resolution, "settings_lm", settings_lm)
         async with model_access.open_chat_model(
             runtime, gateway_settings, session.model_override
         ) as (model, _):
             assert model.kwargs["api_base"] == f"{gateway_host}/openai/v1"
     assert discover.await_count == 2
 
-    llm.invalidate_gateway_cache(gateway_host)
+    gateway.invalidate_gateway_cache(gateway_host)
     session.model_override = "typesafeai-jev-1-14-0"
     cold_bad = await offline.client.get(f"{offline.base}/chat-model")
     assert cold_bad.status_code == 409
@@ -2002,7 +2014,7 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     monkeypatch.setattr(runtime, "settings", direct_settings)
 
     # Generic prefixes map dialect to None; custom llm_base_url maps to openai_compatible.
-    assert llm.env_model_dialect(direct_settings, "llm_model", "custom/model") is None
+    assert resolution.env_model_dialect(direct_settings, "llm_model", "custom/model") is None
     custom_settings = direct_settings.model_copy(
         update={
             "llm_model": "openai/deepseek/deepseek-v4.1-flash",
@@ -2011,7 +2023,9 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
         }
     )
     assert (
-        llm.env_model_dialect(custom_settings, "llm_model", "openai/deepseek/deepseek-v4.1-flash")
+        resolution.env_model_dialect(
+            custom_settings, "llm_model", "openai/deepseek/deepseek-v4.1-flash"
+        )
         == "openai_compatible"
     )
     monkeypatch.setattr(runtime, "settings", custom_settings)

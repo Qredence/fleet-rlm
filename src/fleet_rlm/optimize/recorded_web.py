@@ -6,12 +6,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from fleet_rlm import rlm, skills
-from fleet_rlm import tools as tool_api
+from fleet_rlm import skills
+from fleet_rlm.rlm import module as rlm_module
+from fleet_rlm.rlm import tools as tool_api
 
 
 @dataclass
-class CaseTelemetry(rlm.TurnTelemetry):
+class CaseTelemetry(rlm_module.TurnTelemetry):
     web_calls: int = 0
     repeated_web_opens: int = 0
     web_exhausted: bool = False

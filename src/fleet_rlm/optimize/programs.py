@@ -12,9 +12,10 @@ import dspy
 from dspy.experimental import ReAnchor
 from dspy.teleprompt.gepa import InstructionProposer
 
-from fleet_rlm import datasets, llm, memory, skills
+from fleet_rlm import datasets, memory, skills
 from fleet_rlm.config import Settings
 from fleet_rlm.evals import decision_value, memory_metric, rlm_metric, skill_metric, skill_sets
+from fleet_rlm.llm import factory
 from fleet_rlm.optimize.cases import AgentCase, AgentCases, Run, case_loop
 from fleet_rlm.optimize.specs import Job, ModelRole
 from fleet_rlm.resources import bundled
@@ -63,7 +64,7 @@ def _counted(metric: Callable[..., Any], on_case: Callable[[], object]) -> Calla
 
 
 def _lm(job: Job, settings: Settings, role: ModelRole) -> dspy.LM:
-    return llm.role_lm(job.providers[role], settings=settings, gate=(role == "decision_model"))
+    return factory.role_lm(job.providers[role], settings=settings, gate=(role == "decision_model"))
 
 
 def _registry(job: Job, settings: Settings) -> skills.SkillRegistry:
@@ -182,7 +183,7 @@ def _gate(
     strata: tuple[str, ...],
     **gate: Any,
 ) -> Work:
-    if job.kind == "optimize" and llm.is_floating_decision_model(lm.model):
+    if job.kind == "optimize" and factory.is_floating_decision_model(lm.model):
         raise ValueError(
             f"Choose an exact decision model instead of {lm.model}. The thresholds "
             "would stop matching when it moves to a new release."

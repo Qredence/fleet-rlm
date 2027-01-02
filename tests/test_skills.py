@@ -35,13 +35,14 @@ from support.models import PromptCapture, skill_decisions, write_skill
 from support.sandbox import LocalSandbox
 from support.workspace import OfflineStore
 
-from fleet_rlm import api, db, llm, skills
+from fleet_rlm import api, db, skills
 from fleet_rlm import memory as memories_api
 from fleet_rlm.activity import RunActivity
-from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
 from fleet_rlm.evals import rlm_metric
+from fleet_rlm.llm import resolution
 from fleet_rlm.resources import PROJECT_ROOT
+from fleet_rlm.rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.sandbox import files as sandbox_files
 from fleet_rlm.sandbox.daytona import SandboxStartupError, ephemeral_sandbox, make_daytona_client
 from fleet_rlm.sandbox.interpreter import make_interpreter_factory
@@ -330,8 +331,8 @@ async def test_live_skill_selection_and_ab_results():
                     run_id=f"ab-{uuid4().hex[:8]}",
                     emit=noop_emit,
                     selection=selection,
-                    sub_lm=llm.settings_lm(live_settings, live_settings.sub_llm_model),
-                    root_lm=llm.settings_lm(live_settings, live_settings.llm_model),
+                    sub_lm=resolution.settings_lm(live_settings, live_settings.sub_llm_model),
+                    root_lm=resolution.settings_lm(live_settings, live_settings.llm_model),
                 )
             )
             answer = json.loads(prediction.answer)

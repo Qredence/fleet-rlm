@@ -21,11 +21,11 @@ from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr
 
 from fleet_rlm import db as repo
-from fleet_rlm import llm
 from fleet_rlm import memory as memories_api
 from fleet_rlm.api import application as api
 from fleet_rlm.config import Settings
 from fleet_rlm.db import SessionFactory, create_db
+from fleet_rlm.llm import gateway, resolution
 from fleet_rlm.sandbox import daytona as daytona_host
 from fleet_rlm.sandbox import files as sandbox_files
 from fleet_rlm.skills import SkillRegistry
@@ -39,9 +39,8 @@ from support.workspace import AUTH, OfflineStorage, OfflineStore  # noqa: E402
 @pytest.fixture(autouse=True)
 def no_decision_model_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Skill routing and memory read these keys from the shell. Only live tests may spend them."""
-    from fleet_rlm import llm
 
-    llm.invalidate_gateway_cache()
+    gateway.invalidate_gateway_cache()
     if os.getenv("FLEET_RUN_PHASE2_LIVE") != "1":
         for env_key in (
             "TYPESAFE_API_KEY",
@@ -276,7 +275,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     )
     monkeypatch.setattr(turn_workspace, "verify_staged_files", AsyncMock())
     monkeypatch.setattr(sandbox_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
-    monkeypatch.setattr(llm, "settings_lm", lambda *_args, **_kwargs: model)
+    monkeypatch.setattr(resolution, "settings_lm", lambda *_args, **_kwargs: model)
     monkeypatch.setattr(repo, "create_db", lambda _settings: (engine, store))
     monkeypatch.setattr(repo, "check_schema_revision", AsyncMock())
     monkeypatch.setattr(repo, "reap_stale_runs", reap)

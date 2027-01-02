@@ -10,7 +10,7 @@ from mlflow.entities import LiveSpan
 from fleet_rlm import db as store
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.config import Settings
-from fleet_rlm.model_access import open_decision_lm
+from fleet_rlm.llm.access import open_decision_lm
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills import (
     SkillSelection,
