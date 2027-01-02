@@ -18,6 +18,7 @@ from rich_toolkit.menu import Option
 from rich_toolkit.styles import TaggedStyle
 
 from fleet_rlm.config import Settings, normalize_neon_ai_gateway_base_url
+from fleet_rlm.llm import catalog
 
 ENV_FILE = Path(".env")
 ACCENT = "#3B82F6"
@@ -94,7 +95,7 @@ def _default_gateway_model(raw: str, *, saved: str | None, direct_prefixes: Coll
 
 
 def _direct_decision_model_reset(values: Mapping[str, str]) -> dict[str, str]:
-    from fleet_rlm.llm import is_valid_decision_model_name
+    from fleet_rlm.llm.resolution import is_valid_decision_model_name
 
     saved_decision = values.get("FLEET_DECISION_MODEL", "").strip()
     if saved_decision and not (
@@ -179,13 +180,12 @@ async def _check_daytona(settings: Settings) -> None:
 
 
 def _check_typesafe(api_key: str) -> None:
-    from fleet_rlm import llm
 
-    asyncio.run(llm.list_models("typesafe", None, api_key))
+    asyncio.run(catalog.list_models("typesafe", None, api_key))
 
 
 def _check_llm(settings: Settings) -> None:
-    from fleet_rlm.llm import settings_lm
+    from fleet_rlm.llm.resolution import settings_lm
 
     settings_lm(settings, settings.llm_model)("Reply with OK.")
 
@@ -238,9 +238,8 @@ def _sandbox_checks(tk: RichToolkit, values: Values) -> list[Check]:
 
 
 def _check_neon_gateway(base_url: str, token: str) -> None:
-    from fleet_rlm import llm
 
-    asyncio.run(llm.list_models("neon_ai_gateway", base_url, token))
+    asyncio.run(catalog.list_models("neon_ai_gateway", base_url, token))
 
 
 def _ask_neon_gateway_model(
@@ -317,7 +316,7 @@ def _detect_saved_dialect(values: Mapping[str, str], specs: Mapping[str, Any]) -
 
 
 def _ask_model(tk: RichToolkit, values: Values) -> dict[str, str | None]:
-    from fleet_rlm.llm import PROVIDER_DIALECTS
+    from fleet_rlm.llm.factory import PROVIDER_DIALECTS
 
     specs = {str(d): spec for d, spec in PROVIDER_DIALECTS.items() if d != "typesafe"}
     saved = _detect_saved_dialect(values, specs)
@@ -455,7 +454,7 @@ def _tag(index: int) -> str:
 
 
 def reason(error: BaseException) -> str:
-    from fleet_rlm.llm import GatewayBillingError
+    from fleet_rlm.llm.gateway import GatewayBillingError
 
     message = str(error).strip().splitlines()[0] if str(error).strip() else ""
     if isinstance(error, GatewayBillingError):

@@ -21,9 +21,9 @@ from dspy.lm15 import (
 )
 
 from fleet_rlm import db as store
-from fleet_rlm import llm
 from fleet_rlm.config import WORKSPACE_STARTUP_HELP, scrub_secrets
-from fleet_rlm.llm import is_timeout_error, iter_error_chain
+from fleet_rlm.llm import gateway, resolution
+from fleet_rlm.llm.factory import is_timeout_error, iter_error_chain
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.sandbox.daytona import SandboxStartupError
 from fleet_rlm.sandbox.files import (
@@ -127,9 +127,9 @@ def _match_error[E: BaseException](
     return None
 
 
-def _gateway_billing_error(error: BaseException) -> llm.GatewayBillingError | None:
+def _gateway_billing_error(error: BaseException) -> gateway.GatewayBillingError | None:
     for item in iter_error_chain(error):
-        if gateway_billing := llm.extract_gateway_billing_error(item):
+        if gateway_billing := gateway.extract_gateway_billing_error(item):
             return gateway_billing
     return None
 
@@ -208,7 +208,7 @@ def _provider_failure_message(error: BaseException) -> str | None:
 
 
 def _workspace_failure_message(error: BaseException) -> str | None:
-    if invalid := _match_error(error, llm.InvalidWorkspaceSettings):
+    if invalid := _match_error(error, resolution.InvalidWorkspaceSettings):
         return str(invalid)
     if _match_error(error, SandboxStartupError) is not None:
         return WORKSPACE_STARTUP_HELP

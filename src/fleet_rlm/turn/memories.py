@@ -11,9 +11,10 @@ from uuid import UUID
 import mlflow
 
 from fleet_rlm import db as store
-from fleet_rlm import llm, memory
+from fleet_rlm import memory
 from fleet_rlm.activity import RunActivity
-from fleet_rlm.model_access import effective_settings, open_decision_lm, open_sub_lm
+from fleet_rlm.llm import factory
+from fleet_rlm.llm.access import effective_settings, open_decision_lm, open_sub_lm
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.tracing import active_span, record, record_trace_failure, root_trace
 from fleet_rlm.tracing import span as workspace_span
@@ -140,7 +141,7 @@ async def _consolidate_memory(
         record_trace_failure("cancelled", error, stage="memory")
         raise
     except Exception as error:
-        timed_out = llm.is_timeout_error(error)
+        timed_out = factory.is_timeout_error(error)
         if timed_out:
             _LOG.warning("Memory consolidation timed out for turn %s", turn.run_id)
         else:

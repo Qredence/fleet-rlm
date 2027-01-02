@@ -29,7 +29,7 @@ from dspy import CodeInterpreterError
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
 from fleet_rlm.config import Settings
-from fleet_rlm.llm import iter_error_chain
+from fleet_rlm.llm.factory import iter_error_chain
 from fleet_rlm.resources import guest_script
 
 _LOG = logging.getLogger(__name__)

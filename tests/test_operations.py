@@ -26,6 +26,7 @@ from typer.testing import CliRunner
 from fleet_rlm import cli, maintenance, onboarding
 from fleet_rlm import db as store
 from fleet_rlm.config import Settings, image_name
+from fleet_rlm.llm import gateway
 from fleet_rlm.maintenance import resume_session_deletes
 from fleet_rlm.runtime import Services
 from fleet_rlm.sandbox import daytona as daytona_host
@@ -509,7 +510,6 @@ def test_onboarding_neon_ai_gateway_prompts_and_preserves_untruncated_recovery_u
     workdir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from fleet_rlm import llm
 
     host = "https://br-branch-123-api.ai.us-east-2.aws.neon.tech"
     token = "nt_live_onboardingtesttoken12345"
@@ -553,7 +553,7 @@ def test_onboarding_neon_ai_gateway_prompts_and_preserves_untruncated_recovery_u
     assert switched["FLEET_LLM_MODEL"] == "ollama/llama3"
 
     long_url = "https://console.neon.tech/app/projects/org-very-long-id/billing?next=" + ("x" * 160)
-    err = llm.GatewayBillingError("paid_plan_required", long_url)
+    err = gateway.GatewayBillingError("paid_plan_required", long_url)
     formatted = onboarding.reason(err)
     assert long_url in formatted
     assert "prepaid AI Gateway credits" in formatted
@@ -570,7 +570,7 @@ def test_onboarding_neon_ai_gateway_prompts_and_preserves_untruncated_recovery_u
         )
 
     monkeypatch.setattr(httpx.AsyncClient, "get", denied)
-    with pytest.raises(llm.GatewayBillingError) as caught:
+    with pytest.raises(gateway.GatewayBillingError) as caught:
         onboarding._check_neon_gateway(host, "opaque-credential")
     assert caught.value.recovery_url is None
     assert "opaque" not in onboarding.reason(caught.value)

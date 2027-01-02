@@ -12,11 +12,13 @@ import mlflow
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
-from fleet_rlm import agent, llm, memory, rlm, tools, ui_stream
 from fleet_rlm import db as store
+from fleet_rlm import memory, ui_stream
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.config import Settings, scrub_secrets
-from fleet_rlm.model_access import effective_settings, open_chat_model, open_sub_lm
+from fleet_rlm.llm import factory
+from fleet_rlm.llm.access import effective_settings, open_chat_model, open_sub_lm
+from fleet_rlm.rlm import agent, module, tools
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.sandbox import files as sandbox_files
 from fleet_rlm.sandbox.daytona import (
@@ -143,7 +145,7 @@ class TurnExecution:
         self.background = background
         self.trace = trace
         self.root_id = str(turn.run_id)
-        self.telemetry = rlm.TurnTelemetry()
+        self.telemetry = module.TurnTelemetry()
         self.activity = RunActivity(secrets=runtime.settings.secrets())
         self.stream = ui_stream.UiStream(self.root_id, queue.put)
         self.activity_stream = ui_stream.ActivityStream(self.activity, self.stream)
@@ -313,7 +315,7 @@ class TurnExecution:
                 sandbox, selection.active_skills, timeout=timeout
             )
         self.stage = "rlm"
-        owned_lms = llm.OwnedLMs()
+        owned_lms = factory.OwnedLMs()
         root_lm, self.primary_model = await staged.enter_async_context(
             open_chat_model(
                 self.runtime,
@@ -414,7 +416,11 @@ class TurnExecution:
                 result = await self.invoke(prepared, routed, staged)
                 artifacts = await self.publish(prepared)
         except Exception as error:
-            if deadline.expired() and not _being_cancelled() and not llm.is_timeout_error(error):
+            if (
+                deadline.expired()
+                and not _being_cancelled()
+                and not factory.is_timeout_error(error)
+            ):
                 raise TimeoutError("Turn timed out") from error
             raise
         frames = self.activity_stream.close()
@@ -446,7 +452,7 @@ class TurnExecution:
 
     def failure(self, error: Exception) -> _Outcome:
         cancelled = _being_cancelled()
-        is_timeout = llm.is_timeout_error(error)
+        is_timeout = factory.is_timeout_error(error)
         if is_timeout or sandbox_cleanup_failed(error):
             self.turn.sandbox_for_cleanup = self.sandbox_id
         # DSPy chains XML, validation, and provider errors under AdapterParseError / LMError.

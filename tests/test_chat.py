@@ -33,13 +33,15 @@ from support.models import BlockedModel, IdleInterpreter, PromptCapture
 from support.sandbox import LocalSandbox
 from support.workspace import PAYLOAD, OfflineStorage
 
-from fleet_rlm import agent, api, db, skills, ui_stream
+from fleet_rlm import api, db, skills, ui_stream
 from fleet_rlm import memory as memories_api
-from fleet_rlm import tools as tool_api
 from fleet_rlm.api import chat as chat_routes
 from fleet_rlm.api import dependencies
 from fleet_rlm.api import sessions as session_routes
 from fleet_rlm.config import Settings, scrub_secrets
+from fleet_rlm.llm import factory
+from fleet_rlm.rlm import agent
+from fleet_rlm.rlm import tools as tool_api
 from fleet_rlm.sandbox import daytona as daytona_host
 from fleet_rlm.sandbox import files as sandbox_files
 from fleet_rlm.storage import (
@@ -1199,11 +1201,10 @@ async def test_stop_during_deadline_cleanup_still_retires_the_sandbox(offline, m
 async def test_double_cancel_during_grace_wait_still_tracks_orphan_and_defers_lm_close(
     settings,
 ):
-    from fleet_rlm import llm
 
     blocked = BlockedModel()
     root_aborted = asyncio.Event()
-    owned_lms = llm.OwnedLMs()
+    owned_lms = factory.OwnedLMs()
     owned_lms.track(blocked.lm)
     active_orphans = 0
 

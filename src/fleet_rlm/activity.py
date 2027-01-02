@@ -13,7 +13,7 @@ from typing import Literal, TypedDict, Unpack
 import dspy
 from dspy.utils import BaseCallback
 
-from fleet_rlm.llm import is_timeout_error
+from fleet_rlm.llm.factory import is_timeout_error
 from fleet_rlm.tracing import ModelCallUsage, payload
 
 

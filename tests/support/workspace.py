@@ -9,9 +9,10 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
-from fleet_rlm import db, llm
+from fleet_rlm import db
 from fleet_rlm.db import StagedFile, StoredObject
 from fleet_rlm.db.projects import policy_snapshot
+from fleet_rlm.llm import resolution
 from fleet_rlm.storage import StorageIntegrityError, StorageObjectMissing
 
 AUTH = {"Authorization": "Bearer offline-token"}
@@ -364,13 +365,13 @@ class OfflineStore:
 
     async def get_workspace_overrides(self, _sessionmaker):
         async with self():
-            return dict(llm.settings_object(self.workspace_overrides))
+            return dict(resolution.settings_object(self.workspace_overrides))
 
     async def update_workspace_overrides(self, _sessionmaker, changes):
         async with self():
-            merged = dict(llm.settings_object(self.workspace_overrides)) | changes
+            merged = dict(resolution.settings_object(self.workspace_overrides)) | changes
             updated = {key: value for key, value in merged.items() if value is not None}
-            validated = llm.sanitize_overrides(updated)
+            validated = resolution.sanitize_overrides(updated)
             self.workspace_overrides = updated
             return validated
 

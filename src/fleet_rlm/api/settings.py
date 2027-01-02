@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from fleet_rlm import db as store
-from fleet_rlm import llm
 from fleet_rlm.api.access import can_manage_settings, require_settings_access
 from fleet_rlm.api.dependencies import RuntimeDep, display_endpoint_url, skill_registry
 from fleet_rlm.api.models import (
@@ -19,7 +18,8 @@ from fleet_rlm.api.models import (
     validate_workspace_model,
 )
 from fleet_rlm.config import ProviderDialect, Settings, WorkspaceSettingsPatch
-from fleet_rlm.model_access import (
+from fleet_rlm.llm import catalog, gateway, resolution
+from fleet_rlm.llm.access import (
     CatalogModel,
     ChatModel,
     ChatModelRole,
@@ -65,7 +65,7 @@ class WorkspaceSettingsView(BaseModel):
 class ProviderCatalogModel(CatalogModel):
     provider: str
     dialect: ProviderDialect | None
-    role: llm.ModelRoleKind = "chat"
+    role: catalog.ModelRoleKind = "chat"
 
 
 class ModelCatalog(BaseModel):
@@ -74,7 +74,7 @@ class ModelCatalog(BaseModel):
 
 
 def _llm_credential_source(base: Settings) -> LlmCredentialSource:
-    if llm.uses_env_neon_gateway(base, "llm_model"):
+    if gateway.uses_env_neon_gateway(base, "llm_model"):
         return "neon_ai_gateway"
     if not base.llm_api_key_value.strip() and (base.llm_base_url or "").strip():
         return "keyless_gateway"
@@ -84,9 +84,9 @@ def _llm_credential_source(base: Settings) -> LlmCredentialSource:
 async def _workspace_settings_view(
     runtime: Runtime, raw_overrides: dict[str, Any], *, include_status: bool = True
 ) -> WorkspaceSettingsView:
-    overrides = llm.sanitize_overrides(raw_overrides)
+    overrides = resolution.sanitize_overrides(raw_overrides)
     base = runtime.settings
-    effective = llm.merge_settings(base, overrides)
+    effective = resolution.merge_settings(base, overrides)
     return WorkspaceSettingsView(
         defaults=settings_fields(base),
         effective=settings_fields(effective),
@@ -136,9 +136,9 @@ async def list_models(
         )
     )
     for provider in await store.list_llm_providers(runtime.sessionmaker):
-        roles: dict[str, llm.ModelRoleKind] = {
+        roles: dict[str, catalog.ModelRoleKind] = {
             model.id: ("decision" if provider.dialect == "typesafe" else model.role)
-            for model in llm.cached_models(provider)
+            for model in resolution.cached_models(provider)
         }
         if provider.default_model and provider.default_model not in roles:
             roles[provider.default_model] = (
@@ -146,7 +146,7 @@ async def list_models(
                 if provider.dialect == "typesafe"
                 or (
                     provider.dialect == "neon_ai_gateway"
-                    and llm.is_neon_jev_model(provider.default_model)
+                    and gateway.is_neon_jev_model(provider.default_model)
                 )
                 else "chat"
             )

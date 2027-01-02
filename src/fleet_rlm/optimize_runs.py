@@ -21,9 +21,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import undefer
 
-from fleet_rlm import datasets, llm
+from fleet_rlm import datasets
 from fleet_rlm import db as store
 from fleet_rlm.config import ARTIFACT_LIMITS, LM_LIMITS, RLM_LIMITS, Settings, scrub_secrets
+from fleet_rlm.llm import factory, gateway, resolution
 from fleet_rlm.optimize.specs import BUILTIN as BUILTIN
 from fleet_rlm.optimize.specs import Budget as Budget
 from fleet_rlm.optimize.specs import Job, ModelRole, ProgramName, Request
@@ -113,9 +114,9 @@ def model_role(program: ProgramName) -> ModelRole:
 
 def _validate_provider_role(provider: store.LLMProvider, role: ModelRole, model_name: str) -> None:
     if role == "decision_model":
-        if provider.dialect == "typesafe" and llm.is_valid_decision_model_name(model_name):
+        if provider.dialect == "typesafe" and resolution.is_valid_decision_model_name(model_name):
             return
-        if provider.dialect == "neon_ai_gateway" and llm.is_valid_decision_model_name(
+        if provider.dialect == "neon_ai_gateway" and resolution.is_valid_decision_model_name(
             model_name, allow_neon_gateway=True
         ):
             return
@@ -124,9 +125,10 @@ def _validate_provider_role(provider: store.LLMProvider, role: ModelRole, model_
         raise ValueError("Select a chat model. TypeSafe models only make decisions")
     if provider.dialect == "neon_ai_gateway":
         cached_role = next(
-            (item.role for item in llm.cached_models(provider) if item.id == model_name), None
+            (item.role for item in resolution.cached_models(provider) if item.id == model_name),
+            None,
         )
-        if cached_role == "decision" or llm.is_neon_jev_model(model_name):
+        if cached_role == "decision" or gateway.is_neon_jev_model(model_name):
             raise ValueError("Select a chat model. TypeSafe models only make decisions")
 
 
@@ -141,7 +143,7 @@ async def start(
     primary_role = model_role(request.program)
     if request.model:
         if not request.model.startswith("provider/"):
-            llm.validate_env_model(base_settings or settings, primary_role, request.model)
+            resolution.validate_env_model(base_settings or settings, primary_role, request.model)
         settings = settings.model_copy(update={primary_role: request.model})
     async with db() as session:
         version = await session.scalar(
@@ -166,17 +168,17 @@ async def start(
         if role in registered:
             if (provider := registered[role]) is None:
                 raise ValueError("The selected provider no longer exists")
-            chosen = llm.parse_provider_model(getattr(settings, role))
+            chosen = factory.parse_provider_model(getattr(settings, role))
             if chosen is None:  # `registered` holds only provider choices.
                 raise RuntimeError(f"Expected provider model reference for role {role}")
             if request.model and role == primary_role:
                 _validate_provider_role(provider, role, chosen[1])
             job.providers[role] = await asyncio.to_thread(
-                llm.resolve_provider_role_config, settings, provider, chosen[1]
+                resolution.resolve_provider_role_config, settings, provider, chosen[1]
             )
         else:
             job.providers[role] = await asyncio.to_thread(
-                llm.resolve_env_role_config,
+                resolution.resolve_env_role_config,
                 settings,
                 role,
                 allow_floating_expansion=(request.kind != "optimize"),
@@ -264,7 +266,7 @@ async def supervise(
     watch: Callable[[dict[str, Any]], object] = lambda _: None,
 ) -> None:
     """Run the worker to its end. Cancelling the run, or this task, stops the worker."""
-    secrets = llm.optimizer_secrets(settings, job.providers)
+    secrets = factory.optimizer_secrets(settings, job.providers)
     report = _Report(watch)
     status: store.TerminalStatus = "cancelled"
     outcome: dict[str, Any] = {}

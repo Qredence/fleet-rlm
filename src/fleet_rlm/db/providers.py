@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
-from fleet_rlm import llm
 from fleet_rlm.config import ProviderApiMode, ProviderCredentialSource, ProviderDialect
 from fleet_rlm.db.core import on_conflict
 from fleet_rlm.db.models import (
@@ -30,12 +29,13 @@ from fleet_rlm.db.models import (
     SessionFactory,
     WorkspaceSettings,
 )
+from fleet_rlm.llm import factory, resolution
 
 
 async def get_workspace_settings_overrides(db: SessionFactory) -> dict[str, Any]:
     async with db() as connection:
         row = await connection.get(WorkspaceSettings, 1)
-        return {} if row is None else dict(llm.settings_object(row.overrides))
+        return {} if row is None else dict(resolution.settings_object(row.overrides))
 
 
 _WORKSPACE_MODEL_ROLES = {
@@ -47,7 +47,7 @@ _WORKSPACE_MODEL_ROLES = {
 
 def model_provider_id(value: object) -> UUID | None:
     try:
-        parsed = llm.parse_provider_model(value)
+        parsed = factory.parse_provider_model(value)
     except ValueError as error:
         raise ProviderConflictError(str(error)) from None
     return parsed[0] if parsed is not None else None
@@ -81,7 +81,7 @@ async def update_workspace_settings_overrides(
         await lock_model_providers(connection, (fields.get(key) for key in _WORKSPACE_MODEL_ROLES))
         merged_overrides = (await connection.execute(statement)).scalar_one()
         # Validate what the upsert merged while the singleton row is still locked.
-        return llm.sanitize_overrides(merged_overrides)
+        return resolution.sanitize_overrides(merged_overrides)
 
 
 async def reset_workspace_settings_overrides(db: SessionFactory) -> dict[str, Any]:

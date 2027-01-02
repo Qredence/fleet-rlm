@@ -12,12 +12,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import undefer, undefer_group
 
-from fleet_rlm import datasets, llm, optimize_runs
+from fleet_rlm import datasets, optimize_runs
 from fleet_rlm import db as store
 from fleet_rlm.api.dependencies import DbDep, DisplayName, RuntimeDep, skill_registry
 from fleet_rlm.config import Settings
+from fleet_rlm.llm import catalog, credentials, factory
+from fleet_rlm.llm.access import effective_settings, open_decision_lm
 from fleet_rlm.memory import memory_calibration_applies
-from fleet_rlm.model_access import effective_settings, open_decision_lm
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills import skill_calibration_applies
 from fleet_rlm.tracing import experiment_link
@@ -143,11 +144,11 @@ async def _ignored(
     except (
         HTTPException,
         ValueError,
-        llm.EndpointValidationError,
-        llm.CredentialEncryptionError,
+        catalog.EndpointValidationError,
+        credentials.CredentialEncryptionError,
     ):  # The provider is unavailable, so chats have no usable decision model.
         model = None
-    if model is None or llm.is_floating_decision_model(model):
+    if model is None or factory.is_floating_decision_model(model):
         return dict.fromkeys(states, "model_unavailable")
     reasons: dict[store.ProgramName, IgnoreReason] = {}
     for program, state in states.items():
@@ -200,7 +201,7 @@ async def start(payload: StartRun, runtime: RuntimeDep) -> UUID:
         )
     except store.OptimizationBusyError as error:
         raise HTTPException(409, str(error)) from error
-    except (ValueError, llm.CredentialEncryptionError) as error:
+    except (ValueError, credentials.CredentialEncryptionError) as error:
         raise HTTPException(422, str(error)) from error
     task = asyncio.create_task(
         optimize_runs.supervise(runtime.sessionmaker, effective, run_id, job)

@@ -24,6 +24,7 @@ from rich_toolkit import RichToolkit
 
 from fleet_rlm import onboarding
 from fleet_rlm.config import Settings, image_name
+from fleet_rlm.llm import resolution
 from fleet_rlm.onboarding import ENV_FILE, toolkit, write_env
 from fleet_rlm.resources import bundled
 
@@ -384,7 +385,7 @@ async def _optimize(
     from sqlalchemy.orm import undefer
 
     from fleet_rlm import db as store
-    from fleet_rlm import llm, optimize_runs
+    from fleet_rlm import optimize_runs
 
     def show(progress: dict[str, Any]) -> None:
         total = f" of {progress['total']}" if progress["total"] else ""
@@ -393,7 +394,9 @@ async def _optimize(
     engine, db = store.create_db(settings)
     try:
         await store.check_schema_revision(engine)
-        effective = llm.merge_settings(settings, await store.get_workspace_settings_overrides(db))
+        effective = resolution.merge_settings(
+            settings, await store.get_workspace_settings_overrides(db)
+        )
         run_id, job = await optimize_runs.start(db, effective, request, base_settings=settings)
         await optimize_runs.supervise(db, effective, run_id, job, show)
         async with db() as session:

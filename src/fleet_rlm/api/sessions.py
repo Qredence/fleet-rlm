@@ -24,7 +24,7 @@ from fleet_rlm.api.dependencies import DbDep, OptionalText, RuntimeDep, refuse_n
 from fleet_rlm.api.models import validate_chat_model
 from fleet_rlm.config import ReasoningEffort
 from fleet_rlm.db.projects import lock_member
-from fleet_rlm.model_access import ChatModel, applied_effort, effective_settings, primary_chat_model
+from fleet_rlm.llm.access import ChatModel, applied_effort, effective_settings, primary_chat_model
 from fleet_rlm.sandbox.daytona import DaytonaError, SandboxStartupError
 from fleet_rlm.session_cleanup import release_deleting_session, sweep_objects
 

@@ -13,13 +13,13 @@ import dspy
 from pydantic import BaseModel
 
 from fleet_rlm import db as store
-from fleet_rlm import llm
 from fleet_rlm.config import (
     ProviderDialect,
     ReasoningEffort,
     Settings,
 )
-from fleet_rlm.llm import merge_settings
+from fleet_rlm.llm import catalog, factory, gateway, resolution
+from fleet_rlm.llm.resolution import merge_settings
 from fleet_rlm.runtime import Runtime
 
 
@@ -27,12 +27,12 @@ async def effective_settings(runtime: Runtime, snapshot: object = None) -> Setti
     overrides = (
         await store.get_workspace_settings_overrides(runtime.sessionmaker)
         if snapshot is None
-        else llm.settings_object(snapshot)
+        else resolution.settings_object(snapshot)
     )
     return merge_settings(runtime.settings, overrides)
 
 
-class UnavailableThreadModelError(llm.InvalidWorkspaceSettings):
+class UnavailableThreadModelError(resolution.InvalidWorkspaceSettings):
     """A thread's saved model override is no longer available on the current route."""
 
 
@@ -41,18 +41,18 @@ type _RegisteredModel = tuple[store.LLMProvider, str]
 
 
 async def _gateway_chat_models(settings: Settings, role: ChatModelRole) -> tuple[str, ...] | None:
-    if not llm.uses_env_neon_gateway(settings, role):
+    if not gateway.uses_env_neon_gateway(settings, role):
         return None
-    host, token = llm.resolve_branch_gateway_credentials(settings)
-    models = llm.cached_gateway_chat_models(host)
+    host, token = resolution.resolve_branch_gateway_credentials(settings)
+    models = gateway.cached_gateway_chat_models(host)
     if models is not None:
         return models
     try:
-        await llm.list_models("neon_ai_gateway", host, token)
-    except llm.ProviderProbeError as error:
+        await catalog.list_models("neon_ai_gateway", host, token)
+    except catalog.ProviderProbeError as error:
         raise ModelDiscoveryError("Could not load Neon AI Gateway models. Please retry.") from error
     # Successful discovery records routes, including endpoints that cannot be inferred by name.
-    return llm.cached_gateway_chat_models(host) or ()
+    return gateway.cached_gateway_chat_models(host) or ()
 
 
 def _listed_gateway_model(
@@ -60,15 +60,15 @@ def _listed_gateway_model(
 ) -> bool:
     if name in models:
         return True
-    config = llm.resolve_env_role_config(settings, role, name)
-    route = llm.resolve_lm15_route(config.model)
+    config = resolution.resolve_env_role_config(settings, role, name)
+    route = factory.resolve_lm15_route(config.model)
     return route is not None and route.model in models
 
 
 async def ensure_usable_env_override(settings: Settings, override: str) -> None:
     """Check a saved thread pin independently of the current role defaults."""
     try:
-        llm.validate_env_model(settings, "llm_model", override)
+        resolution.validate_env_model(settings, "llm_model", override)
         gateway_models = await _gateway_chat_models(settings, "llm_model")
         if gateway_models is not None and not _listed_gateway_model(
             settings, "llm_model", override, gateway_models
@@ -98,7 +98,7 @@ async def _usable_override(
 
 @asynccontextmanager
 async def _closing_owned(
-    lm: dspy.BaseLM, owned: bool, owned_lms: llm.OwnedLMs | None
+    lm: dspy.BaseLM, owned: bool, owned_lms: factory.OwnedLMs | None
 ) -> AsyncGenerator[None]:
     """Close a request-owned LM on exit unless an orphaned worker still needs it."""
     if owned and owned_lms is not None:
@@ -107,14 +107,14 @@ async def _closing_owned(
         yield
     finally:
         if owned and (owned_lms is None or not owned_lms.is_deferred(lm)):
-            await llm.close_lm(lm)
+            await factory.close_lm(lm)
 
 
 _SHARED = {"llm_model": "lm", "sub_llm_model": "sub_lm", "decision_model": "decision_lm"}
 
 
 def registered_model_reference(selected: str) -> tuple[UUID, str]:
-    parsed = llm.parse_provider_model(selected)
+    parsed = factory.parse_provider_model(selected)
     if parsed is None:
         raise ValueError("Select a valid provider and model")
     return parsed
@@ -134,10 +134,10 @@ async def _provider_config(
     name: str,
     *,
     include_secret: bool = True,
-) -> llm.RoleModelConfig:
+) -> factory.RoleModelConfig:
     # In a thread because checking a custom address resolves its name.
     return await asyncio.to_thread(
-        llm.resolve_provider_role_config,
+        resolution.resolve_provider_role_config,
         effective,
         provider,
         name,
@@ -148,7 +148,7 @@ async def _provider_config(
 async def _role_model(
     runtime: Runtime,
     effective: Settings,
-    role: llm.WorkspaceModelRole,
+    role: gateway.WorkspaceModelRole,
     override: str | None = None,
     effort: ReasoningEffort | None = None,
     *,
@@ -164,7 +164,7 @@ async def _role_model(
             config = await _provider_config(effective, provider, name)
         except ValueError as error:
             if preference:
-                raise llm.InvalidWorkspaceSettings(str(error)) from error
+                raise resolution.InvalidWorkspaceSettings(str(error)) from error
             raise
         if preference and preference.get("model") == selected:
             efforts = _cached_efforts(provider, name)
@@ -172,7 +172,7 @@ async def _role_model(
                 _, efforts = await _chat_details(effective, config, name, efforts)
             if effort := applied_effort(selected, efforts, preference):
                 config = config.model_copy(update={"reasoning_effort": effort})
-        lm = llm.role_lm(config, settings=effective, gate=gate, allow_prompt_cache=not gate)
+        lm = factory.role_lm(config, settings=effective, gate=gate, allow_prompt_cache=not gate)
         return lm, True, f"{provider.name} · {name}"
     if override is None and selected == getattr(runtime.settings, role):
         # The model the server started with. A copy shares its pool, which stays the runtime's.
@@ -180,9 +180,9 @@ async def _role_model(
         return (shared.copy(reasoning_effort=effort) if effort else shared), False, None
     if gate:
         # In a thread because a floating name may have to be looked up.
-        lm = await asyncio.to_thread(llm.resolve_decision_lm, effective)
-        return lm, not llm.is_ambient_lm(lm), None
-    return llm.settings_lm(effective, selected, reasoning_effort=effort), True, None
+        lm = await asyncio.to_thread(resolution.resolve_decision_lm, effective)
+        return lm, not factory.is_ambient_lm(lm), None
+    return resolution.settings_lm(effective, selected, reasoning_effort=effort), True, None
 
 
 @asynccontextmanager
@@ -192,7 +192,7 @@ async def open_chat_model(
     override: str | None,
     preference: dict | None = None,
     *,
-    owned_lms: llm.OwnedLMs | None = None,
+    owned_lms: factory.OwnedLMs | None = None,
 ) -> AsyncGenerator[tuple[dspy.BaseLM, str]]:
     override, registered = await _usable_override(runtime, override)
     selected = override or effective.llm_model
@@ -212,7 +212,7 @@ async def open_chat_model(
     if label is None:
         gateway_url = (
             effective.neon_ai_gateway_base_url
-            if llm.uses_env_neon_gateway(effective, "llm_model")
+            if gateway.uses_env_neon_gateway(effective, "llm_model")
             else None
         )
         host = urlsplit(effective.llm_base_url or gateway_url or "").hostname
@@ -226,7 +226,7 @@ async def open_sub_lm(
     runtime: Runtime,
     effective: Settings,
     *,
-    owned_lms: llm.OwnedLMs | None = None,
+    owned_lms: factory.OwnedLMs | None = None,
 ) -> AsyncGenerator[dspy.BaseLM]:
     lm, owned, _ = await _role_model(runtime, effective, "sub_llm_model")
     async with _closing_owned(lm, owned, owned_lms):
@@ -280,13 +280,13 @@ def _provider_base_url(lm: dspy.LM, provider: str) -> str:
 
 def _direct_route(lm: dspy.LM, fallback_name: str) -> tuple[str, bool]:
     """Return DSPy's wire model name and whether the LM targets a direct provider endpoint."""
-    route = llm.resolve_lm15_route(lm.model)
+    route = factory.resolve_lm15_route(lm.model)
     if route is None:
         return fallback_name, False
-    if route.provider in llm.NEON_GATEWAY_PROVIDERS:
+    if route.provider in gateway.NEON_GATEWAY_PROVIDERS:
         return route.model, True
     provider = route.provider.removesuffix("-chat")
-    spec = llm.PROVIDER_DIALECTS.get(cast(ProviderDialect, provider))
+    spec = factory.PROVIDER_DIALECTS.get(cast(ProviderDialect, provider))
     if spec is None or not isinstance(lm.engine, str) or lm.engine == "litellm":
         return route.model, False
     base = _provider_base_url(lm, provider)
@@ -302,13 +302,15 @@ def _supports_reasoning(lm: dspy.LM) -> bool:
 
 
 def _cached_efforts(provider: store.LLMProvider, name: str) -> tuple[str, ...]:
-    return next((model.efforts for model in llm.cached_models(provider) if model.id == name), ())
+    return next(
+        (model.efforts for model in resolution.cached_models(provider) if model.id == name), ()
+    )
 
 
 async def _chat_details(
-    effective: Settings, config: llm.RoleModelConfig, name: str, efforts: tuple[str, ...]
+    effective: Settings, config: factory.RoleModelConfig, name: str, efforts: tuple[str, ...]
 ) -> tuple[str, tuple[str, ...]]:
-    lm = llm.role_lm(config, settings=effective)
+    lm = factory.role_lm(config, settings=effective)
     async with _closing_owned(lm, True, None):
         name, direct = _direct_route(lm, name)
         if direct and not efforts and await asyncio.to_thread(_supports_reasoning, lm):
@@ -328,7 +330,7 @@ async def primary_chat_model(
         try:
             override, registered = await _usable_override(runtime, override)
         except ValueError as error:
-            raise llm.InvalidWorkspaceSettings(str(error)) from error
+            raise resolution.InvalidWorkspaceSettings(str(error)) from error
     selected = override or effective.llm_model
     efforts: tuple[str, ...] = ()
     if selected.startswith("provider/"):
@@ -336,11 +338,11 @@ async def primary_chat_model(
             provider, name = registered or await _registered_model(runtime, selected)
             config = await _provider_config(effective, provider, name, include_secret=False)
         except ValueError as error:
-            raise llm.InvalidWorkspaceSettings(str(error)) from error
+            raise resolution.InvalidWorkspaceSettings(str(error)) from error
         efforts = _cached_efforts(provider, name)
     else:
         name = re.split(r"[/:]", selected, maxsplit=1)[-1]
-        config = llm.resolve_env_role_config(effective, "llm_model", selected)
+        config = resolution.resolve_env_role_config(effective, "llm_model", selected)
     name, efforts = await _chat_details(effective, config, name, efforts)
     return ChatModel(id=selected, label=chat_model_label(name), efforts=efforts)
 

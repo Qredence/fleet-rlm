@@ -12,9 +12,10 @@ from uuid import uuid4
 import dspy
 from dspy import AdapterParseError
 
-from fleet_rlm import agent, rlm, skills
+from fleet_rlm import skills
 from fleet_rlm.config import Settings
 from fleet_rlm.optimize.recorded_web import CaseTelemetry, RecordedWeb
+from fleet_rlm.rlm import agent, module
 from fleet_rlm.sandbox import daytona as daytona_host
 from fleet_rlm.sandbox import files as sandbox_files
 from fleet_rlm.sandbox import interpreter as sandbox_interpreter
@@ -169,7 +170,7 @@ class AgentCases(dspy.Module):
         state: dict[str, Any] | None = None,
     ) -> None:
         super().__init__()
-        self.rlm = rlm.build_program(settings, [], sub_lm=sub_lm, optimized_state=state)
+        self.rlm = module.build_program(settings, [], sub_lm=sub_lm, optimized_state=state)
         # GEPA copies the program for each candidate. A function is shared by the copies.
         self._solve = lambda program, task, case_id: run(
             lambda daytona: solve(settings, sub_lm, program, task, cases[case_id], daytona=daytona)

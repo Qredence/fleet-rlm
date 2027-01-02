@@ -12,8 +12,10 @@ from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from support.workspace import MemoryProviders, public_address
 
-from fleet_rlm import db, llm, model_access, optimize_runs
+from fleet_rlm import db, optimize_runs
 from fleet_rlm.config import Settings
+from fleet_rlm.llm import access as model_access
+from fleet_rlm.llm import catalog, credentials, factory, resolution
 from fleet_rlm.optimize import programs
 
 GATEWAY = "https://br-branch-123-api.ai.us-east-2.aws.neon.tech"
@@ -89,7 +91,7 @@ def saved(monkeypatch):
     monkeypatch.setattr(db, "get_llm_provider", store.get)
     monkeypatch.setattr(db, "list_installed_skills", none_installed)
     monkeypatch.setattr(db, "start_optimization", claimed)
-    monkeypatch.setattr(llm.endpoints.socket, "getaddrinfo", public_address)
+    monkeypatch.setattr(catalog.socket, "getaddrinfo", public_address)
     return store
 
 
@@ -101,7 +103,7 @@ async def _save(store, settings, name) -> str:
         dialect=dialect,
         api_mode="auto",
         base_url="https://models.example/v1" if dialect == "openai_compatible" else None,
-        api_key_ciphertext=llm.encrypt_secret(key, settings) if key else None,
+        api_key_ciphertext=credentials.encrypt_secret(key, settings) if key else None,
         credential_source=source,
         cached_models_json=[],
     )
@@ -191,9 +193,9 @@ async def test_optimizer_reads_installed_skills_only_when_used(program, saved, m
 
 def _startup_models(settings) -> dict:
     return {
-        "chat": _built(llm.settings_lm(settings, settings.llm_model)),
-        "sub": _built(llm.settings_lm(settings, settings.sub_llm_model)),
-        "decision": _built(llm.resolve_decision_lm(settings, allow_sync_discovery=False)),
+        "chat": _built(resolution.settings_lm(settings, settings.llm_model)),
+        "sub": _built(resolution.settings_lm(settings, settings.sub_llm_model)),
+        "decision": _built(resolution.resolve_decision_lm(settings, allow_sync_discovery=False)),
     }
 
 
@@ -266,7 +268,7 @@ async def test_environment_model_builds_cover_keyless_ambient_keys_stale_effort_
         preference={"model": "openai/other-stale-model", "effort": "high"},
     ) as (chat_lm, label):
         assert label == "127.0.0.1 · openai/deepseek/deepseek-v4.1-flash"
-        assert chat_lm.kwargs["api_key"] == llm.KEYLESS_API_KEY
+        assert chat_lm.kwargs["api_key"] == factory.KEYLESS_API_KEY
         assert "sk-ambient-host-secret-must-not-leak" not in repr(chat_lm.kwargs)
         assert chat_lm.kwargs["api_base"] == "http://127.0.0.1:8000/v1"
         assert chat_lm.kwargs.get("reasoning_effort") is None  # Stale preference ignored.
@@ -288,7 +290,7 @@ async def test_environment_model_builds_cover_keyless_ambient_keys_stale_effort_
     )
     eval_lm = programs._lm(job, worker, "llm_model")
     assert _built(eval_lm) == chat_spec
-    assert eval_lm.kwargs["api_key"] == llm.KEYLESS_API_KEY
+    assert eval_lm.kwargs["api_key"] == factory.KEYLESS_API_KEY
 
     # Direct provider route rejects cross-provider redirection, bad roles, and unknown prefixes.
     direct_openai = _settings(
@@ -297,7 +299,7 @@ async def test_environment_model_builds_cover_keyless_ambient_keys_stale_effort_
         llm_api_key="sk-openai-only",
         decision_model="typesafe:jev-1.14.0",
     )
-    llm.validate_env_model(direct_openai, "llm_model", "openai/gpt-4.1")
+    resolution.validate_env_model(direct_openai, "llm_model", "openai/gpt-4.1")
     for role, bad_model in (
         ("llm_model", "anthropic/claude-sonnet-4-6"),
         ("sub_llm_model", "gemini/gemini-2.5-pro"),
@@ -306,7 +308,7 @@ async def test_environment_model_builds_cover_keyless_ambient_keys_stale_effort_
         ("decision_model", "openai/gpt-5-mini"),
     ):
         with pytest.raises(ValueError, match=r"Select|does not match"):
-            llm.validate_env_model(direct_openai, role, bad_model)
+            resolution.validate_env_model(direct_openai, role, bad_model)
 
     for program, bad_model in (
         ("agent", "typesafe:jev-1.14.0"),

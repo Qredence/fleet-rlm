@@ -33,10 +33,11 @@ from support.models import FakeMemoryLM, FakeSkillLM
 from support.sandbox import LocalSandbox
 from support.workspace import PAYLOAD
 
-from fleet_rlm import agent, datasets, db, evals, llm, optimize_runs, skills, tools
+from fleet_rlm import datasets, db, evals, optimize_runs, skills
 from fleet_rlm.api import optimize as http_optimize
 from fleet_rlm.config import Settings
 from fleet_rlm.evals import judge
+from fleet_rlm.llm import catalog, credentials, factory, resolution
 from fleet_rlm.memory import (
     DistillMemory,
     MemoryCalibration,
@@ -49,6 +50,7 @@ from fleet_rlm.memory import (
 from fleet_rlm.optimize import cases, programs, worker
 from fleet_rlm.optimize_runs import Job
 from fleet_rlm.resources import PROJECT_ROOT
+from fleet_rlm.rlm import agent, tools
 from fleet_rlm.sandbox import daytona as daytona_host
 from fleet_rlm.sandbox import files as sandbox_files
 from fleet_rlm.skills import SkillRegistry, build_skill_selector, unavailable_skill_selection
@@ -512,7 +514,7 @@ EXACT_MODEL = "typesafe:jev-1.14.0"
 def _job(settings, program, rows, *, kind="optimize", **extra) -> Job:
     roles = optimize_runs._ROLES[program]
     extra.setdefault(
-        "providers", {role: llm.resolve_env_role_config(settings, role) for role in roles}
+        "providers", {role: resolution.resolve_env_role_config(settings, role) for role in roles}
     )
     return Job(
         program=program,
@@ -596,7 +598,7 @@ def _agent_rows() -> list[dict[str, Any]]:
 
 def test_gepa_improves_the_agent_through_the_chat_code(settings, local_sandbox, monkeypatch):
     lm, gepa = PolicyLM(), dspy.GEPA
-    monkeypatch.setattr(llm, "role_lm", lambda *_, **__: lm)
+    monkeypatch.setattr(factory, "role_lm", lambda *_, **__: lm)
     monkeypatch.setattr(
         dspy, "GEPA", lambda **options: gepa(**options | {"auto": None, "max_metric_calls": 12})
     )
@@ -804,7 +806,7 @@ def test_worker_and_datasets_import_without_db_or_storage():
 
 def test_a_case_that_stops_with_an_error_scores_zero(settings, local_sandbox, monkeypatch):
     lm = PolicyLM()
-    monkeypatch.setattr(llm, "role_lm", lambda *_, **__: lm)
+    monkeypatch.setattr(factory, "role_lm", lambda *_, **__: lm)
     solve = programs.AgentCases.forward
 
     def forward(self, task, case_id):
@@ -916,7 +918,7 @@ def test_the_worker_gets_no_storage_or_database_access(settings, monkeypatch):
         assert not {"FLEET_DATABASE_URL", "AWS_SECRET_ACCESS_KEY"} & set(
             optimize_runs._worker_env(job)
         )
-    gate.providers["decision_model"] = llm.RoleModelConfig(model="jev-1.14.0", api_key="own")
+    gate.providers["decision_model"] = factory.RoleModelConfig(model="jev-1.14.0", api_key="own")
     assert "TYPESAFE_API_KEY" not in optimize_runs._worker_env(gate)
 
 
@@ -1262,8 +1264,8 @@ async def test_ignored_handles_provider_errors_and_floating_models(
     # Deleted providers, blocked endpoints, decrypt failures, and HTTP errors never 500.
     for error in (
         ValueError("Selected provider or model is unavailable"),
-        llm.EndpointValidationError("Blocked endpoint"),
-        llm.CredentialEncryptionError("Cannot decrypt key"),
+        catalog.EndpointValidationError("Blocked endpoint"),
+        credentials.CredentialEncryptionError("Cannot decrypt key"),
         HTTPException(409, "Provider missing"),
     ):
 
@@ -1471,7 +1473,7 @@ def test_worker_tracked_records_redacted_traces_and_keeps_active_callback(
         }
     )
     job = _job(tracked_settings, "memory", [])
-    job.providers["decision_model"] = llm.RoleModelConfig(
+    job.providers["decision_model"] = factory.RoleModelConfig(
         model="jev-1.14.0", dialect="typesafe", api_key=provider_canary
     )
 

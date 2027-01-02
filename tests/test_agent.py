@@ -41,9 +41,9 @@ from pydantic import ValidationError
 from support.models import PromptCapture, write_skill
 from support.sandbox import LocalSandbox
 
-from fleet_rlm import llm
-from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
+from fleet_rlm.llm import factory as llm_factory
+from fleet_rlm.llm import resolution
 from fleet_rlm.memory import (
     ProcedureDraft,
     consolidate_memory,
@@ -51,9 +51,20 @@ from fleet_rlm.memory import (
     refine_turn,
 )
 from fleet_rlm.resources import guest_script
-from fleet_rlm.rlm import TurnTelemetry, build_program, default_agent_adapter
-from fleet_rlm.rlm.program import (
+from fleet_rlm.rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
+from fleet_rlm.rlm.module import (
     _SUBMISSION_GUIDANCE,
+    TurnTelemetry,
+    build_program,
+    default_agent_adapter,
+)
+from fleet_rlm.rlm.tools import (
+    PythonExecCompletedEvent,
+    PythonExecFailedEvent,
+    PythonExecProgressEvent,
+    SubagentCompletedEvent,
+    SubagentFailedEvent,
+    SubagentStartedEvent,
 )
 from fleet_rlm.sandbox.daytona import (
     ClientTimeoutError,
@@ -85,14 +96,6 @@ from fleet_rlm.sandbox.files import (
 )
 from fleet_rlm.sandbox.interpreter import make_interpreter_factory
 from fleet_rlm.skills import SkillRegistry, route, select_skills, select_skills_async
-from fleet_rlm.tools import (
-    PythonExecCompletedEvent,
-    PythonExecFailedEvent,
-    PythonExecProgressEvent,
-    SubagentCompletedEvent,
-    SubagentFailedEvent,
-    SubagentStartedEvent,
-)
 from fleet_rlm.tracing import redact_data_uris as _redact_data_uris
 from fleet_rlm.turn import runner as turn_execution
 from fleet_rlm.turn import workspace as turn_workspace
@@ -406,8 +409,8 @@ async def test_live_two_turn_csv(tmp_path):
                         ),
                         telemetry=first_telemetry,
                         **common,
-                        sub_lm=llm.settings_lm(settings, settings.sub_llm_model),
-                        root_lm=llm.settings_lm(settings, settings.llm_model),
+                        sub_lm=resolution.settings_lm(settings, settings.sub_llm_model),
+                        root_lm=resolution.settings_lm(settings, settings.llm_model),
                     )
                 )
                 history = dspy.History.model_validate_json(first.history.model_dump_json())
@@ -424,8 +427,8 @@ async def test_live_two_turn_csv(tmp_path):
                             "Do not spawn another child.",
                         ),
                         **common,
-                        sub_lm=llm.settings_lm(settings, settings.sub_llm_model),
-                        root_lm=llm.settings_lm(settings, settings.llm_model),
+                        sub_lm=resolution.settings_lm(settings, settings.sub_llm_model),
+                        root_lm=resolution.settings_lm(settings, settings.llm_model),
                     )
                 )
                 assert first.answer.strip() == "18" and second.answer.strip() == "18; fresh"
@@ -922,7 +925,7 @@ async def test_double_cancel_during_nested_abort_still_aborts_root_and_reports_c
             order.append("root")
             raise SandboxCleanupError("root kill failed")
 
-    from fleet_rlm.agent import _Run
+    from fleet_rlm.rlm.agent import _Run
 
     loop = asyncio.get_running_loop()
     workspace = Workspace(
@@ -2215,7 +2218,7 @@ async def test_daytona_client_timeout_chains_timeout_error_across_transport_and_
         with pytest.raises(CodeInterpreterError, match="transport failed or timed out") as caught:
             await asyncio.to_thread(interpreter.execute, "print(1)")
         assert attempts == 3
-        assert llm.is_timeout_error(caught.value) is True
+        assert llm_factory.is_timeout_error(caught.value) is True
         assert isinstance(caught.value.__cause__, TimeoutError)
         assert isinstance(caught.value.__cause__.__cause__, ClientTimeoutError)
     finally:
@@ -2232,7 +2235,7 @@ async def test_daytona_client_timeout_chains_timeout_error_across_transport_and_
     try:
         with pytest.raises(CodeInterpreterError, match="transport failed or timed out") as caught2:
             await asyncio.to_thread(interpreter2.execute, "print(1)")
-        assert llm.is_timeout_error(caught2.value) is True
+        assert llm_factory.is_timeout_error(caught2.value) is True
         assert isinstance(caught2.value.__cause__, TimeoutError)
         assert isinstance(caught2.value.__cause__.__cause__, ClientTimeoutError)
     finally:
@@ -2253,7 +2256,7 @@ async def test_daytona_client_timeout_chains_timeout_error_across_transport_and_
     try:
         with pytest.raises(CodeInterpreterError, match="transport failed or timed out") as caught3:
             await asyncio.to_thread(interpreter3.execute, "print(1)")
-        assert llm.is_timeout_error(caught3.value) is False
+        assert llm_factory.is_timeout_error(caught3.value) is False
     finally:
         await interpreter3.abort()
 
@@ -2268,7 +2271,7 @@ async def test_daytona_client_timeout_chains_timeout_error_across_transport_and_
     interpreter4 = make_interpreter_factory(failing_sandbox, settings, loop)()
     with pytest.raises(CodeInterpreterError, match="startup failed") as caught4:
         await asyncio.to_thread(interpreter4.start)
-    assert llm.is_timeout_error(caught4.value) is True
+    assert llm_factory.is_timeout_error(caught4.value) is True
     assert isinstance(caught4.value.__cause__, TimeoutError)
     assert isinstance(caught4.value.__cause__.__cause__, ClientTimeoutError)
 
@@ -2283,7 +2286,7 @@ async def test_daytona_client_timeout_chains_timeout_error_across_transport_and_
     )
     with pytest.raises(ExceptionGroup, match="timed out and cleanup failed") as caught5:
         await asyncio.to_thread(interpreter5.execute, "print(1)")
-    assert llm.is_timeout_error(caught5.value) is True
+    assert llm_factory.is_timeout_error(caught5.value) is True
     assert sandbox_cleanup_failed(caught5.value) is True
 
     # 6. sandbox_cleanup_failed traverses __context__ chains, not only __cause__.

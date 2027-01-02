@@ -20,13 +20,15 @@ from pydantic import SecretStr, TypeAdapter
 from support.models import PromptCapture
 from support.sandbox import LocalSandbox
 
-from fleet_rlm import api, memory, resources, rlm, skills, tools, ui_stream
+from fleet_rlm import api, memory, resources, skills, ui_stream
 from fleet_rlm.activity import RunActivity
-from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.evals import judge
 from fleet_rlm.optimize.cases import AgentCases
 from fleet_rlm.resources import PACKAGE_ROOT
-from fleet_rlm.rlm import build_program, scoped_program
+from fleet_rlm.rlm import module as rlm_module
+from fleet_rlm.rlm import tools
+from fleet_rlm.rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
+from fleet_rlm.rlm.module import build_program, scoped_program
 from fleet_rlm.sandbox.interpreter import make_interpreter_factory
 from fleet_rlm.turn.project_files import ProjectFiles
 from fleet_rlm.turn.workspace import session_tools
@@ -233,16 +235,18 @@ def test_program_state(settings, golden):
         return query
 
     lm = DummyLM([])
-    fresh = rlm.build_program(settings, [dspy.Tool(lookup)], sub_lm=lm)
-    saved = rlm.build_program(settings, [], sub_lm=lm).dump_state()
+    fresh = rlm_module.build_program(settings, [dspy.Tool(lookup)], sub_lm=lm)
+    saved = rlm_module.build_program(settings, [], sub_lm=lm).dump_state()
     action = saved["generate_action"]["signature"]
     action["instructions"] = "Prefer primary sources.\n" + action["instructions"]
-    loaded = rlm.build_program(settings, [dspy.Tool(lookup)], sub_lm=lm, optimized_state=saved)
+    loaded = rlm_module.build_program(
+        settings, [dspy.Tool(lookup)], sub_lm=lm, optimized_state=saved
+    )
     states = {"fresh": fresh.dump_state(), "saved": saved, "loaded": loaded.dump_state()}
     serialized = json.dumps(states)
     assert "Pyodide" not in serialized and "WebAssembly" not in serialized
     assert "For XML start with <code>" not in serialized
-    for name, field in rlm.WorkspaceTask.input_fields.items():
+    for name, field in rlm_module.WorkspaceTask.input_fields.items():
         desc = field.json_schema_extra["desc"]
         assert len(desc) <= 160, f"WorkspaceTask.{name} desc too long ({len(desc)} chars)"
     golden("program_state", states)
@@ -393,7 +397,9 @@ def test_public_rlm_and_scoped_program_contract(settings):
     assert "lookup(name: string)" in instructions and "remove(name: string)" in instructions
 
     lm = DummyLM([{"plan": "Answer", "code": "SUBMIT('7', [])"}])
-    with dspy.context(lm=lm, adapter=rlm.default_agent_adapter(), interpreter_factory=_Submits):
+    with dspy.context(
+        lm=lm, adapter=rlm_module.default_agent_adapter(), interpreter_factory=_Submits
+    ):
         with scoped_program(program, [dspy.Tool(lookup)]) as scoped:
             result = scoped(
                 task="Add 2 and 5",
@@ -417,7 +423,7 @@ def test_public_rlm_and_scoped_program_contract(settings):
     assert "Execute Python in /workspace." in standalone._interpreter_factory.execution_instructions
     standalone_lm = DummyLM([{"plan": "Answer", "code": "SUBMIT('7', [])"}])
     with dspy.context(
-        lm=standalone_lm, adapter=rlm.default_agent_adapter(), interpreter_factory=_Submits
+        lm=standalone_lm, adapter=rlm_module.default_agent_adapter(), interpreter_factory=_Submits
     ):
         assert standalone._interpreter_factory.execution_instructions == RUNTIME
         standalone_result = standalone(

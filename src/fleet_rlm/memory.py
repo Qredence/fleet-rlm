@@ -19,7 +19,8 @@ from dspy.experimental import Choice, Noul
 from pydantic import BaseModel, Field, field_validator
 
 from fleet_rlm.config import Settings
-from fleet_rlm.llm import is_floating_decision_model, resolve_decision_lm, settings_lm
+from fleet_rlm.llm.factory import is_floating_decision_model
+from fleet_rlm.llm.resolution import resolve_decision_lm, settings_lm
 
 _MEMORY_ACTIONS: tuple[Literal["insert", "update", "skip"], ...] = ("insert", "update", "skip")
 

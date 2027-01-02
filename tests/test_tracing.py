@@ -23,11 +23,13 @@ from mlflow.entities import SpanStatusCode
 from pydantic import SecretStr
 from support.workspace import PAYLOAD, OfflineStorage, OfflineStore
 
-from fleet_rlm import agent, db, llm, tracing
+from fleet_rlm import db, tracing
 from fleet_rlm import memory as memories_api
-from fleet_rlm import tools as tool_api
 from fleet_rlm.activity import RunActivity, public_transcript
 from fleet_rlm.api import application as api
+from fleet_rlm.llm import factory, resolution
+from fleet_rlm.rlm import agent
+from fleet_rlm.rlm import tools as tool_api
 from fleet_rlm.runtime import Runtime
 
 
@@ -329,7 +331,7 @@ async def test_lifespan_disables_dspy_cache_and_closes_lms_without_configure(
         monkeypatch,
         settings.model_copy(update={"mlflow_tracking_uri": None, "skills_dir": tmp_path}),
     )
-    monkeypatch.setattr(llm, "settings_lm", lambda *_args, **_kwargs: next(created))
+    monkeypatch.setattr(resolution, "settings_lm", lambda *_args, **_kwargs: next(created))
     monkeypatch.setattr(dspy, "LM", lambda *_args, **_kwargs: fake_async_lm("decision"))
 
     async with api.lifespan(api.app):
@@ -359,7 +361,7 @@ async def test_the_startup_sweep_runs_behind_the_server_and_stops_before_storage
         monkeypatch,
         settings.model_copy(update={"mlflow_tracking_uri": None, "skills_dir": tmp_path}),
     )
-    monkeypatch.setattr(llm, "settings_lm", lambda *_args, **_kwargs: DummyLM([]))
+    monkeypatch.setattr(resolution, "settings_lm", lambda *_args, **_kwargs: DummyLM([]))
     monkeypatch.setattr(dspy, "LM", lambda *_args, **_kwargs: DummyLM([]))
     monkeypatch.setattr(api, "sweep_objects", blocked_sweep)
 
@@ -384,7 +386,9 @@ async def test_sequential_lifespans_initialize_mlflow_without_configure_owner_er
         }
     )
     patch_lifespan(monkeypatch, lifespan_settings)
-    monkeypatch.setattr(llm, "settings_lm", lambda *_args, **_kwargs: DummyLM([{"answer": "ok"}]))
+    monkeypatch.setattr(
+        resolution, "settings_lm", lambda *_args, **_kwargs: DummyLM([{"answer": "ok"}])
+    )
     monkeypatch.setattr(dspy, "LM", lambda *_args, **_kwargs: DummyLM([]))
 
     def forbid_configure(*_args, **_kwargs):
@@ -441,7 +445,7 @@ async def test_drain_orphaned_workers_drains_pending_lm_closes(settings):
     )
 
     lm = SlowAsyncLM(model="openai/gpt-4o-mini")
-    owned = llm.OwnedLMs()
+    owned = factory.OwnedLMs()
     owned.track(lm)
     worker: asyncio.Future[object] = loop.create_future()
     owned.defer_to(worker)
@@ -455,7 +459,7 @@ async def test_drain_orphaned_workers_drains_pending_lm_closes(settings):
     allow_close.set()
     await asyncio.wait_for(drain_task, timeout=2.0)
     assert close_finished.is_set()
-    assert not any(task.get_loop() is loop for task in llm.factory._PENDING_LM_CLOSES)
+    assert not any(task.get_loop() is loop for task in factory._PENDING_LM_CLOSES)
 
 
 async def test_lifespan_shutdown_drains_orphaned_workers_before_tracking_and_lms(
@@ -478,8 +482,10 @@ async def test_lifespan_shutdown_drains_orphaned_workers_before_tracking_and_lms
         return SimpleNamespace(model=name, aclose=aclose)
 
     lms = iter([make_lm("root"), make_lm("sub")])
-    monkeypatch.setattr(llm, "settings_lm", lambda *_args, **_kwargs: next(lms))
-    monkeypatch.setattr(llm, "resolve_decision_lm", lambda *_args, **_kwargs: make_lm("decision"))
+    monkeypatch.setattr(resolution, "settings_lm", lambda *_args, **_kwargs: next(lms))
+    monkeypatch.setattr(
+        resolution, "resolve_decision_lm", lambda *_args, **_kwargs: make_lm("decision")
+    )
 
     @asynccontextmanager
     async def spy_tracking(runtime, _experiment):
