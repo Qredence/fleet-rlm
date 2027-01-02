@@ -562,21 +562,26 @@ async def pinned_heads(
     return rows, await freshness(db, project_id, pin, rows)
 
 
-# A word or quoted phrase with the minus signs before it, as websearch_to_tsquery reads them.
-_SEARCH_TERM = re.compile(r'((?:-\s*)*)("[^"]*"?|[^\s"-][^\s"]*)')
+# A minus sign, a quoted phrase or a word, as websearch_to_tsquery reads them. Minus signs
+# are matched one at a time, because a run of them before a term backtracks quadratically.
+_SEARCH_PART = re.compile(r'-|"[^"]*"?|[^\s"-][^\s"]*')
 
 
 def _search_terms(query: str) -> list[dict]:
     """Split a search into its words and phrases, each in one of its OR alternatives."""
     terms: list[dict] = []
-    alternative = 0
-    for minus, term in _SEARCH_TERM.findall(query):
+    alternative = minuses = 0
+    for part in _SEARCH_PART.findall(query):
+        if part == "-":
+            minuses += 1
+            continue
         follows_term = terms and terms[-1]["alternative"] == alternative
-        if term.lower() == "or" and not minus and follows_term:
+        if part.lower() == "or" and not minuses and follows_term:
             alternative += 1
         else:
-            excluded = minus.count("-") % 2 == 1
-            terms.append({"alternative": alternative, "excluded": excluded, "term": term})
+            excluded = minuses % 2 == 1
+            terms.append({"alternative": alternative, "excluded": excluded, "term": part})
+        minuses = 0
     return terms
 
 
