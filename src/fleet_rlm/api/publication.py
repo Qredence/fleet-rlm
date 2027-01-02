@@ -11,8 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from fleet_rlm.db import projects as catalog
 from fleet_rlm.db.models import ProjectFile
 from fleet_rlm.runtime import Runtime
-from fleet_rlm.workspace_files.objects import store_bytes
-from fleet_rlm.workspace_files.paths import safe_component
+from fleet_rlm.sandbox.files import safe_component
+from fleet_rlm.turn.objects import store_bytes
 
 
 class Version(BaseModel, from_attributes=True):

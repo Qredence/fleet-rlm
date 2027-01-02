@@ -8,9 +8,7 @@ def chat_payload(prompt):
 
 
 def chat_frames(body):
-    return [
-        json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: {")
-    ]
+    return [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: {")]
 
 
 def message_text(message):

@@ -10,7 +10,8 @@ from contextlib import (
 from importlib.metadata import version
 from uuid import uuid4
 
-from daytona import AsyncDaytona, DaytonaConfig
+from daytona import AsyncDaytona as AsyncDaytona
+from daytona import DaytonaConfig
 from daytona.v2 import (
     AsyncSandbox,
     DaytonaError,
@@ -21,6 +22,9 @@ from daytona.v2 import (
     SandboxCreateRequestTimeoutError,
     SandboxTerminalStateError,
 )
+from daytona.v2 import ClientTimeoutError as ClientTimeoutError
+from daytona.v2 import NotSupportedError as NotSupportedError
+from daytona.v2 import TransferCancelledError as TransferCancelledError
 from dspy import CodeInterpreterError
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
@@ -131,10 +135,10 @@ async def _prepare_toolbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> No
 async def run_script(
     sandbox: AsyncSandbox, name: str, *args: str, timeout: int, error: Exception | None = None
 ) -> ProcessResult:
-    """Run guest/<name>.py to completion. With `error`, a script that fails raises it."""
+    """Run a job of sandbox/guest_ops.py to completion. With `error`, a job that fails raises it."""
     result = await sandbox.process.run(
         # -I keeps /workspace off the import path. A json.py there would replace the module.
-        argv=["python", "-I", "-c", guest_script(name), *args],
+        argv=["python", "-I", "-c", guest_script("ops"), name, *args],
         timeout=timeout,
         execution_timeout=timeout,
     )

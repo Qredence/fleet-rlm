@@ -23,7 +23,6 @@ from mlflow.entities import LiveSpan
 from fleet_rlm import tools
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.config import Settings
-from fleet_rlm.interpreter import Execution, SandboxCleanupError, ensure_media_types
 from fleet_rlm.rlm import (
     TurnTelemetry,
     build_program,
@@ -31,6 +30,8 @@ from fleet_rlm.rlm import (
     require_answer,
     scoped_program,
 )
+from fleet_rlm.sandbox.daytona import SandboxCleanupError
+from fleet_rlm.sandbox.interpreter import Execution, ensure_media_types
 from fleet_rlm.skills import SkillSelection, render_active_skills
 from fleet_rlm.tracing import bounded_capture, daemon_call, record, redact_data_uris, trace_context
 from fleet_rlm.tracing import payload as trace_payload

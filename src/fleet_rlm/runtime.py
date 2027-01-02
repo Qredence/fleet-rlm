@@ -12,8 +12,8 @@ import dspy
 
 from fleet_rlm import db as store
 from fleet_rlm.config import Settings
-from fleet_rlm.interpreter import AsyncDaytona
 from fleet_rlm.llm import drain_pending_lm_closes
+from fleet_rlm.sandbox.daytona import AsyncDaytona
 from fleet_rlm.skills import SkillRegistry
 from fleet_rlm.storage import ObjectStorage
 

@@ -12,19 +12,21 @@ import mlflow
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
-from fleet_rlm import agent, llm, memory, rlm, tools, ui_stream, workspace_files
+from fleet_rlm import agent, llm, memory, rlm, tools, ui_stream
 from fleet_rlm import db as store
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.config import Settings, scrub_secrets
-from fleet_rlm.interpreter import (
+from fleet_rlm.model_access import effective_settings, open_chat_model, open_sub_lm
+from fleet_rlm.runtime import Runtime
+from fleet_rlm.sandbox import files as sandbox_files
+from fleet_rlm.sandbox.daytona import (
     WORKSPACE,
     AsyncSandbox,
     discard_sandbox,
-    make_interpreter_factory,
     sandbox_cleanup_failed,
 )
-from fleet_rlm.model_access import effective_settings, open_chat_model, open_sub_lm
-from fleet_rlm.runtime import Runtime
+from fleet_rlm.sandbox.files import result_path
+from fleet_rlm.sandbox.interpreter import make_interpreter_factory
 from fleet_rlm.session_cleanup import sweep_objects
 from fleet_rlm.skills import SkillSelection, load_host_tools, skill_read_tools
 from fleet_rlm.tracing import model_option_secrets, preview, record
@@ -48,7 +50,6 @@ from fleet_rlm.turn.workspace import (
     session_tools,
     stage_turn_artifacts,
 )
-from fleet_rlm.workspace_files.paths import result_path
 
 _LOG = logging.getLogger(__name__)
 
@@ -308,7 +309,7 @@ class TurnExecution:
         inputs_manifest = await self.project.manifest([*manifest, *routed.selected_inputs])
         self.stage = "skills.stage"
         with workspace_span("fleet.skills.stage"):
-            skill_dirs = await workspace_files.stage_bundled_skill_files(
+            skill_dirs = await sandbox_files.stage_bundled_skill_files(
                 sandbox, selection.active_skills, timeout=timeout
             )
         self.stage = "rlm"

@@ -35,19 +35,16 @@ from support.models import PromptCapture, skill_decisions, write_skill
 from support.sandbox import LocalSandbox
 from support.workspace import OfflineStore
 
-from fleet_rlm import api, db, llm, skills, workspace_files
+from fleet_rlm import api, db, llm, skills
 from fleet_rlm import memory as memories_api
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
 from fleet_rlm.evals import rlm_metric
-from fleet_rlm.interpreter import (
-    SandboxStartupError,
-    ephemeral_sandbox,
-    make_daytona_client,
-    make_interpreter_factory,
-)
 from fleet_rlm.resources import PROJECT_ROOT
+from fleet_rlm.sandbox import files as sandbox_files
+from fleet_rlm.sandbox.daytona import SandboxStartupError, ephemeral_sandbox, make_daytona_client
+from fleet_rlm.sandbox.interpreter import make_interpreter_factory
 from fleet_rlm.skills import (
     SkillRegistry,
     build_skill_selector,
@@ -762,8 +759,8 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
     opt_root = tmp_path / "opt-skills"
     staged_root = tmp_path / "tmp-skills"
     monkeypatch.setattr(skills.definition, "bundled", lambda *_: bundled_root)
-    monkeypatch.setattr(workspace_files.staging, "OPT_SKILLS_ROOT", str(opt_root))
-    monkeypatch.setattr(workspace_files.staging, "STAGED_SKILLS_ROOT", str(staged_root))
+    monkeypatch.setattr(sandbox_files, "OPT_SKILLS_ROOT", str(opt_root))
+    monkeypatch.setattr(sandbox_files, "STAGED_SKILLS_ROOT", str(staged_root))
 
     empty_skill = _create_bundled_demo_skill(bundled_root, "plain-skill")
     installed_skill = skills.parse_installed_skill(_make_skill_md("custom-skill"))
@@ -772,7 +769,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
     try:
         # 1. No support files -> zero sandbox calls.
         assert (
-            await workspace_files.stage_bundled_skill_files(
+            await sandbox_files.stage_bundled_skill_files(
                 sandbox, [empty_skill, installed_skill], timeout=10
             )
             == {}
@@ -795,7 +792,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         (opt_demo / "scripts" / "__pycache__" / "recalc.cpython-313.pyc").write_bytes(b"pyc")
         (opt_demo / "references" / "recipes.md").write_bytes(b"# Recipes\n")
 
-        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        dirs = await sandbox_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
         assert dirs == {"demo-skill": f"{opt_root}/demo-skill"}
         assert len(sandbox.commands) == 1
         assert sandbox.writes == []
@@ -805,7 +802,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         sandbox.commands.clear()
         sandbox.writes.clear()
 
-        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        dirs = await sandbox_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
         expected_staged = staged_root / "demo-skill"
         assert dirs == {"demo-skill": str(expected_staged)}
         assert not str(expected_staged).startswith("/workspace/files")
@@ -826,7 +823,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         # 4. Second-turn cache hit under /tmp/fleet-skills -> 0 re-uploads, 1 probe command.
         sandbox.commands.clear()
         sandbox.writes.clear()
-        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        dirs = await sandbox_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
         assert dirs == {"demo-skill": str(expected_staged)}
         assert len(sandbox.commands) == 1
         assert sandbox.writes == []
@@ -835,7 +832,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         (bundled_root / "demo-skill" / "scripts" / "recalc.py").write_bytes(b"print(2)\n")
         sandbox.commands.clear()
         sandbox.writes.clear()
-        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        dirs = await sandbox_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
         assert dirs == {"demo-skill": str(expected_staged)}
         assert (expected_staged / "scripts" / "recalc.py").read_bytes() == b"print(2)\n"
         assert (expected_staged / "scripts" / "recalc.py").stat().st_mode & 0o222 == 0
@@ -844,7 +841,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         _unlock_tree(expected_staged)
         sandbox.commands.clear()
         sandbox.writes.clear()
-        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        dirs = await sandbox_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
         assert dirs == {"demo-skill": str(expected_staged)}
         assert sandbox.writes
         assert (expected_staged / "scripts" / "recalc.py").stat().st_mode & 0o222 == 0
@@ -853,10 +850,10 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         _unlock_tree(expected_staged)
         sandbox.write_errors = ("scripts/recalc.py: disk full",)
         with pytest.raises(SandboxStartupError, match="write every file"):
-            await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+            await sandbox_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
         sandbox.write_errors = ()
         assert expected_staged.stat().st_mode & 0o222
-        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        dirs = await sandbox_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
         assert dirs == {"demo-skill": str(expected_staged)}
         assert expected_staged.stat().st_mode & 0o222 == 0
 
@@ -874,7 +871,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         staged_root.symlink_to(real_cache)
         sandbox.commands.clear()
         sandbox.writes.clear()
-        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo, other], timeout=10)
+        dirs = await sandbox_files.stage_bundled_skill_files(sandbox, [demo, other], timeout=10)
         assert dirs == {
             "demo-skill": str(staged_root / "demo-skill"),
             "other-skill": str(staged_root / "other-skill"),
@@ -891,7 +888,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         canary = outside_dir / "canary.txt"
         canary.write_text("keep", encoding="utf-8")
         expected_staged.symlink_to(outside_dir)
-        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        dirs = await sandbox_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
         assert dirs == {"demo-skill": str(expected_staged)}
         assert not expected_staged.is_symlink() and expected_staged.is_dir()
         assert canary.read_text(encoding="utf-8") == "keep"
@@ -900,7 +897,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         _unlock_tree(expected_staged)
         shutil.rmtree(expected_staged)
         expected_staged.write_text("stale file", encoding="utf-8")
-        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        dirs = await sandbox_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
         assert dirs == {"demo-skill": str(expected_staged)}
         assert expected_staged.is_dir()
         assert (expected_staged / "scripts" / "recalc.py").read_bytes() == b"print(2)\n"

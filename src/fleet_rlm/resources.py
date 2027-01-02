@@ -15,5 +15,5 @@ def bundled(name: str, checkout: str | None = None) -> Path:
 
 @cache
 def guest_script(name: str) -> str:
-    """The code of a script in guest/. These run inside a sandbox and are never imported here."""
-    return (PACKAGE_ROOT / "guest" / f"{name}.py").read_text(encoding="utf-8")
+    """The code of sandbox/guest_<name>.py. It runs inside a sandbox and is never imported here."""
+    return (PACKAGE_ROOT / "sandbox" / f"guest_{name}.py").read_text(encoding="utf-8")

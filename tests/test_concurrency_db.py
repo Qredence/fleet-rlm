@@ -50,9 +50,9 @@ from fleet_rlm.db import (
     search_memories,
     start_run,
 )
-from fleet_rlm.interpreter import DaytonaError
 from fleet_rlm.optimize_runs import Request
 from fleet_rlm.runtime import Services
+from fleet_rlm.sandbox.daytona import DaytonaError
 
 
 async def _make_project(postgres: SessionFactory, name: str = "Locking test") -> Project:

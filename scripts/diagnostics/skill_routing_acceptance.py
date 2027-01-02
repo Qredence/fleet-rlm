@@ -101,23 +101,15 @@ def apply_arm(select, settings, registry, ex, decision_lm, *, files=False):
         return [], type(error).__name__, monotonic() - started
 
 
-def check_calibration(
-    state: object, registry: skills.SkillRegistry, settings: Settings
-) -> None:
+def check_calibration(state: object, registry: skills.SkillRegistry, settings: Settings) -> None:
     saved = skills.SkillCalibration.model_validate(state)
     available = registry.available_skills(settings)
     model = settings.decision_model
-    current = skills.build_skill_selector(
-        available, state, decision_model=model
-    ).calibration(model)
+    current = skills.build_skill_selector(available, state, decision_model=model).calibration(model)
     if saved.decision_model != model or not saved.thresholds:
-        raise ValueError(
-            "The calibration must contain thresholds for the pinned decision model"
-        )
+        raise ValueError("The calibration must contain thresholds for the pinned decision model")
     stale = [
-        name
-        for name, value in saved.thresholds.items()
-        if current.thresholds.get(name) != value
+        name for name, value in saved.thresholds.items() if current.thresholds.get(name) != value
     ]
     if stale:
         raise ValueError(
@@ -187,15 +179,11 @@ def evaluate(args, scratch: Path):
             print(json.dumps(record), file=stream, flush=True)
 
     complete = [
-        row
-        for row in paired_rows
-        if not (row["incumbent_error"] or row["candidate_error"])
+        row for row in paired_rows if not (row["incumbent_error"] or row["candidate_error"])
     ]
     if not complete:
         raise RuntimeError("No complete paired routing results")
-    incumbent, candidate = [
-        metrics(complete, arm) for arm in ("incumbent", "candidate")
-    ]
+    incumbent, candidate = [metrics(complete, arm) for arm in ("incumbent", "candidate")]
     exclusions = [
         row["id"]
         for row in complete
@@ -205,17 +193,13 @@ def evaluate(args, scratch: Path):
     extra_gain = candidate["extras"] - incumbent["extras"]
     summary = {
         "decision_model": model,
-        "eligible_skills": [
-            skill.name for skill in registry.available_skills(settings)
-        ],
+        "eligible_skills": [skill.name for skill in registry.available_skills(settings)],
         "incumbent_ref": args.incumbent,
         "dspy_version": dspy.__version__,
         "dataset_sha256": hashlib.sha256(args.dataset.read_bytes()).hexdigest(),
         "calibration": str(args.calibration) if args.calibration else None,
         "calibration_sha256": (
-            hashlib.sha256(args.calibration.read_bytes()).hexdigest()
-            if args.calibration
-            else None
+            hashlib.sha256(args.calibration.read_bytes()).hexdigest() if args.calibration else None
         ),
         "completed_pairs": len(complete),
         "scheduled_pairs": len(paired_rows),
@@ -238,9 +222,7 @@ def evaluate(args, scratch: Path):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--incumbent", required=True, help="Git ref with the serving selector"
-    )
+    parser.add_argument("--incumbent", required=True, help="Git ref with the serving selector")
     parser.add_argument("--repeats", type=int, default=3, choices=range(1, 6))
     parser.add_argument("--dataset", type=Path, default=DATASET)
     parser.add_argument("--dry-run", action="store_true")

@@ -23,11 +23,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from support.workspace import OfflineStore
 from typer.testing import CliRunner
 
-from fleet_rlm import cli, interpreter, maintenance, onboarding
+from fleet_rlm import cli, maintenance, onboarding
 from fleet_rlm import db as store
 from fleet_rlm.config import Settings, image_name
 from fleet_rlm.maintenance import resume_session_deletes
 from fleet_rlm.runtime import Services
+from fleet_rlm.sandbox import daytona as daytona_host
 from fleet_rlm.storage import StorageError
 
 
@@ -240,8 +241,8 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
         calls.append(f"sandbox from {settings.daytona_image}")
         yield SimpleNamespace(process=SimpleNamespace(run=run))
 
-    monkeypatch.setattr(interpreter, "make_daytona_client", client)
-    monkeypatch.setattr(interpreter, "ephemeral_sandbox", box)
+    monkeypatch.setattr(daytona_host, "make_daytona_client", client)
+    monkeypatch.setattr(daytona_host, "ephemeral_sandbox", box)
     name = image_name()
     assert name.endswith("-py314")
     _configure()

@@ -1782,7 +1782,7 @@ def test_turn_failure_message_classifies_all_dspy_lm_errors_and_chains() -> None
 
     # SandboxStartupError chained with TimeoutError must preserve Daytona guidance, not timeout.
     from fleet_rlm.config import WORKSPACE_STARTUP_HELP
-    from fleet_rlm.interpreter import SandboxStartupError
+    from fleet_rlm.sandbox.daytona import SandboxStartupError
 
     startup_timeout = SandboxStartupError("Daytona startup timed out")
     startup_timeout.__cause__ = TimeoutError("create timed out")

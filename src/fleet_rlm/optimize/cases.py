@@ -12,12 +12,15 @@ from uuid import uuid4
 import dspy
 from dspy import AdapterParseError
 
-from fleet_rlm import agent, interpreter, rlm, skills, workspace_files
+from fleet_rlm import agent, rlm, skills
 from fleet_rlm.config import Settings
 from fleet_rlm.optimize.recorded_web import CaseTelemetry, RecordedWeb
+from fleet_rlm.sandbox import daytona as daytona_host
+from fleet_rlm.sandbox import files as sandbox_files
+from fleet_rlm.sandbox import interpreter as sandbox_interpreter
 from fleet_rlm.skills import SkillDefinition
 
-type CaseRunner = Callable[[interpreter.AsyncDaytona], Coroutine[Any, Any, dspy.Prediction]]
+type CaseRunner = Callable[[daytona_host.AsyncDaytona], Coroutine[Any, Any, dspy.Prediction]]
 type Run = Callable[[CaseRunner], dspy.Prediction]
 
 
@@ -78,7 +81,7 @@ class _CaseLoop:
         self.ready: Future[asyncio.AbstractEventLoop] = Future()
         self.release: Future[None] = Future()
         self.submit_lock = Lock()
-        self.shared_daytona: interpreter.AsyncDaytona | None = None
+        self.shared_daytona: daytona_host.AsyncDaytona | None = None
         self.daytona_lock: asyncio.Lock | None = None
         self.client_stack: AsyncExitStack | None = None
         self.stopping = False
@@ -94,14 +97,14 @@ class _CaseLoop:
         if self.stopping or self.release.done():
             raise RuntimeError("The run is stopping")
 
-    async def get_daytona(self) -> interpreter.AsyncDaytona:
+    async def get_daytona(self) -> daytona_host.AsyncDaytona:
         if self.daytona_lock is None or self.client_stack is None:
             raise RuntimeError("AgentCases context must be entered before acquiring Daytona")
         async with self.daytona_lock:
             self._ensure_active()
             if self.shared_daytona is None:
                 self.shared_daytona = await self.client_stack.enter_async_context(
-                    interpreter.make_daytona_client(self.settings)
+                    daytona_host.make_daytona_client(self.settings)
                 )
             return self.shared_daytona
 
@@ -194,14 +197,14 @@ async def solve(
     task: str,
     case: AgentCase,
     *,
-    daytona: interpreter.AsyncDaytona,
+    daytona: daytona_host.AsyncDaytona,
 ) -> dspy.Prediction:
     """Run one case as a chat turn, in a sandbox of its own."""
     timeout = settings.daytona_exec_timeout_seconds
     telemetry = CaseTelemetry()
     web = RecordedWeb(case.web, telemetry)
-    async with interpreter.ephemeral_sandbox(daytona, settings) as sandbox:
-        manifest = await workspace_files.stage_workspace_bytes(sandbox, case.files, timeout=timeout)
+    async with daytona_host.ephemeral_sandbox(daytona, settings) as sandbox:
+        manifest = await sandbox_files.stage_workspace_bytes(sandbox, case.files, timeout=timeout)
         workspace = agent.Workspace(
             settings,
             inputs=agent.WorkspaceInputs(
@@ -211,21 +214,19 @@ async def solve(
             sub_lm=sub_lm,
             run_id=str(uuid4()),
             emit=_ignore,
-            interpreter_factory=interpreter.make_interpreter_factory(
+            interpreter_factory=sandbox_interpreter.make_interpreter_factory(
                 sandbox, settings, asyncio.get_running_loop()
             ),
             host_tools={"web_search": web.web_search, "web_open": web.web_open},
             selection=skills.build_selection(case.skills, pins=case.skills),
-            skill_dirs=await workspace_files.stage_bundled_skill_files(
+            skill_dirs=await sandbox_files.stage_bundled_skill_files(
                 sandbox, case.skills, timeout=timeout
             ),
             program=program,
             telemetry=telemetry,
         )
         result = await agent.run_workspace_task(workspace)
-        artifacts = await workspace_files.collect_workspace_artifacts(
-            sandbox, {}, settings=settings
-        )
+        artifacts = await sandbox_files.collect_workspace_artifacts(sandbox, {}, settings=settings)
     return dspy.Prediction(
         answer=result.answer,
         artifact_paths=result.artifact_paths,

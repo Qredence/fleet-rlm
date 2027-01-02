@@ -23,6 +23,7 @@ import dspy
 import httpx
 import mlflow
 import pytest
+from daytona.v2 import ConnectionError as DaytonaConnectionError
 from daytona.v2.errors import QueueTimeoutError, SandboxTerminalStateError
 from daytona.v2.filesystem import AsyncFileSystemService
 from dspy.clients.base_lm import GLOBAL_HISTORY
@@ -43,25 +44,6 @@ from support.sandbox import LocalSandbox
 from fleet_rlm import llm
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
-from fleet_rlm.interpreter import (
-    ClientTimeoutError,
-    DaytonaConnectionError,
-    DaytonaError,
-    NotSupportedError,
-    SandboxCleanupError,
-    SandboxStartupError,
-    StaleImageError,
-    allocate_session_sandbox,
-    delete_pending_sandbox,
-    delete_sandbox_by_id,
-    ephemeral_sandbox,
-    make_daytona_client,
-    make_interpreter_factory,
-    prepare_sandbox,
-    retire_session_sandbox,
-    reusable_session_sandbox,
-    sandbox_cleanup_failed,
-)
 from fleet_rlm.memory import (
     ProcedureDraft,
     consolidate_memory,
@@ -73,6 +55,35 @@ from fleet_rlm.rlm import TurnTelemetry, build_program, default_agent_adapter
 from fleet_rlm.rlm.program import (
     _SUBMISSION_GUIDANCE,
 )
+from fleet_rlm.sandbox.daytona import (
+    ClientTimeoutError,
+    DaytonaError,
+    NotSupportedError,
+    SandboxCleanupError,
+    SandboxStartupError,
+    StaleImageError,
+    allocate_session_sandbox,
+    delete_pending_sandbox,
+    delete_sandbox_by_id,
+    ephemeral_sandbox,
+    make_daytona_client,
+    prepare_sandbox,
+    retire_session_sandbox,
+    reusable_session_sandbox,
+    sandbox_cleanup_failed,
+)
+from fleet_rlm.sandbox.files import (
+    ArtifactScanLimit,
+    ArtifactSizeMismatch,
+    download_workspace_file,
+    list_new_artifacts,
+    list_workspace_files,
+    read_browsable_workspace_file,
+    reconcile_managed_workspace,
+    stage_workspace_bytes,
+    verify_staged_files,
+)
+from fleet_rlm.sandbox.interpreter import make_interpreter_factory
 from fleet_rlm.skills import SkillRegistry, route, select_skills, select_skills_async
 from fleet_rlm.tools import (
     PythonExecCompletedEvent,
@@ -86,17 +97,6 @@ from fleet_rlm.tracing import redact_data_uris as _redact_data_uris
 from fleet_rlm.turn import runner as turn_execution
 from fleet_rlm.turn import workspace as turn_workspace
 from fleet_rlm.ui_stream import UiStream
-from fleet_rlm.workspace_files import (
-    ArtifactScanLimit,
-    ArtifactSizeMismatch,
-    download_workspace_file,
-    list_new_artifacts,
-    list_workspace_files,
-    read_browsable_workspace_file,
-    reconcile_managed_workspace,
-    stage_workspace_bytes,
-    verify_staged_files,
-)
 
 TINY_PNG = (
     "data:image/png;base64,"
@@ -1347,8 +1347,8 @@ async def test_unknown_worker_cleanup_fails_closed(settings, tmp_path, monkeypat
 async def test_a_workspace_module_cannot_replace_fleets_own(tmp_path, monkeypatch, settings):
     """A json.py beside the user's files used to break every script and cell in the sandbox."""
     sandbox = LocalSandbox(tmp_path)
-    monkeypatch.setattr("fleet_rlm.interpreter.WORKSPACE", str(tmp_path))
-    monkeypatch.setattr("fleet_rlm.interpreter.ARTIFACTS", str(tmp_path / "artifacts"))
+    monkeypatch.setattr("fleet_rlm.sandbox.daytona.WORKSPACE", str(tmp_path))
+    monkeypatch.setattr("fleet_rlm.sandbox.daytona.ARTIFACTS", str(tmp_path / "artifacts"))
     (tmp_path / "artifacts").mkdir()
     report = tmp_path / "artifacts" / "report.txt"
     report.write_bytes(b"done")
@@ -1380,7 +1380,7 @@ async def test_workspace_staging_manifest_and_reuse_restore_only_changed_files(
     tmp_path, monkeypatch
 ):
     sandbox = LocalSandbox(tmp_path)
-    monkeypatch.setattr("fleet_rlm.interpreter.WORKSPACE", str(tmp_path))
+    monkeypatch.setattr("fleet_rlm.sandbox.daytona.WORKSPACE", str(tmp_path))
     monkeypatch.setattr(turn_workspace, "WORKSPACE", str(tmp_path))
     inputs = {"z.txt": b"keep", "b.txt": b"missing", "a.txt": b"original"}
     manifest = await stage_workspace_bytes(sandbox, inputs, timeout=10)
@@ -1761,7 +1761,7 @@ async def test_retire_session_sandbox_skips_deleting_and_guards_live_failures(tm
 
 
 def _probe_runner(tmp_path: Path, mismatch: str | None = None, *, reuse: bool = False):
-    """Run guest/prepare_workspace.py against tmp_path, optionally simulating a stale runtime."""
+    """Run the prepare_workspace job against tmp_path, optionally simulating a stale runtime."""
     setup = {
         None: "",
         "missing": "importlib.metadata.version = lambda pkg: _missing(pkg)",
@@ -1781,8 +1781,9 @@ def _probe_runner(tmp_path: Path, mismatch: str | None = None, *, reuse: bool = 
     async def run_guest(*, argv, timeout, execution_timeout):
         assert argv[:3] == ["python", "-I", "-c"]
         folders = [] if reuse else ["/workspace/files", "/workspace/artifacts"]
-        assert argv[6:] == folders
-        guest_args = [*argv[4:6], *(str(tmp_path / Path(folder).name) for folder in folders)]
+        assert argv[4] == "prepare_workspace"
+        assert argv[7:] == folders
+        guest_args = [*argv[4:7], *(str(tmp_path / Path(folder).name) for folder in folders)]
         if mismatch is None:
             command = [sys.executable, "-I", "-c", argv[3], *guest_args]
         else:
@@ -1826,7 +1827,7 @@ async def test_prepare_sandbox_rejects_stale_runtime_and_cleans_up(settings, tmp
 
 
 async def test_prepare_sandbox_accepts_python_314_and_creates_workspace_dirs(tmp_path):
-    ast.parse(guest_script("prepare_workspace"), feature_version=(3, 13))
+    ast.parse(guest_script("ops"), feature_version=(3, 13))
     sandbox = LocalSandbox(tmp_path)
     sandbox.process = SimpleNamespace(run=_probe_runner(tmp_path))
 
@@ -2092,8 +2093,8 @@ async def test_artifact_scan_budgets_include_unchanged_files_and_skipped_entries
     (nested / "unchanged.txt").write_bytes(b"old")
     (nested / "changed.txt").write_bytes(b"new")
     (root / "link").symlink_to(nested, target_is_directory=True)
-    monkeypatch.setattr("fleet_rlm.interpreter.WORKSPACE", str(tmp_path))
-    monkeypatch.setattr("fleet_rlm.interpreter.ARTIFACTS", str(root))
+    monkeypatch.setattr("fleet_rlm.sandbox.daytona.WORKSPACE", str(tmp_path))
+    monkeypatch.setattr("fleet_rlm.sandbox.daytona.ARTIFACTS", str(root))
     known = {"artifacts/nested/unchanged.txt": (hashlib.sha256(b"old").hexdigest(), 3)}
 
     settings = settings.model_copy(

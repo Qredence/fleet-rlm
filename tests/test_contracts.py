@@ -24,10 +24,10 @@ from fleet_rlm import api, memory, resources, rlm, skills, tools, ui_stream
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.evals import judge
-from fleet_rlm.interpreter import make_interpreter_factory
 from fleet_rlm.optimize.cases import AgentCases
 from fleet_rlm.resources import PACKAGE_ROOT
 from fleet_rlm.rlm import build_program, scoped_program
+from fleet_rlm.sandbox.interpreter import make_interpreter_factory
 from fleet_rlm.turn.project_files import ProjectFiles
 from fleet_rlm.turn.workspace import session_tools
 
@@ -433,10 +433,10 @@ def test_public_rlm_and_scoped_program_contract(settings):
 
 def test_sandbox_scripts_need_only_the_standard_library():
     """They run on the image's Python, where Fleet and most of its dependencies are missing."""
-    scripts = sorted((resources.PACKAGE_ROOT / "guest").glob("*.py"))
+    scripts = sorted((resources.PACKAGE_ROOT / "sandbox").glob("guest_*.py"))
     assert scripts
     for script in scripts:
-        code = resources.guest_script(script.stem)
+        code = resources.guest_script(script.stem.removeprefix("guest_"))
         for node in ast.walk(ast.parse(code)):
             names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else []
             if isinstance(node, ast.ImportFrom):
@@ -542,7 +542,7 @@ FORBIDDEN = {
 # Imports -> the only sources that may have them.
 ONLY = {
     ("fleet_rlm.api",): ("api", "cli.py"),
-    ("daytona",): ("interpreter",),
+    ("daytona",): ("sandbox",),
     ("fastapi",): ("api",),
     ("boto3", "botocore"): ("storage.py",),
 }

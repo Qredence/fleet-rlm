@@ -21,11 +21,13 @@ from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr
 
 from fleet_rlm import db as repo
-from fleet_rlm import interpreter, llm, workspace_files
+from fleet_rlm import llm
 from fleet_rlm import memory as memories_api
 from fleet_rlm.api import application as api
 from fleet_rlm.config import Settings
 from fleet_rlm.db import SessionFactory, create_db
+from fleet_rlm.sandbox import daytona as daytona_host
+from fleet_rlm.sandbox import files as sandbox_files
 from fleet_rlm.skills import SkillRegistry
 from fleet_rlm.turn import workspace as turn_workspace
 
@@ -267,13 +269,13 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(api, "Settings", lambda: settings)
     monkeypatch.setattr(api, "make_daytona_client", daytona_client)
     monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
-    monkeypatch.setattr(interpreter.sandbox, "prepare_sandbox", AsyncMock())
+    monkeypatch.setattr(daytona_host, "prepare_sandbox", AsyncMock())
     monkeypatch.setattr(turn_workspace, "reset_managed_workspace", AsyncMock())
     monkeypatch.setattr(
         turn_workspace, "reconcile_managed_workspace", AsyncMock(return_value=set())
     )
     monkeypatch.setattr(turn_workspace, "verify_staged_files", AsyncMock())
-    monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
+    monkeypatch.setattr(sandbox_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
     monkeypatch.setattr(llm, "settings_lm", lambda *_args, **_kwargs: model)
     monkeypatch.setattr(repo, "create_db", lambda _settings: (engine, store))
     monkeypatch.setattr(repo, "check_schema_revision", AsyncMock())

@@ -132,11 +132,7 @@ def image_context(root: Path) -> Path:
 
 
 async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None]) -> None:
-    from fleet_rlm.interpreter import (
-        NotFoundError,
-        ephemeral_sandbox,
-        make_daytona_client,
-    )
+    from fleet_rlm.sandbox.daytona import NotFoundError, ephemeral_sandbox, make_daytona_client
 
     async with make_daytona_client(settings) as daytona:
         images = daytona.v2.images

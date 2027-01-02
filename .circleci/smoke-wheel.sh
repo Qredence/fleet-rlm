@@ -73,7 +73,7 @@ assert scripts and all(web.get(script).status_code == 200 for script in scripts)
 assert web.get("/missing").status_code == 404
 assert alembic_config_path() == package / "alembic.ini"
 assert (package / "py.typed").is_file()
-assert guest_script("worker")
+assert guest_script("worker") and guest_script("ops")
 assert (cli.image_context(Path("image-context")) / cli.IMAGE_DOCKERFILE).is_file()
 assert (Path("image-context") / "backend/snapshot/requirements.lock").is_file()
 assert (Path("image-context") / "backend/skills/xlsx/SKILL.md").is_file()

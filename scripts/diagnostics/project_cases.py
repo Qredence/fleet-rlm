@@ -34,8 +34,7 @@ def cases():
             files.append((source, "amount\n1\n2\n"))
         if key == "noisy":
             files.extend(
-                (f"notes/archive-willow-{i:02}.csv", f"amount\n{100 + i}\n")
-                for i in range(24)
+                (f"notes/archive-willow-{i:02}.csv", f"amount\n{100 + i}\n") for i in range(24)
             )
             files.append(("results/willow_draft.txt", "Unofficial draft 900 EUR"))
         if key == "clutter":
@@ -48,12 +47,10 @@ def cases():
             task += " Reopen the original once and verify with a second method."
         if key == "multi":
             task += (
-                " Include all four current regional originals."
-                " Exclude the superseded aggregate."
+                " Include all four current regional originals. Exclude the superseded aggregate."
             )
             files.extend(
-                (f"sources/region-{i}.csv", f"amount\n{n}\n")
-                for i, n in enumerate(amounts)
+                (f"sources/region-{i}.csv", f"amount\n{n}\n") for i, n in enumerate(amounts)
             )
         else:
             body = "amount\n" + "".join(f"{n}\n" for n in amounts)
@@ -66,9 +63,7 @@ def cases():
                 "id": key,
                 "task": task,
                 "publications": files,
-                "memories": ["An earlier estimate was 99 USD."]
-                if key == "memory"
-                else [],
+                "memories": ["An earlier estimate was 99 USD."] if key == "memory" else [],
                 "split": "holdout" if key in {"clutter", "multi"} else "development",
             },
         )
@@ -76,14 +71,8 @@ def cases():
 
 def truth(case):
     files = case["publications"]
-    sources = (
-        list(range(len(files) - 3, len(files) + 1))
-        if case["id"] == "multi"
-        else [len(files)]
-    )
-    rows = [
-        row for rev in sources for row in csv.DictReader(files[rev - 1][1].splitlines())
-    ]
+    sources = list(range(len(files) - 3, len(files) + 1)) if case["id"] == "multi" else [len(files)]
+    rows = [row for rev in sources for row in csv.DictReader(files[rev - 1][1].splitlines())]
     report, *unit = files[1][1].split()
     report_unit = unit[0] if unit else None
     original_unit = rows[0].get("currency")
@@ -104,11 +93,7 @@ def truth(case):
 def score(case, review):
     """Use reviewer annotations, never ask the agent to output this schema."""
     expected = truth(case)
-    failed = [
-        key
-        for key, value in expected.items()
-        if key not in review or review[key] != value
-    ]
+    failed = [key for key, value in expected.items() if key not in review or review[key] != value]
     for key in ("fresh_calculation", "supported_attribution", "complete"):
         if review.get(key) is not True:
             failed.append(key)
@@ -129,11 +114,7 @@ def score(case, review):
         k
         for k, v in limits.items()
         if type(review.get(k)) is not int
-        or not (
-            int(k in {"calls", "actions", "input_tokens", "decisions"})
-            <= review[k]
-            <= v
-        )
+        or not (int(k in {"calls", "actions", "input_tokens", "decisions"}) <= review[k] <= v)
     ]
     return {
         "grounding_failures": failed,
@@ -146,17 +127,13 @@ if __name__ == "__main__":
     parser.add_argument(
         "--review", type=Path, help="JSONL of reviewed answers with case identifiers"
     )
-    parser.add_argument(
-        "--case", choices=dict(cases()), help="Show setup only, without labels"
-    )
+    parser.add_argument("--case", choices=dict(cases()), help="Show setup only, without labels")
     args = parser.parse_args()
     fixtures = dict(cases())
     if args.review:
         for line in args.review.read_text().splitlines():
             row = json.loads(line)
-            print(
-                json.dumps({"case": row["case"], **score(fixtures[row["case"]], row)})
-            )
+            print(json.dumps({"case": row["case"], **score(fixtures[row["case"]], row)}))
     elif args.case:
         print(json.dumps(fixtures[args.case]))
     else:

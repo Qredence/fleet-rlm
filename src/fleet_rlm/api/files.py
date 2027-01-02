@@ -27,16 +27,17 @@ from fleet_rlm.api.stored_files import (
     workspace_file,
 )
 from fleet_rlm.db.projects import MAX_EDIT_BYTES, lock_member
-from fleet_rlm.interpreter import AsyncSandbox, DaytonaError, get_running_sandbox
 from fleet_rlm.model_access import effective_settings
 from fleet_rlm.runtime import Runtime
-from fleet_rlm.workspace_files import (
+from fleet_rlm.sandbox.daytona import AsyncSandbox, DaytonaError, get_running_sandbox
+from fleet_rlm.sandbox.files import (
     WorkspaceBrowseLimit,
     list_workspace_files,
     read_browsable_workspace_file,
+    safe_component,
+    valid_file_path,
 )
-from fleet_rlm.workspace_files.objects import store_file
-from fleet_rlm.workspace_files.paths import safe_component, valid_file_path
+from fleet_rlm.turn.objects import store_file
 
 router = APIRouter(prefix="/sessions/{session_id}", tags=["files"])
 

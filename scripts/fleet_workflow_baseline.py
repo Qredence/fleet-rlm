@@ -52,16 +52,12 @@ async def evaluate(
     tracker = MlflowClient()
     headers = {}
     if settings.api_bearer_token:
-        headers["Authorization"] = (
-            f"Bearer {settings.api_bearer_token.get_secret_value()}"
-        )
+        headers["Authorization"] = f"Bearer {settings.api_bearer_token.get_secret_value()}"
     await asyncio.to_thread(output.mkdir, parents=True, exist_ok=True)
     cases = {case.id: case for case in CASES}
     tasks = {}
     skill_cases = (
-        bundled_cases(vision_fallback="chart-png-fallback" in requested_cases)
-        if bundled
-        else []
+        bundled_cases(vision_fallback="chart-png-fallback" in requested_cases) if bundled else []
     )
     if catalog:
         from catalog_skill_cases import catalog_cases
@@ -74,9 +70,7 @@ async def evaluate(
         if unknown := set(requested_cases) - known_cases:
             raise ValueError(f"Unknown bundled cases: {sorted(unknown)}")
     else:
-        tasks = {
-            case.id: workspace_trace_task(tracker, case.source_trace) for case in CASES
-        }
+        tasks = {case.id: workspace_trace_task(tracker, case.source_trace) for case in CASES}
         tasks["birch-invalid"] = tasks["birch-valid"].replace("C = 13.", "C = 13.5.")
     run_tag = uuid4().hex[:6]
     rows = (
@@ -103,16 +97,12 @@ async def evaluate(
 
         merged_workbook = False
         if bundled:
-            published = {
-                item["name"] for item in (await call("GET", "/api/skills")).json()
-            }
-            merged_workbook = (
-                "xlsx" in published and "spreadsheet-audit" not in published
-            )
+            published = {item["name"] for item in (await call("GET", "/api/skills")).json()}
+            merged_workbook = "xlsx" in published and "spreadsheet-audit" not in published
 
-        project_id = (
-            await call("POST", "/api/projects", json={"name": f"Eval {run_tag}"})
-        ).json()["id"]
+        project_id = (await call("POST", "/api/projects", json={"name": f"Eval {run_tag}"})).json()[
+            "id"
+        ]
 
         async def new(label, *, target_project_id=project_id):
             response = await call(
@@ -131,20 +121,14 @@ async def evaluate(
             payload = chat_payload(prompt)
             if pins or skill:
                 payload["pinned_skills"] = list(pins) if pins else [skill]
-            result = await call(
-                "POST", f"/api/sessions/{session_id}/chat", json=payload
-            )
+            result = await call("POST", f"/api/sessions/{session_id}/chat", json=payload)
             if "[DONE]" not in result.text:
                 raise RuntimeError("Fleet stream did not terminate")
             frames = chat_frames(result.text)
-            errors = [
-                frame.get("errorText") for frame in frames if frame["type"] == "error"
-            ]
+            errors = [frame.get("errorText") for frame in frames if frame["type"] == "error"]
             if errors:
                 raise RuntimeError(f"Fleet stream failed: {errors!r}")
-            messages = (
-                await call("GET", f"/api/sessions/{session_id}/messages")
-            ).json()
+            messages = (await call("GET", f"/api/sessions/{session_id}/messages")).json()
             message = messages[-1]
             answer = message_text(message)
             if message["role"] != "assistant" or not answer:
@@ -176,15 +160,13 @@ async def evaluate(
                     for frame in frames
                 ),
                 "python": sum(
-                    frame.get("toolName") == "python_exec"
-                    and frame["type"] == "tool-input-start"
+                    frame.get("toolName") == "python_exec" and frame["type"] == "tool-input-start"
                     for frame in frames
                 ),
                 "web_calls": [
                     frame["data"]
                     for frame in frames
-                    if frame["type"] == "data-web-call"
-                    and frame["data"]["outcome"] != "running"
+                    if frame["type"] == "data-web-call" and frame["data"]["outcome"] != "running"
                 ],
                 "active_skills": [
                     item["name"]
@@ -195,25 +177,17 @@ async def evaluate(
             }
 
         def record(case, repeat, row, expected, *, passed=None):
-            rows[:] = [
-                item
-                for item in rows
-                if (item["id"], item.get("repeat")) != (case, repeat)
-            ]
+            rows[:] = [item for item in rows if (item["id"], item.get("repeat")) != (case, repeat)]
             rows.append(
                 {
                     "id": case,
                     "repeat": repeat,
                     "expected": expected,
-                    "passed": answer_passes(row["answer"], expected)
-                    if passed is None
-                    else passed,
+                    "passed": answer_passes(row["answer"], expected) if passed is None else passed,
                     **row,
                 }
             )
-            (output / "workflow-progress.json").write_text(
-                json.dumps(rows, indent=2) + "\n"
-            )
+            (output / "workflow-progress.json").write_text(json.dumps(rows, indent=2) + "\n")
 
         @asynccontextmanager
         async def test_session(label):
@@ -248,15 +222,11 @@ async def evaluate(
                     names = {"spreadsheet-audit": "xlsx"} if merged_workbook else {}
                     if merged_formats and case.filename.endswith(".pdf"):
                         names["document-extraction"] = "pdf"
-                    expected_skills = tuple(
-                        names.get(name, name) for name in case.skills
-                    )
+                    expected_skills = tuple(names.get(name, name) for name in case.skills)
                 row = await turn(
                     session_id,
                     case.prompt,
-                    pins=()
-                    if unpinned or catalog or case.automatic
-                    else expected_skills,
+                    pins=() if unpinned or catalog or case.automatic else expected_skills,
                 )
                 routed = set(row["active_skills"]) == set(expected_skills)
                 row["expected_skills"] = list(expected_skills)
@@ -290,12 +260,8 @@ async def evaluate(
                         passed &= row["failed_image_query"]
                     if case.id == "recursive-artifacts":
                         merged, _ = await fetch_artifact(session_id, case.artifact)
-                        north, _ = await fetch_artifact(
-                            session_id, "artifacts/north.txt"
-                        )
-                        south, _ = await fetch_artifact(
-                            session_id, "artifacts/south.txt"
-                        )
+                        north, _ = await fetch_artifact(session_id, "artifacts/north.txt")
+                        south, _ = await fetch_artifact(session_id, "artifacts/south.txt")
                         passed &= (
                             row["child_runs"] >= 2
                             and json.loads(merged) == case.expected
@@ -315,22 +281,16 @@ async def evaluate(
                 if case.id in {"web-direct", "web-lookup"}:
                     from catalog_skill_cases import cited_open
 
-                    passed &= cited_open(
-                        row, "http/3" if case.id == "web-direct" else "9114"
-                    )
+                    passed &= cited_open(row, "http/3" if case.id == "web-direct" else "9114")
                     if case.id == "web-lookup":
-                        passed &= any(
-                            event["tool"] == "web_search" for event in row["web_calls"]
-                        )
+                        passed &= any(event["tool"] == "web_search" for event in row["web_calls"])
                         follow = await turn(
                             session_id,
                             "And which RFC specifies HTTP/2? Cite "
                             "the current published specification.",
                         )
                         follow_ok = cited_open(follow, "9113")
-                        follow["routing_passed"] = follow["active_skills"] == [
-                            "web-research"
-                        ]
+                        follow["routing_passed"] = follow["active_skills"] == ["web-research"]
                         follow["output_passed"] = follow_ok
                         record(
                             "web-followup",
@@ -341,9 +301,7 @@ async def evaluate(
                         )
                 row["output_passed"] = (
                     passed
-                    if case.expected is not None
-                    or case.artifact
-                    or case.id.startswith("web-")
+                    if case.expected is not None or case.artifact or case.id.startswith("web-")
                     else None
                 )
                 record(case.id, repeat, row, case.expected, passed=passed and routed)
@@ -390,9 +348,7 @@ async def evaluate(
                         f"receipt-audit workflow. Save it at {path} for installation.",
                         None if unpinned else "skill-creator",
                     )
-                    draft["routing_passed"] = draft["active_skills"] == [
-                        "skill-creator"
-                    ]
+                    draft["routing_passed"] = draft["active_skills"] == ["skill-creator"]
                     passed = True
                     try:
                         payload, digest = await fetch_artifact(source, path)
@@ -432,9 +388,7 @@ async def evaluate(
                                 params={"project_id": project_id},
                             )
                         ).json()
-                        passed &= (
-                            installed["name"] == name and detail["body"] == body.strip()
-                        )
+                        passed &= installed["name"] == name and detail["body"] == body.strip()
                     except (
                         ValueError,
                         KeyError,
@@ -510,13 +464,9 @@ async def evaluate(
                 ),
             )
             for _ in range(15):
-                candidates = (
-                    await call("GET", "/api/memories", params={"limit": 100})
-                ).json()
+                candidates = (await call("GET", "/api/memories", params={"limit": 100})).json()
                 match = [
-                    m
-                    for m in candidates
-                    if token in m["content"] and m["project_id"] == project_id
+                    m for m in candidates if token in m["content"] and m["project_id"] == project_id
                 ]
                 if len(match) == 1:
                     break
@@ -537,9 +487,7 @@ async def evaluate(
                 )
             ).json()["id"]
             before = await turn(
-                await new(
-                    f"{repeat} memory-pending", target_project_id=other_project_id
-                ),
+                await new(f"{repeat} memory-pending", target_project_id=other_project_id),
                 prompt,
             )
             record("memory-pending", repeat, before, "NO SAVED HANDOFF FORMAT")
@@ -556,9 +504,7 @@ async def evaluate(
                 )
             ).json()
             after = await turn(
-                await new(
-                    f"{repeat} memory-approved", target_project_id=other_project_id
-                ),
+                await new(f"{repeat} memory-approved", target_project_id=other_project_id),
                 prompt,
             )
             expected = f"{token} | Avery | READY"
@@ -595,9 +541,7 @@ async def evaluate(
             file_path = "artifacts/session-state-witness.txt"
             witness = await call("GET", f"/api/sessions/{source}/files/{file_path}")
             if witness.content != b"FENNEL-9721-GRAY\n":
-                raise RuntimeError(
-                    "Source artifact bytes differed from the independent fixture"
-                )
+                raise RuntimeError("Source artifact bytes differed from the independent fixture")
             row = await turn(source, tasks["history"])
             record("history", repeat, row, cases["history"].answer)
             isolation = await new(f"{repeat} isolation")
@@ -645,15 +589,11 @@ async def evaluate(
                     "harbor-evidence.md",
                 ),
             ]
-            sessions = (
-                await call("GET", "/api/sessions", params={"limit": 100})
-            ).json()
+            sessions = (await call("GET", "/api/sessions", params={"limit": 100})).json()
             for case, title, trace, path, size, facts, artifact in specs:
                 session = next(item for item in sessions if item["title"] == title)
                 # Reuse the original live fixtures. The answer and artifacts are revalidated.
-                files = (
-                    await call("GET", f"/api/sessions/{session['id']}/files")
-                ).json()
+                files = (await call("GET", f"/api/sessions/{session['id']}/files")).json()
                 original = next(item for item in files if item["path"] == path)
                 if original["size_bytes"] != size:
                     raise RuntimeError(f"Unexpected {case} fixture length")
@@ -664,13 +604,9 @@ async def evaluate(
                     raise RuntimeError(f"{case} fixture hash changed")
                 task = workspace_trace_task(tracker, trace)
                 row = await turn(session["id"], task)
-                files = (
-                    await call("GET", f"/api/sessions/{session['id']}/files")
-                ).json()
+                files = (await call("GET", f"/api/sessions/{session['id']}/files")).json()
                 matches = [
-                    file
-                    for file in files
-                    if artifact in file["path"] and file["size_bytes"] > 0
+                    file for file in files if artifact in file["path"] and file["size_bytes"] > 0
                 ]
                 record(
                     case,
@@ -678,9 +614,7 @@ async def evaluate(
                     row,
                     list(facts),
                     passed=bool(matches)
-                    and all(
-                        fact.casefold() in row["answer"].casefold() for fact in facts
-                    ),
+                    and all(fact.casefold() in row["answer"].casefold() for fact in facts),
                 )
 
         async def run_group(label, action):
@@ -688,9 +622,7 @@ async def evaluate(
                 await action()
             except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as error:
                 rows.append({"id": label, "passed": None, "error": str(error)})
-                (output / "workflow-progress.json").write_text(
-                    json.dumps(rows, indent=2) + "\n"
-                )
+                (output / "workflow-progress.json").write_text(json.dumps(rows, indent=2) + "\n")
 
         async def lane(repeat):
             if bundled:
@@ -715,10 +647,7 @@ async def evaluate(
                 ):
                     await run_group(f"skill-creator-{repeat}", lambda: creator(repeat))
                 return
-            if (
-                not {("memory-pending", repeat), ("memory-approved", repeat)}
-                <= completed
-            ):
+            if not {("memory-pending", repeat), ("memory-approved", repeat)} <= completed:
                 await run_group(f"memory-{repeat}", lambda: memory(repeat))
             if not {("history", repeat), ("isolation", repeat)} <= completed:
                 await run_group(f"history-{repeat}", lambda: history(repeat))
@@ -741,9 +670,7 @@ async def evaluate(
                     lambda case=case, skill=skill: simple(case, repeat, skill),
                 )
 
-        run_name = (
-            "fleet-live-bundled-skills" if bundled else "fleet-live-workflow-baseline"
-        )
+        run_name = "fleet-live-bundled-skills" if bundled else "fleet-live-workflow-baseline"
         with mlflow.start_run(run_name=run_name) as run:
             # Capture the original long-file sessions before the short cases fill the sidebar.
             jobs = (
@@ -756,9 +683,7 @@ async def evaluate(
             for attempt in range(4 if bundled else 1):
                 if attempt:
                     await asyncio.sleep(2)
-                unresolved = [
-                    row for row in rows if "start_ms" in row and not row.get("trace_id")
-                ]
+                unresolved = [row for row in rows if "start_ms" in row and not row.get("trace_id")]
                 if not unresolved:
                     break
                 candidates = tracker.search_traces(
@@ -780,9 +705,7 @@ async def evaluate(
                             continue
                         matches.append((trace, root))
                     if matches:
-                        trace, root = min(
-                            matches, key=lambda match: match[0].info.request_time
-                        )
+                        trace, root = min(matches, key=lambda match: match[0].info.request_time)
                         used.add(trace.info.trace_id)
                         row["trace_id"] = trace.info.trace_id
                         tokens, row["model_calls"] = workspace_trace_usage(trace, root)
@@ -854,9 +777,7 @@ def main():
         action="store_true",
         help="Run bundled execution fixtures without requesting explicit pins.",
     )
-    parser.add_argument(
-        "--case", action="append", default=[], help="Select a bundled Skill case."
-    )
+    parser.add_argument("--case", action="append", default=[], help="Select a bundled Skill case.")
     parser.add_argument(
         "--resume", type=Path, help="Keep scored results and retry missing executions."
     )
@@ -869,9 +790,7 @@ def main():
 
         if args.resume:
             parser.error("--resume is supported by the existing workflow suites")
-        passed = asyncio.run(
-            run_daytona_migration(args.url, args.output_dir, args.repeats)
-        )
+        passed = asyncio.run(run_daytona_migration(args.url, args.output_dir, args.repeats))
         if not passed:
             raise SystemExit(1)
         return

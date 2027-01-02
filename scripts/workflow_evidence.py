@@ -32,12 +32,8 @@ CASES = (
         "tr-8c181126bc3f93609543d2e6aa1d9c6d",
         "TAMARACK-62415 | Avery | READY",
     ),
-    Case(
-        "birch-valid", "birch", "tr-76ad2a407524d34dbc89fa97198145af", "BIRCH-8062:73"
-    ),
-    Case(
-        "birch-invalid", "birch", "tr-76ad2a407524d34dbc89fa97198145af", "BIRCH INVALID"
-    ),
+    Case("birch-valid", "birch", "tr-76ad2a407524d34dbc89fa97198145af", "BIRCH-8062:73"),
+    Case("birch-invalid", "birch", "tr-76ad2a407524d34dbc89fa97198145af", "BIRCH INVALID"),
     Case(
         "quartz-valid",
         "quartz",
@@ -99,12 +95,8 @@ def answer_passes(answer: str, expected: str | None) -> bool:
     return (
         bool(re.search(WRITING_FACTS[0], answer, re.IGNORECASE))
         and bool(re.search(WRITING_FACTS[1], answer, re.IGNORECASE))
-        and any(
-            re.search(pattern, answer, re.IGNORECASE) for pattern in WRITING_FACTS[2:]
-        )
-        and not re.sub(
-            r"[\s,.!?;]+|\b(?:but|and|while)\b", "", remaining, flags=re.IGNORECASE
-        )
+        and any(re.search(pattern, answer, re.IGNORECASE) for pattern in WRITING_FACTS[2:])
+        and not re.sub(r"[\s,.!?;]+|\b(?:but|and|while)\b", "", remaining, flags=re.IGNORECASE)
     )
 
 
@@ -119,9 +111,7 @@ def workspace_trace_root(trace: Trace) -> Span | None:
                 and span.attributes.get("fleet.depth") == 0
                 and span.attributes.get("fleet.run_id") == run_id
             )
-            or (
-                span.parent_id is None and span.name in {"RLM.forward", "fleet.rlm.run"}
-            )
+            or (span.parent_id is None and span.name in {"RLM.forward", "fleet.rlm.run"})
         ),
         None,
     )
@@ -131,20 +121,14 @@ def workspace_trace_forward(trace: Trace, root: Span) -> Span | None:
     if root.name == "RLM.forward":
         return root
     return next(
-        (
-            s
-            for s in trace.data.spans
-            if s.parent_id == root.span_id and s.name == "RLM.forward"
-        ),
+        (s for s in trace.data.spans if s.parent_id == root.span_id and s.name == "RLM.forward"),
         None,
     )
 
 
 def workspace_trace_usage(trace: Trace, root: Span) -> tuple[dict | None, int]:
     if root.parent_id is None:
-        return trace.info.token_usage, sum(
-            s.name == "LM.__call__" for s in trace.data.spans
-        )
+        return trace.info.token_usage, sum(s.name == "LM.__call__" for s in trace.data.spans)
 
     children = defaultdict(list)
     for span in trace.data.spans:
@@ -157,11 +141,7 @@ def workspace_trace_usage(trace: Trace, root: Span) -> tuple[dict | None, int]:
         pending.extend(children[span.span_id])
 
     forward = workspace_trace_forward(trace, root)
-    usage = (
-        forward.attributes.get("mlflow.chat.tokenUsage")
-        if forward is not None
-        else None
-    )
+    usage = forward.attributes.get("mlflow.chat.tokenUsage") if forward is not None else None
     return usage, model_calls
 
 
