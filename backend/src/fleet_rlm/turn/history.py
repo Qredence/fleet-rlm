@@ -49,7 +49,9 @@ def visible(project: UUID, current: UUID):
     )
 
 
-async def threads(db: AsyncSession, project: UUID, current: UUID, cursor: str) -> dict:
+async def threads(
+    db: AsyncSession, project: UUID, current: UUID, cursor: str, secrets: tuple[str, ...]
+) -> dict:
     q = (
         select(Session.id, Session.title, func.count(Run.id), func.max(Run.finished_at))
         .join(Run)
@@ -64,7 +66,7 @@ async def threads(db: AsyncSession, project: UUID, current: UUID, cursor: str) -
         "items": [
             {
                 "thread_id": str(i),
-                "title": title,
+                "title": scrub_secrets(title, secrets),
                 "turns": count,
                 "last_completed": date.isoformat() if date else None,
             }

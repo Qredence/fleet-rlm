@@ -23,7 +23,10 @@ function fakeChat() {
     status: 'ready' as string,
     error: undefined as Error | undefined,
     stop: vi.fn(async () => {}),
-    resumeStream: vi.fn(async () => {}),
+    // A run that is still going streams its reply.
+    resumeStream: vi.fn(async () => {
+      chat.messages = [...chat.messages, { id: 'reply', role: 'assistant', parts: [] }]
+    }),
     sendMessage: vi.fn(() => {
       chat.status = 'submitted'
       return new Promise<void>((resolve, reject) => {
@@ -40,10 +43,11 @@ const history: FleetMessage[] = [{ id: 'm1', role: 'user', parts: [{ type: 'text
 function renderChat(
   initialMessages: FleetMessage[] | null = history,
   onStopped = vi.fn(),
-  recover?: () => void,
+  reload?: () => void,
 ) {
   const recentStops = { current: new Map<string, number>() }
-  const view = renderHook(() => useSessionChat({ id: 's1', token: 'secret', recover, initialMessages, recentStops, onAccepted: vi.fn(), onComplete: vi.fn(), onStopped }))
+  const running = !!reload
+  const view = renderHook(() => useSessionChat({ id: 's1', token: 'secret', running, reload: reload ?? (() => {}), initialMessages, recentStops, onAccepted: vi.fn(), onComplete: vi.fn(), onStopped }))
   return { ...view, recentStops, onStopped }
 }
 
@@ -59,7 +63,10 @@ describe('useSessionChat', () => {
     vi.stubGlobal('fetch', fetch)
   })
 
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
 
   const options = () => stream.createStreamingChat.mock.calls[0][0] as ChatOptions
   const cancelled = () => fetch.mock.calls.filter(([path]) => String(path).endsWith('/cancel')).map(([path]) => path)
@@ -233,6 +240,101 @@ describe('useSessionChat', () => {
     act(() => options().onRequestAccepted!())
 
     expect(onStart).toHaveBeenCalledOnce()
+  })
+
+  it('leaves a later Stop alone when an earlier cancel fails late', async () => {
+    const { result } = renderChat()
+    let refuse!: (error: Error) => void
+    fetch.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject }))
+    await startTurn(result)
+    act(() => options().onRun!('run-1'))
+    await act(async () => result.current.stop())
+    await act(async () => current.finish())
+
+    act(() => {
+      void result.current.send('Again', [], vi.fn())
+    })
+    await waitFor(() => expect(current.chat.sendMessage).toHaveBeenCalledTimes(2))
+    act(() => result.current.stop())
+    await act(async () => refuse(new Error('Stop failed.')))
+
+    expect(result.current.stopping).toBe(true)
+    expect(result.current.sendError).toBe('')
+  })
+
+  it('follows the run again when its connection drops', async () => {
+    vi.useFakeTimers()
+    const { result } = renderChat()
+    act(() => {
+      void result.current.send('Hello', [], vi.fn())
+    })
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    act(() => {
+      options().onRun!('run-1')
+      options().onRequestAccepted!()
+    })
+    current.chat.resumeStream.mockImplementationOnce(async () => {
+      current.chat.error = undefined
+      current.chat.messages = [{ id: 'run-1', role: 'assistant', parts: [] }]
+      result.current.setSnapshot({ messages: current.chat.messages, status: 'ready', error: undefined })
+    })
+    await act(async () => {
+      current.chat.error = new TypeError('network error')
+      result.current.setSnapshot({ messages: history, status: 'error', error: current.chat.error })
+      current.finish()
+    })
+    // Stop stays available while the connection is away.
+    expect(result.current.active).toBe(true)
+    expect(result.current.error).toBeUndefined()
+    expect(current.chat.resumeStream).not.toHaveBeenCalled()
+
+    await act(() => vi.advanceTimersByTimeAsync(500))
+
+    expect(current.chat.resumeStream).toHaveBeenCalledOnce()
+    expect(result.current.active).toBe(false)
+    expect(result.current.isBusy()).toBe(false)
+  })
+
+  it('does not add a prompt the transcript already has', async () => {
+    const saved: FleetMessage[] = [{ id: 'run-1:user', role: 'user', parts: [{ type: 'text', text: 'Still going' }] }]
+    fetch.mockResolvedValue(Response.json({ run_id: 'run-1', prompt: 'Still going' }))
+    renderChat(saved, vi.fn(), vi.fn())
+
+    await waitFor(() => expect(current.chat.resumeStream).toHaveBeenCalledOnce())
+    expect(options().messages).toBe(saved)
+  })
+
+  it('reloads the transcript once when the run ended before it could attach', async () => {
+    fetch.mockImplementation(async () => Response.json(null))
+    const reload = vi.fn()
+    const view = renderChat(history, vi.fn(), reload)
+
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    view.rerender()
+    expect(stream.createStreamingChat).not.toHaveBeenCalled()
+    expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('reloads the transcript when the stream has nothing left to send', async () => {
+    fetch.mockImplementation(async () => Response.json({ run_id: 'run-1', prompt: 'Done' }))
+    current.chat.resumeStream.mockImplementation(async () => {})
+    const reload = vi.fn()
+    renderChat(history, vi.fn(), reload)
+
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+  })
+
+  it('keeps a refused reconnect on screen instead of reloading', async () => {
+    fetch.mockImplementation(async () => Response.json({ run_id: 'run-1', prompt: 'Still going' }))
+    current.chat.resumeStream.mockImplementation(async () => {
+      current.chat.error = new Error('Fleet is not ready')
+    })
+    const reload = vi.fn()
+    renderChat(history, vi.fn(), reload)
+
+    await waitFor(() => expect(current.chat.resumeStream).toHaveBeenCalledOnce())
+    await act(async () => {})
+    expect(reload).not.toHaveBeenCalled()
   })
 
   it('ignores a recorded stop that is older than the retry window', async () => {

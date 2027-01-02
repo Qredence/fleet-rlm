@@ -10,9 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from fleet_rlm.db import projects as catalog
 from fleet_rlm.db.models import ProjectFile
-from fleet_rlm.http.stored_files import store_bytes
 from fleet_rlm.runtime import Runtime
-from fleet_rlm.workspace_files.paths import result_path as result_path
+from fleet_rlm.workspace_files.objects import store_bytes
 from fleet_rlm.workspace_files.paths import safe_component
 
 

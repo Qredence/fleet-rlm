@@ -122,7 +122,8 @@ def _being_cancelled() -> bool:
 
 
 class BackgroundTasks(Protocol):
-    def add_task(self, func: Callable, /, *args: Any) -> None: ...
+    def add_task(self, func: Callable, /, *args: Any) -> None:
+        """Run func after the response."""
 
 
 class TurnExecution:

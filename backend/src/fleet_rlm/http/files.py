@@ -25,7 +25,6 @@ from fleet_rlm.http.dependencies import (
 from fleet_rlm.http.stored_files import (
     copy_committed_file,
     read_workspace_file,
-    store_file,
     workspace_file,
 )
 from fleet_rlm.interpreter import AsyncSandbox, DaytonaError, get_running_sandbox
@@ -36,6 +35,7 @@ from fleet_rlm.workspace_files import (
     list_workspace_files,
     read_browsable_workspace_file,
 )
+from fleet_rlm.workspace_files.objects import store_file
 from fleet_rlm.workspace_files.paths import safe_component, valid_file_path
 
 router = APIRouter(prefix="/sessions/{session_id}", tags=["files"])

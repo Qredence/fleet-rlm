@@ -7,6 +7,8 @@ import type { FleetMessage } from '@/lib/messages'
 type StreamingChat = ReturnType<typeof createStreamingChat>
 /** The error text the server ends a cancelled run with. */
 const STOPPED = 'Stopped'
+/** Waits between tries to follow a run again after its connection drops. */
+const RECONNECT_DELAYS = [500, 2000, 5000]
 
 type PendingSend = {
   chat?: StreamingChat
@@ -15,9 +17,12 @@ type PendingSend = {
   onAccepted: () => void
 }
 
-export function useSessionChat({ id, token, recover, initialMessages, recentStops, onAccepted, onComplete, onStopped }: {
+export function useSessionChat({ id, token, running, reload, initialMessages, recentStops, onAccepted, onComplete, onStopped }: {
   id: string
-  recover?: () => void
+  /** The server's last word on the thread is that a run is going. */
+  running: boolean
+  /** Reads the saved transcript again. */
+  reload: () => void
   token: string
   initialMessages: FleetMessage[] | null
   recentStops: RefObject<Map<string, number>>
@@ -38,11 +43,21 @@ export function useSessionChat({ id, token, recover, initialMessages, recentStop
   const run = useRef<string | null>(null)
   const stopRequested = useRef(false)
   const [stopping, setStopping] = useState(false)
-  const callbacks = useRef({ onComplete, recover })
-  useEffect(() => { callbacks.current = { onComplete, recover } })
+  const [reconnecting, setReconnecting] = useState(false)
+  const gone = useRef(false)
+  const reloaded = useRef(false)
+  const callbacks = useRef({ onComplete, reload })
+  useEffect(() => { callbacks.current = { onComplete, reload } })
 
   const status = snapshot?.status ?? 'ready'
-  const active = preparing || status === 'submitted' || status === 'streaming'
+  const active = preparing || reconnecting || status === 'submitted' || status === 'streaming'
+
+  // A reloaded transcript replaces what a dropped chat was still showing.
+  const [shown, setShown] = useState(initialMessages)
+  if (shown !== initialMessages) {
+    setShown(initialMessages)
+    if (!stream) setSnapshot(undefined)
+  }
 
   useEffect(() => {
     streamChatRef.current = stream?.chat
@@ -60,6 +75,8 @@ export function useSessionChat({ id, token, recover, initialMessages, recentStop
       const response = await fetch(`${sessionPath(id)}/runs/${target}/cancel`, { headers: bearerHeaders(token), method: 'POST' })
       if (!response.ok) throw new Error('Stop failed. Check the run and retry.')
     } catch (failure) {
+      // A later send owns Stop now.
+      if (run.current !== target) return
       clearStop()
       setSendError(errorMessage(failure))
     }
@@ -76,6 +93,31 @@ export function useSessionChat({ id, token, recover, initialMessages, recentStop
     clearStop()
     if (chat.error?.message === STOPPED) onStoppedRef.current?.()
   }, [clearStop])
+
+  /** Follows the chat's run. A reply that adds nothing means it ended, and the transcript has it. */
+  const follow = useCallback(async (chat: StreamingChat) => {
+    const last = chat.messages.at(-1)
+    await chat.resumeStream()
+    const ended = chat.messages.at(-1) === last && (!chat.error || chat.error.message === STOPPED)
+    if (!ended || gone.current || streamChatRef.current !== chat) return
+    streamChatRef.current = undefined
+    reloaded.current = true
+    setStream(undefined)
+    setSnapshot({ messages: chat.messages, status: 'ready', error: undefined })
+    callbacks.current.reload()
+  }, [])
+
+  /** A dropped connection only detaches this viewer. The SDK reports one as a TypeError. */
+  const reconnect = useCallback(async (chat: StreamingChat) => {
+    for (const delay of RECONNECT_DELAYS) {
+      if (!run.current || !(chat.error instanceof TypeError)) break
+      setReconnecting(true)
+      await new Promise(resolve => setTimeout(resolve, delay))
+      if (gone.current) return
+      await follow(chat)
+    }
+    setReconnecting(false)
+  }, [follow])
 
   /** What every chat needs, whether it sends first or reattaches to a run. */
   const chatOptions = useCallback(() => ({
@@ -114,44 +156,56 @@ export function useSessionChat({ id, token, recover, initialMessages, recentStop
     if (run.current) void cancelRun(run.current)
   }
 
-  const shouldRecover = !!recover
   useEffect(() => {
-    if (!shouldRecover || !initialMessages || pending.current || stream) return
+    if (!running) reloaded.current = false
+    if (!running || !initialMessages || pending.current || stream) return
     const controller = new AbortController()
     const { signal } = controller
     async function attach(messages: FleetMessage[]) {
       const response = await fetch(`${sessionPath(id)}/runs/active`, { headers: bearerHeaders(token), signal, cache: 'no-store' })
       if (!response.ok) throw new Error('Could not reconnect to this run.')
       const current: { run_id: string, prompt: string } | null = await response.json()
-      if (!current || signal.aborted || pending.current) return
+      if (signal.aborted || pending.current) return
+      if (!current) {
+        // It ended after the transcript was read. One reload brings its answer.
+        if (!reloaded.current) {
+          reloaded.current = true
+          callbacks.current.reload()
+        }
+        return
+      }
       const { createStreamingChat, ChatObserver } = await import('@/lib/chat-stream')
       if (signal.aborted || pending.current) return
       run.current = current.run_id
+      // A run that is still closing can already have its prompt in the transcript.
+      const asked = current.run_id + ':user'
       const chat = createStreamingChat({
         ...chatOptions(), resumeRun: current.run_id,
-        messages: [...messages, { id: current.run_id + ':user', role: 'user', parts: [{ type: 'text', text: current.prompt }] }],
+        messages: messages.some(message => message.id === asked) ? messages
+          : [...messages, { id: asked, role: 'user', parts: [{ type: 'text', text: current.prompt }] }],
       })
+      streamChatRef.current = chat
       setStream({ chat, Observer: ChatObserver })
-      await chat.resumeStream()
+      await follow(chat)
+      await reconnect(chat)
       settle(chat)
-      if (chat.messages.at(-1)?.role === 'user' && streamChatRef.current === chat) {
-        setStream(undefined)
-        setSnapshot(undefined)
-        callbacks.current.recover?.()
-      }
     }
     void attach(initialMessages).catch(error => {
       if (!signal.aborted) setSendError(errorMessage(error))
     })
     return () => controller.abort()
-  }, [token, id, initialMessages, shouldRecover, stream, settle, chatOptions])
+  }, [token, id, initialMessages, running, stream, settle, follow, reconnect, chatOptions])
 
   // Leaving a thread only detaches. A Stop still waiting for its run id keeps the request.
-  useEffect(() => () => {
-    const request = pending.current
-    pending.current = null
-    if (stopRequested.current && !run.current) return
-    void (request?.chat ?? streamChatRef.current)?.stop()
+  useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
+      const request = pending.current
+      pending.current = null
+      if (stopRequested.current && !run.current) return
+      void (request?.chat ?? streamChatRef.current)?.stop()
+    }
   }, [])
 
   async function send(text: string, pinned: string[], onRequestAccepted: () => void, selected: string[] = [], threads: string[] = []) {
@@ -180,6 +234,7 @@ export function useSessionChat({ id, token, recover, initialMessages, recentStop
       setSnapshot({ messages: chat.messages, status: chat.status, error: chat.error })
       setPreparing(false)
       await sending
+      if (pending.current === request) await reconnect(chat)
     } catch (failure) {
       if (pending.current === request) {
         setSendError(request.chat ? errorMessage(failure) : 'Could not load chat. Your draft is still here. Try Send again.')
@@ -201,7 +256,7 @@ export function useSessionChat({ id, token, recover, initialMessages, recentStop
   return {
     messages: snapshot?.messages ?? initialMessages ?? [], status,
     // A stopped run ends with an error frame, which isn't a failure to report.
-    error: snapshot?.error?.message === STOPPED ? undefined : snapshot?.error,
+    error: reconnecting || snapshot?.error?.message === STOPPED ? undefined : snapshot?.error,
     active, preparing, stopping, waitingForStop, sendError, stream, setSnapshot, send, stop,
     isBusy: () => pending.current !== null,
   }

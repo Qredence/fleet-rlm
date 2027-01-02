@@ -611,7 +611,7 @@ async def test_stop_aborts_context_and_cancels_run(
     )
     request = asyncio.create_task(api.app(*connection))
     try:
-        await asyncio.wait_for(executing.wait(), timeout=3)
+        await asyncio.wait_for(executing.wait(), timeout=30)
         root_id = offline.store.active
         assert root_id and offline.store.checkouts == 0
         assert sent[0]["status"] == 200

@@ -12,8 +12,6 @@ from fleet_rlm import db as store
 from fleet_rlm.http.dependencies import require_session
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.storage import StorageIntegrityError, StorageObjectMissing
-from fleet_rlm.workspace_files.objects import store_bytes as store_bytes
-from fleet_rlm.workspace_files.objects import store_file as store_file
 from fleet_rlm.workspace_files.paths import valid_file_path
 
 

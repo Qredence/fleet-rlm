@@ -24,6 +24,8 @@ export function createStreamingChat({ id, token, messages, onRun, resumeRun, con
   onAccepted: () => void
   onComplete: () => void
 }) {
+  // The run this chat follows: the one it reattached to, or the one its last send started.
+  let run = resumeRun
   return new Chat<FleetMessage>({
     id,
     messages,
@@ -31,7 +33,7 @@ export function createStreamingChat({ id, token, messages, onRun, resumeRun, con
       api: chatPath(id),
       headers: bearerHeaders(token),
       resumeStreamIsReplay: true,
-      prepareReconnectToStreamRequest: () => ({ api: `${sessionPath(id)}/runs/${resumeRun}/stream` }),
+      prepareReconnectToStreamRequest: () => ({ api: `${sessionPath(id)}/runs/${run}/stream` }),
       prepareSendMessagesRequest: ({ messages: outgoing, body }) => {
         const latest = outgoing.findLast((message) => message.role === 'user')
         return {
@@ -45,7 +47,9 @@ export function createStreamingChat({ id, token, messages, onRun, resumeRun, con
         }
       },
       fetch: chatFetch(consumeRecentStop, onWaitingForStop, response => {
-        onRun?.(response.headers.get('x-fleet-run'))
+        const started = response.headers.get('x-fleet-run')
+        run = started ?? run
+        onRun?.(started)
         onRequestAccepted()
         onAccepted()
       }, stopRequested),

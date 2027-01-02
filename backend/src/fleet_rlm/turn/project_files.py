@@ -14,7 +14,9 @@ from uuid import UUID, uuid4
 import dspy
 
 from fleet_rlm.activity import Fields, Kind, RunActivity
+from fleet_rlm.config import scrub_secrets
 from fleet_rlm.db import projects as project_store
+from fleet_rlm.db.models import ProjectFile
 from fleet_rlm.interpreter import AsyncSandbox
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.turn import history
@@ -44,6 +46,7 @@ class ProjectFiles:
     activity: RunActivity | None = None
     opened: dict[UUID, dict] = field(default_factory=dict)
     staged_bytes: int = 0
+    _run_files: dict[UUID, dict] = field(default_factory=dict)
     _pages: dict[tuple, dict] = field(default_factory=dict)
     _directory: str | None = None
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -70,18 +73,9 @@ class ProjectFiles:
                     revision=entry["revision"] or 0,
                     freshness=entry["freshness"],
                 ):
-                    await verify_staged_files(
-                        self.sandbox,
-                        {entry["path"]: (entry["sha256"], entry["size_bytes"])},
-                        timeout=self.timeout,
-                    )
+                    await self._verify(entry)
                 return entry
-            if len(self.opened) >= PROJECT_OPENS_PER_TURN:
-                raise ValueError(
-                    f"This turn already opened {PROJECT_OPENS_PER_TURN} project files. "
-                    "Use verified copies. If a required input is missing, name the gap and "
-                    "ask for a narrower selection. Never infer unread values."
-                )
+            self._require_room()
             try:
                 if versions is None:
                     versions = await self._versions((file_id,))
@@ -120,6 +114,21 @@ class ProjectFiles:
             self.opened[file_id] = entry
             return entry
 
+    def _require_room(self) -> None:
+        if len(self.opened) + len(self._run_files) >= PROJECT_OPENS_PER_TURN:
+            raise ValueError(
+                f"This turn already opened {PROJECT_OPENS_PER_TURN} files. "
+                "Use verified copies. If a required input is missing, name the gap and "
+                "ask for a narrower selection. Never infer unread values."
+            )
+
+    async def _verify(self, entry: dict) -> None:
+        await verify_staged_files(
+            self.sandbox,
+            {entry["path"]: (entry["sha256"], entry["size_bytes"])},
+            timeout=self.timeout,
+        )
+
     async def _versions(self, ids: tuple[UUID, ...]) -> dict:
         async with self.runtime.sessionmaker() as db:
             return await project_store.pinned_versions(db, self.project_id, self.pin, ids)
@@ -132,7 +141,11 @@ class ProjectFiles:
         return [await self.open(file_id, selected=True, versions=versions) for file_id in ids]
 
     def inputs(self) -> list[dict]:
-        """The verified versions this turn staged, recorded on its run."""
+        """The verified versions this turn staged, recorded on its run.
+
+        A thread's own file is no project version, so the list is marked partial.
+        """
+        partial = {"partial": True} if self._run_files else {}
         return [
             {
                 "id": entry["file_id"],
@@ -141,6 +154,7 @@ class ProjectFiles:
                 "sha256": entry["sha256"],
                 "selected": UUID(entry["file_id"]) in self.turn.selected_project_files,
                 "historical": entry["historical"],
+                **partial,
             }
             for entry in self.opened.values()
         ]
@@ -363,15 +377,42 @@ class ProjectFiles:
                 db, self.project_id, self.turn.session_id, UUID(run_id), UUID(file_id)
             )
         async with self._lock:
-            destination = await self._stage(row)
+            if entry := self.opened.get(row.id) or self._run_files.get(row.id):
+                await self._verify(entry)
+            else:
+                entry = await self._open_original(row)
         return {
-            "path": destination,
+            "path": entry["path"],
             "sha256": row.sha256,
             "size_bytes": row.size_bytes,
-            "original_path": row.path,
+            "original_path": scrub_secrets(row.path, self.runtime.settings.secrets()),
             "run_id": run_id,
             "file_id": file_id,
         }
+
+    async def _open_original(self, row) -> dict:
+        """Stage an earlier run's file and count it. The caller holds the lock."""
+        self._require_room()
+        entry = {"sha256": row.sha256, "size_bytes": row.size_bytes}
+        if not isinstance(row, ProjectFile):
+            entry["path"] = await self._stage(row)
+            self._run_files[row.id] = entry
+            return entry
+        # A project version is an input like any other, so results record that they used it.
+        head, freshness = False, "unknown"
+        if row.revision <= self.pin:
+            _, head, freshness = (await self._versions((row.id,)))[row.id]
+        entry |= {
+            "path": await self._stage(row),
+            "kind": "project",
+            "project_path": row.path,
+            "file_id": str(row.id),
+            "revision": row.revision,
+            "freshness": freshness,
+            "historical": not head,
+        }
+        self.opened[row.id] = entry
+        return entry
 
     def tools(self) -> list[dspy.Tool]:
         async def list_project_files(query: str = "", cursor: str = "") -> dict:
@@ -415,8 +456,9 @@ class ProjectFiles:
         async def list_project_threads(cursor: str = "") -> dict:
             """List completed sibling threads by ID and title. Pass next_cursor until empty."""
             async with self.runtime.sessionmaker() as db:
+                secrets = self.runtime.settings.secrets()
                 return await guided(
-                    history.threads(db, self.project_id, self.turn.session_id, cursor)
+                    history.threads(db, self.project_id, self.turn.session_id, cursor, secrets)
                 )
 
         async def read_thread(thread_id: str, cursor: str = "") -> dict:

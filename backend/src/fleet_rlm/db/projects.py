@@ -224,7 +224,9 @@ async def _lineage(db: AsyncSession, file: ProjectFile) -> list[str] | None:
     if file.source_run_id is None:
         return [] if file.source_kind == "input" else None  # A person's upload is a source.
     inputs = await db.scalar(select(Run.project_inputs).where(Run.id == file.source_run_id))
-    return sorted({str(item["id"]) for item in inputs}) if inputs else None
+    if not inputs or any(item.get("partial") for item in inputs):
+        return None
+    return sorted({str(item["id"]) for item in inputs})
 
 
 async def _add_version(
@@ -589,12 +591,23 @@ async def search_context(
             -- Chunks overlap so that a phrase on a boundary still matches.
             SELECT kind,id,title,thread,part,substr(body,part,65536) AS body
             FROM items CROSS JOIN LATERAL generate_series(1,length(body),64512) AS part
+        ), asked AS (
+            SELECT coalesce(array_agg(lexeme),'{}') AS words
+            FROM unnest(to_tsvector('simple',:query))
         ), matches AS (
-            SELECT *,to_tsvector('simple',title||' '||body) AS doc,
-            websearch_to_tsquery('simple',:query) AS terms FROM chunks
+            SELECT chunks.*,doc,websearch_to_tsquery('simple',:query) AS terms,
+            -- The query's own words in this chunk, small enough to join across chunks.
+            ts_filter(setweight(doc,'A',words),'{a}') AS hits
+            FROM chunks CROSS JOIN asked
+            CROSS JOIN LATERAL to_tsvector('simple',title||' '||body) AS doc
+        ), whole AS (
+            -- Terms of one query can sit in different chunks, so the item as a whole decides.
+            SELECT *,string_agg(hits::text,' ') OVER (PARTITION BY kind,id) AS all_hits
+            FROM matches
         ), best AS (
-            SELECT DISTINCT ON (kind,id) * FROM matches WHERE doc @@ terms OR :query=''
-            ORDER BY kind,id,ts_rank(doc,terms) DESC,part
+            SELECT DISTINCT ON (kind,id) * FROM whole
+            WHERE :query='' OR all_hits::tsvector @@ terms
+            ORDER BY kind,id,ts_rank(doc,terms) DESC,length(hits) DESC,part
         )
         SELECT kind,id,title,thread,ts_headline('simple',body,terms,
             'MaxWords=35,MinWords=8,StartSel="",StopSel=""') AS snippet

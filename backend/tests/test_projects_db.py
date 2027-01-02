@@ -27,7 +27,6 @@ from fleet_rlm.activity import RunActivity
 from fleet_rlm.db import projects
 from fleet_rlm.db.models import Project, ProjectFile
 from fleet_rlm.http import chat
-from fleet_rlm.http.publication import result_path
 from fleet_rlm.session_cleanup import sweep_objects
 from fleet_rlm.skills import SkillRegistry, bundled_skills_dir
 from fleet_rlm.storage import StorageError
@@ -36,6 +35,7 @@ from fleet_rlm.turn import memories as turn_memories
 from fleet_rlm.turn import runner as turn
 from fleet_rlm.turn import state as turn_state
 from fleet_rlm.turn import workspace as turn_workspace
+from fleet_rlm.workspace_files.paths import result_path
 
 
 def request(file, path="sources/rows.csv", base=None):
@@ -869,10 +869,14 @@ async def test_history_shows_only_completed_turns_of_other_threads(project):
         await conn.execute(
             update(db.Session).where(db.Session.id == leaving.id).values(deleting=True)
         )
+        await conn.execute(
+            update(db.Session).where(db.Session.id == peer.id).values(title="key hunter2")
+        )
 
     async with t.db() as conn:
-        listed = (await history.threads(conn, pid, t.a, ""))["items"]
+        listed = (await history.threads(conn, pid, t.a, "", ("hunter2",)))["items"]
         assert [(row["thread_id"], row["turns"]) for row in listed] == [(str(peer.id), 1)]
+        assert listed[0]["title"] == "key [REDACTED]"
         page = await history.runs(conn, pid, t.a, peer.id, "", ())
         assert [row["run_id"] for row in page["items"]] == [str(done[peer.id])]
         for thread in (foreign.id, leaving.id, t.a):
@@ -1405,3 +1409,65 @@ async def test_a_sweep_leaves_an_object_that_a_file_is_starting_to_use(postgres,
     async with postgres() as connection:
         [file] = await db.list_session_files(connection, files.session.id)
     assert file.object_key == staged.object.key
+
+
+async def test_search_matches_words_that_sit_in_different_chunks(project):
+    t = project
+    pid = UUID(t.p)
+    peer = await db.create_session(t.db, project_id=pid)
+    # The words before "alpha" keep it out of the title, which every chunk carries.
+    run = await db.start_run(t.db, t.a, "x " * 200 + "alpha beta " + "x " * 3500)
+    assert await db.finish_run(t.db, run.id, status="completed", answer="x " * 40_000 + "omega")
+
+    async def hits(query):
+        found = await call(t.db, projects.search_context, pid, 0, peer.id, query)
+        return [row["id"] for row in found]
+
+    for query in ("alpha omega", "alpha OR missing", '"alpha beta" omega', "omega -missing"):
+        assert await hits(query) == [str(run.id)], query
+    for query in ("alpha -omega", "alpha missing", '"beta alpha"', 'omega -"alpha beta"'):
+        assert await hits(query) == [], query
+
+
+async def test_opened_originals_are_counted_reused_and_recorded(project, monkeypatch):
+    t = project
+    pid = UUID(t.p)
+    v1 = (await t.client.post(t.files, json=request(t.file))).json()
+    read = [{"id": v1["id"], "path": v1["path"], "revision": 1}]
+    await _finish_artifact(t, "artifacts/total.txt", b"30", share=False, inputs=read)
+    changed = await t.client.post(t.session + "/files", files={"file": ("rows.csv", b"10,25")})
+    await t.client.post(t.files, json=request(changed.json(), base=v1["id"]))
+    peer = await db.create_session(t.db, project_id=pid)
+    root = await db.start_run(t.db, peer.id, "compare")
+    async with t.db() as conn:
+        earlier = (await history.runs(conn, pid, peer.id, t.a, "", ()))["items"][0]
+    own = {f["path"]: f["file_id"] for f in earlier["files"]}
+    sandbox, view = _view(t, root, session_id=peer.id)
+
+    async with AsyncExitStack() as stack:
+        files = view(stack)
+        tools = {tool.name: tool.func for tool in files.tools()}
+        old = await tools["open_run_file"](earlier["run_id"], v1["id"])
+        assert sandbox.files[old["path"]] == b"10,20"
+        assert await tools["open_run_file"](earlier["run_id"], v1["id"]) == old
+        versions = files.inputs()
+        assert [(i["id"], i["historical"], "partial" in i) for i in versions] == [
+            (v1["id"], True, False)
+        ]
+
+        kept = await tools["open_run_file"](earlier["run_id"], own["artifacts/total.txt"])
+        assert await tools["open_run_file"](earlier["run_id"], own["artifacts/total.txt"]) == kept
+        assert len(sandbox.files) == 2
+        partial = files.inputs()
+        assert [(i["id"], i["partial"]) for i in partial] == [(v1["id"], True)]
+
+        monkeypatch.setattr(project_files, "PROJECT_OPENS_PER_TURN", 2)
+        with pytest.raises(ValueError, match="already opened"):
+            await files._original(earlier["run_id"], own["files/rows.csv"])
+
+    await db.finish_run(t.db, root.id, status="cancelled")
+    await _finish_artifact(t, "artifacts/from-version.txt", b"1", inputs=versions)
+    await _finish_artifact(t, "artifacts/from-own.txt", b"2", inputs=partial)
+    heads = await _heads(t)
+    assert heads[result_path(t.a, "artifacts/from-version.txt")]["freshness"] == "stale"
+    assert heads[result_path(t.a, "artifacts/from-own.txt")]["freshness"] == "unknown"

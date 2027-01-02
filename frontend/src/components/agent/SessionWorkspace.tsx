@@ -109,7 +109,7 @@ export function SessionWorkspace({
   const projectFiles = useProjectFiles(api, projectId, onPublished)
   const sharing = useProjectSharing({ api, session, projectId, files, projectFiles, onPublished })
   const chat = useSessionChat({
-    id: session.id, token, recover: session.last_run_status === 'running' ? transcript.retry : undefined, initialMessages: transcript.initialMessages, recentStops,
+    id: session.id, token, running: session.last_run_status === 'running', reload: transcript.retry, initialMessages: transcript.initialMessages, recentStops,
     onAccepted: onTurnAccepted,
     onStopped: onTurnStopped,
     onComplete: () => {
