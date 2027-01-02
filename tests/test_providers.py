@@ -22,8 +22,10 @@ from dspy.experimental import Noul
 from pydantic import SecretStr
 from support.workspace import MemoryProviders, public_address
 
-from fleet_rlm import api, db
+from fleet_rlm import api
 from fleet_rlm.config import Settings, normalize_neon_ai_gateway_base_url
+from fleet_rlm.db import core
+from fleet_rlm.db import providers as db_providers
 from fleet_rlm.llm import access as model_access
 from fleet_rlm.llm import catalog as llm_catalog
 from fleet_rlm.llm import credentials, factory, gateway, resolution
@@ -737,16 +739,13 @@ async def test_gateway_catalog_rejects_redirects_and_server_errors(
 @pytest.fixture
 def providers(offline, monkeypatch):
     store = MemoryProviders()
-    for name, method in {
-        "list_llm_providers": store.list,
-        "get_llm_provider": store.get,
-        "create_llm_provider": store.create,
-        "update_llm_provider": store.update,
-        "delete_llm_provider": store.delete,
-        "get_workspace_settings_overrides": store.get_overrides,
-        "update_workspace_settings_overrides": store.update_overrides,
-    }.items():
-        monkeypatch.setattr(db, name, method)
+    monkeypatch.setattr(db_providers, "list_llm_providers", store.list)
+    monkeypatch.setattr(db_providers, "get_llm_provider", store.get)
+    monkeypatch.setattr(db_providers, "create_llm_provider", store.create)
+    monkeypatch.setattr(db_providers, "update_llm_provider", store.update)
+    monkeypatch.setattr(db_providers, "delete_llm_provider", store.delete)
+    monkeypatch.setattr(db_providers, "get_workspace_settings_overrides", store.get_overrides)
+    monkeypatch.setattr(db_providers, "update_workspace_settings_overrides", store.update_overrides)
     monkeypatch.setattr(llm_catalog.socket, "getaddrinfo", public_address)
     key = SecretStr(Fernet.generate_key().decode("ascii"))
     settings = offline.settings.model_copy(
@@ -1252,7 +1251,7 @@ async def test_workspace_settings_upsert_validates_before_committing():
     transaction.__aenter__.return_value = SimpleNamespace(execute=execute)
 
     with pytest.raises(resolution.InvalidWorkspaceSettings, match="Reset Settings"):
-        await db.update_workspace_settings_overrides(
+        await db_providers.update_workspace_settings_overrides(
             SimpleNamespace(begin=lambda: transaction), {"history_max_turns": 6}
         )
 
@@ -1293,10 +1292,12 @@ async def test_sanitize_overrides_and_cli_reject_invalid_values_without_leaking_
 
     engine = SimpleNamespace(dispose=AsyncMock())
     start_opt = AsyncMock()
-    monkeypatch.setattr(db, "create_db", lambda _settings: (engine, object()))
-    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
+    monkeypatch.setattr(core, "create_db", lambda _settings: (engine, object()))
+    monkeypatch.setattr(core, "check_schema_revision", AsyncMock())
     monkeypatch.setattr(
-        db, "get_workspace_settings_overrides", AsyncMock(return_value={"rlm_max_iters": secret})
+        db_providers,
+        "get_workspace_settings_overrides",
+        AsyncMock(return_value={"rlm_max_iters": secret}),
     )
     monkeypatch.setattr(optimize_runs, "start", start_opt)
 
@@ -1615,7 +1616,7 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
         for name, dialect in (("Registered OpenAI", "openai"), ("Registered Jev", "typesafe"))
     ]
     get_provider = AsyncMock(side_effect=store.get)
-    monkeypatch.setattr(db, "get_llm_provider", get_provider)
+    monkeypatch.setattr(db_providers, "get_llm_provider", get_provider)
 
     closed: list[dspy.BaseLM] = []
 
@@ -2109,9 +2110,11 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
 
     # 5. CLI optimization rejects incompatible model/role combinations before touching DB slots.
     engine = SimpleNamespace(dispose=AsyncMock())
-    monkeypatch.setattr(db, "create_db", lambda _s: (engine, object()))
-    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
-    monkeypatch.setattr(db, "get_workspace_settings_overrides", AsyncMock(return_value={}))
+    monkeypatch.setattr(core, "create_db", lambda _s: (engine, object()))
+    monkeypatch.setattr(core, "check_schema_revision", AsyncMock())
+    monkeypatch.setattr(
+        db_providers, "get_workspace_settings_overrides", AsyncMock(return_value={})
+    )
     for program, bad_model in (
         ("agent", "typesafe:jev-1.14.0"),
         ("agent", "anthropic/claude-sonnet-4-6"),

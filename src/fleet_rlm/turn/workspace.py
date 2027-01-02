@@ -9,8 +9,8 @@ from uuid import UUID, uuid4
 
 import dspy
 
-from fleet_rlm import db as store
 from fleet_rlm.config import Settings
+from fleet_rlm.db import models, sessions
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.sandbox.daytona import (
     WORKSPACE,
@@ -55,7 +55,7 @@ _SEARCHABLE_SUFFIXES = {
 _SEARCHABLE_BYTES = 65536
 
 
-def _describe(path: Path, searchable_as: str | None) -> store.StoredObject:
+def _describe(path: Path, searchable_as: str | None) -> models.StoredObject:
     with path.open("rb") as body:
         digest = hashlib.file_digest(body, "sha256").hexdigest()
         size = body.tell()
@@ -64,7 +64,7 @@ def _describe(path: Path, searchable_as: str | None) -> store.StoredObject:
     text = None
     if searchable_as and Path(searchable_as).suffix.lower() in _SEARCHABLE_SUFFIXES:
         text = start.decode("utf-8", "replace") if start and b"\x00" not in start else None
-    return store.StoredObject(
+    return models.StoredObject(
         key=f"objects/{uuid4()}", sha256=digest, size_bytes=size, search_text=text
     )
 
@@ -75,7 +75,7 @@ async def store_file(
     *,
     searchable_as: str | None = None,
     expected_digest: str | None = None,
-) -> store.StoredObject:
+) -> models.StoredObject:
     """Record an object, upload it and check the stored bytes.
 
     The record comes first, so a sweep finds the bytes of an upload that never became a file.
@@ -92,7 +92,7 @@ async def store_file(
 
 async def store_bytes(
     runtime: Runtime, content: bytes, searchable_as: str | None
-) -> store.StoredObject:
+) -> models.StoredObject:
     with TemporaryDirectory(prefix="fleet-save-") as directory:
         path = Path(directory) / "content"
         await asyncio.to_thread(path.write_bytes, content)
@@ -101,7 +101,7 @@ async def store_bytes(
 
 async def chat_sandbox(
     runtime: Runtime,
-    session: store.Session,
+    session: models.Session,
     settings: Settings,
     *,
     owner_run_id: UUID,
@@ -117,7 +117,7 @@ async def chat_sandbox(
                 ) from error
         elif sandbox := await reusable_session_sandbox(runtime.daytona, existing_sandbox_id):
             return sandbox
-    name, recovering = await store.reserve_session_sandbox(
+    name, recovering = await sessions.reserve_session_sandbox(
         runtime.sessionmaker, session.id, owner_run_id, expected=existing_sandbox_id
     )
     sandbox = await allocate_session_sandbox(runtime.daytona, settings, name, recovering=recovering)
@@ -129,7 +129,7 @@ async def chat_sandbox(
         await discard_sandbox(runtime.daytona, sandbox.id)
         raise
     # A stale worker leaves the reservation for the next owner to reconcile.
-    _, won = await store.rebind_session_sandbox(
+    _, won = await sessions.rebind_session_sandbox(
         runtime.sessionmaker,
         session.id,
         sandbox.id,
@@ -142,7 +142,7 @@ async def chat_sandbox(
     return sandbox
 
 
-def file_manifest(file: store.File | store.StagedFile) -> dict:
+def file_manifest(file: models.File | models.StagedFile) -> dict:
     return {
         "path": file.path,
         "kind": file.kind,
@@ -151,10 +151,10 @@ def file_manifest(file: store.File | store.StagedFile) -> dict:
     }
 
 
-def published_manifest(files: list[store.File], artifacts: list[store.StagedFile]) -> list[dict]:
+def published_manifest(files: list[models.File], artifacts: list[models.StagedFile]) -> list[dict]:
     """List the session's files as they stand once these artifacts are committed."""
     updated = {file.path: file_manifest(file) for file in files}
-    for path in store.replaced_file_paths(updated, (artifact.path for artifact in artifacts)):
+    for path in sessions.replaced_file_paths(updated, (artifact.path for artifact in artifacts)):
         del updated[path]
     updated.update((artifact.path, file_manifest(artifact)) for artifact in artifacts)
     return sorted(updated.values(), key=lambda file: file["path"])
@@ -163,7 +163,7 @@ def published_manifest(files: list[store.File], artifacts: list[store.StagedFile
 async def hydrate_workspace(
     runtime: Runtime,
     sandbox: AsyncSandbox,
-    files: list[store.File],
+    files: list[models.File],
     timeout: int,
     *,
     reused: bool = False,
@@ -202,8 +202,8 @@ async def hydrate_workspace(
 
 async def retain_inline_documents(runtime: Runtime, turn: Turn) -> None:
     async with runtime.sessionmaker() as db:
-        run_ids = await store.list_unpublished_inline_documents(db, turn.session_id)
-    if len(turn.prompt) > store.INLINE_DOCUMENT_MIN_CHARS:
+        run_ids = await sessions.list_unpublished_inline_documents(db, turn.session_id)
+    if len(turn.prompt) > models.INLINE_DOCUMENT_MIN_CHARS:
         run_ids.append(turn.run_id)
     if not run_ids:
         return
@@ -212,17 +212,19 @@ async def retain_inline_documents(runtime: Runtime, turn: Turn) -> None:
         prompt = (
             turn.prompt
             if run_id == turn.run_id
-            else await store.get_session_prior_prompt(runtime.sessionmaker, turn.session_id, run_id)
+            else await sessions.get_session_prior_prompt(
+                runtime.sessionmaker, turn.session_id, run_id
+            )
         )
-        path = store.inline_document_path(run_id)
+        path = sessions.inline_document_path(run_id)
         stored = await store_bytes(runtime, prompt.encode(), None)
-        files.append(store.StagedFile(path, "input", stored))
+        files.append(models.StagedFile(path, "input", stored))
     async with runtime.sessionmaker.begin() as db:
-        await store.publish_turn_inputs(db, turn.session_id, turn.run_id, files)
+        await sessions.publish_turn_inputs(db, turn.session_id, turn.run_id, files)
 
 
 def session_tools(
-    sessionmaker: store.SessionFactory,
+    sessionmaker: models.SessionFactory,
     session_id: UUID,
     sandbox: AsyncSandbox,
     prior_turns: list[dict[str, str]],
@@ -236,12 +238,12 @@ def session_tools(
             if before
             else None
         )
-        return await store.list_saved_results(sessionmaker, session_id, cursor)
+        return await sessions.list_saved_results(sessionmaker, session_id, cursor)
 
     async def open_saved_result(run_id: str) -> str:
         """Get a Daytona file containing a saved answer from list_saved_results."""
         parsed = parse_tool_uuid(run_id, "Use a run_id from list_saved_results")
-        answer = await guided(store.get_saved_result(sessionmaker, session_id, parsed))
+        answer = await guided(sessions.get_saved_result(sessionmaker, session_id, parsed))
         return await history_files.enter_async_context(
             stage_prior_prompt(
                 sandbox, answer, run_id=run_id, timeout=timeout, source_kind="result"
@@ -263,7 +265,7 @@ def session_tools(
         async with lock:
             if run_id not in paths:
                 prompt = await guided(
-                    store.get_session_prior_prompt(sessionmaker, session_id, UUID(run_id))
+                    sessions.get_session_prior_prompt(sessionmaker, session_id, UUID(run_id))
                 )
                 paths[run_id] = await history_files.enter_async_context(
                     stage_prior_prompt(sandbox, prompt, run_id=run_id, timeout=timeout)
@@ -279,8 +281,8 @@ async def stage_turn_artifacts(
     sandbox: AsyncSandbox,
     settings: Settings,
     known_files: dict[str, tuple[str, int]],
-) -> list[store.StagedFile]:
-    artifacts: list[store.StagedFile] = []
+) -> list[models.StagedFile]:
+    artifacts: list[models.StagedFile] = []
 
     with (
         workspace_span("fleet.workspace.publish") as publication,
@@ -300,7 +302,7 @@ async def stage_turn_artifacts(
             stored = await store_file(
                 runtime, local, searchable_as=path, expected_digest=expected_digest
             )
-            artifacts.append(store.StagedFile(path, "artifact", stored))
+            artifacts.append(models.StagedFile(path, "artifact", stored))
         if publication is not None:
             record(publication.set_attribute, "fleet.file_count", len(artifacts))
     return artifacts

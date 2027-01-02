@@ -28,7 +28,9 @@ from workflow_evidence import (
 from workflow_http import chat_frames, chat_payload, message_text
 
 from fleet_rlm.config import Settings
-from fleet_rlm.db import Memory, create_db, save_or_update_memory
+from fleet_rlm.db.core import create_db
+from fleet_rlm.db.knowledge import save_or_update_memory
+from fleet_rlm.db.models import Memory
 
 
 async def evaluate(

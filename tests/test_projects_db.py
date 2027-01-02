@@ -22,9 +22,8 @@ from support.workspace import (
     stored_object,
 )
 
-from fleet_rlm import db
 from fleet_rlm.api import chat
-from fleet_rlm.db import projects
+from fleet_rlm.db import knowledge, models, projects, sessions
 from fleet_rlm.db.models import Project, ProjectFile
 from fleet_rlm.memory import module as memory
 from fleet_rlm.memory import service as turn_memories
@@ -93,7 +92,7 @@ async def project(workspace_api):
     finally:
         async with runtime.sessionmaker.begin() as conn:
             keys = [UUID(i) for i in ids]
-            await conn.execute(delete(db.Session).where(db.Session.project_id.in_(keys)))
+            await conn.execute(delete(models.Session).where(models.Session.project_id.in_(keys)))
             await conn.execute(delete(ProjectFile).where(ProjectFile.project_id.in_(keys)))
             await conn.execute(delete(Project).where(Project.id.in_(keys)))
 
@@ -102,7 +101,7 @@ async def test_membership_and_archive_race(project):
     t = project
     c = t.client
     url = f"/api/projects/{t.p}"
-    other = await db.create_session(t.db, project_id=UUID(t.q))
+    other = await sessions.create_session(t.db, project_id=UUID(t.q))
     assert other.project_id == UUID(t.q)
     assert (await c.get(f"/api/sessions?project_id={t.p}&limit=1")).json()[0]["id"] == str(t.a)
     assert (await c.post("/api/sessions", json={})).status_code == 422
@@ -113,27 +112,29 @@ async def test_membership_and_archive_race(project):
     assert missing.status_code == 404
     many = {**message, "selected_project_file_ids": [str(uuid4()) for _ in range(17)]}
     assert (await c.post(t.session + "/chat", json=many)).status_code == 422
-    foreign = await db.create_session(t.db, project_id=UUID(t.q))
+    foreign = await sessions.create_session(t.db, project_id=UUID(t.q))
     upload = await c.post(f"/api/sessions/{foreign.id}/files", files={"file": ("q.csv", b"1")})
     saved = await c.post(f"/api/projects/{t.q}/files", json=request(upload.json()))
     across = {**message, "selected_project_file_ids": [saved.json()["id"]]}
     assert (await c.post(t.session + "/chat", json=across)).status_code == 404
-    peer = await db.create_session(t.db, project_id=UUID(t.p))
-    roots = await asyncio.gather(*(db.start_run(t.db, sid, "parallel") for sid in (t.a, peer.id)))
+    peer = await sessions.create_session(t.db, project_id=UUID(t.p))
+    roots = await asyncio.gather(
+        *(sessions.start_run(t.db, sid, "parallel") for sid in (t.a, peer.id))
+    )
     assert (await c.patch(url, json={"expected_revision": 0, "archive": True})).status_code == 409
-    await asyncio.gather(*(db.finish_run(t.db, r.id, status="cancelled") for r in roots))
+    await asyncio.gather(*(sessions.finish_run(t.db, r.id, status="cancelled") for r in roots))
     rename = await c.patch(url, json={"expected_revision": 0, "name": "Renamed"})
     assert rename.json()["revision"] == 1
     assert (await c.patch(url, json={"expected_revision": 0, "archive": True})).status_code == 409
     payload = {"expected_revision": 1, "archive": True}
     root, archive = await asyncio.gather(
-        db.start_run(t.db, t.a, "compute"),
+        sessions.start_run(t.db, t.a, "compute"),
         c.patch(url, json=payload),
         return_exceptions=True,
     )
-    if isinstance(root, db.Run):
+    if isinstance(root, models.Run):
         assert archive.status_code == 409
-        await db.finish_run(t.db, root.id, status="cancelled")
+        await sessions.finish_run(t.db, root.id, status="cancelled")
         archive = await c.patch(url, json=payload)
     else:
         assert isinstance(root, projects.ProjectError)
@@ -142,14 +143,14 @@ async def test_membership_and_archive_race(project):
     assert (await c.post(t.session + "/files", files={"file": ("b.csv", b"x")})).status_code == 409
     assert (await c.post(t.files, json=request(t.file))).status_code == 409
     with pytest.raises(projects.ProjectError, match="archived"):
-        await db.start_run(t.db, t.a, "blocked")
+        await sessions.start_run(t.db, t.a, "blocked")
 
 
 async def sweep(t):
     """Delete unused objects as if every object were old."""
     async with t.db.begin() as conn:
         await conn.execute(
-            update(db.StoredObject).values(created_at=func.now() - timedelta(hours=2))
+            update(models.StoredObject).values(created_at=func.now() - timedelta(hours=2))
         )
     await sweep_objects(t.runtime)
 
@@ -161,7 +162,7 @@ async def test_saved_files_share_one_object_and_outlive_their_thread(project):
     payload = request(t.file)
     source = (await c.post(t.files, json=payload)).json()
     assert t.storage.objects == stored  # Saving to a project copies nothing.
-    root = await db.start_run(t.db, t.a, "sum")
+    root = await sessions.start_run(t.db, t.a, "sum")
     digest = hashlib.sha256(b"30").hexdigest()
     note = {
         "path": "notes/answer.txt",
@@ -175,7 +176,7 @@ async def test_saved_files_share_one_object_and_outlive_their_thread(project):
     }
     assert (await c.post(t.files, json=note)).status_code == 409
     total = await stage(t.db, "artifacts/total.txt", b"30", storage=t.storage)
-    assert await db.finish_run(t.db, root.id, status="completed", answer="30", files=[total])
+    assert await sessions.finish_run(t.db, root.id, status="completed", answer="30", files=[total])
     changed = {**note, "source": {**note["source"], "sha256": "0" * 64}}
     assert (await c.post(t.files, json=changed)).status_code == 409
     artifact = (await c.get(t.session + "/files")).json()[0]
@@ -246,8 +247,8 @@ async def test_a_save_needs_the_file_that_was_reviewed(project):
     assert replaced.json()["id"] == t.file["id"]
     assert (await c.post(t.files, json=payload)).status_code == 409
     async with t.db.begin() as conn:
-        file = await conn.get(db.File, UUID(t.file["id"]))
-        file.path = db.inline_document_path(uuid4())
+        file = await conn.get(models.File, UUID(t.file["id"]))
+        file.path = sessions.inline_document_path(uuid4())
     assert (await c.post(t.files, json=request(replaced.json()))).status_code == 422
     assert (await c.get(t.files)).json() == {"revision": 0, "files": []}
 
@@ -279,18 +280,18 @@ async def test_lineage_marks_stale_and_unknown_results(project):
     c = t.client
     source = (await c.post(t.files, json=request(t.file))).json()
     assert source["freshness"] == "source" and source["dependency_ids"] == []
-    root = await db.start_run(t.db, t.a, "sum the source")
+    root = await sessions.start_run(t.db, t.a, "sum the source")
     digest = hashlib.sha256(b"30").hexdigest()
     staged = [await stage(t.db, "artifacts/total.txt", b"30", storage=t.storage)]
     async with t.db.begin() as conn:
         await conn.execute(
-            update(db.Run)
-            .where(db.Run.id == root.id)
+            update(models.Run)
+            .where(models.Run.id == root.id)
             .values(project_inputs=[{"id": source["id"], "path": source["path"], "revision": 1}])
         )
-    assert await db.finish_run(t.db, root.id, status="completed", answer="30", files=staged)
+    assert await sessions.finish_run(t.db, root.id, status="completed", answer="30", files=staged)
     unknown = [await stage(t.db, "artifacts/legacy.txt", b"30", storage=t.storage)]
-    await call(t.db, db.publish_files, t.a, unknown)
+    await call(t.db, sessions.publish_files, t.a, unknown)
     listed = {row["path"]: row for row in (await c.get(t.session + "/files")).json()}
     total = (
         await c.post(t.files, json=request(listed["artifacts/total.txt"], "results/total.txt"))
@@ -348,21 +349,21 @@ async def test_latest_turn_status_in_list_and_detail(project):
         assert (await t.client.get(t.session)).json()["last_run_status"] == expected
 
     await check(None)
-    first = await db.start_run(t.db, t.a, "first")
+    first = await sessions.start_run(t.db, t.a, "first")
     await check("running")
-    await db.finish_run(t.db, first.id, status="completed")
+    await sessions.finish_run(t.db, first.id, status="completed")
     await check("completed")
-    second = await db.start_run(t.db, t.a, "second")
+    second = await sessions.start_run(t.db, t.a, "second")
     await check("running")
-    await db.finish_run(t.db, second.id, status="failed", error="boom")
+    await sessions.finish_run(t.db, second.id, status="failed", error="boom")
     await check("failed")
 
 
 async def test_pinned_file_integrity_and_lineage(project):
     t = project
     v1 = (await t.client.post(t.files, json=request(t.file))).json()
-    peer = await db.create_session(t.db, project_id=UUID(t.p))
-    root = await db.start_run(t.db, peer.id, "read the rows")
+    peer = await sessions.create_session(t.db, project_id=UUID(t.p))
+    root = await sessions.start_run(t.db, peer.id, "read the rows")
     changed = await t.client.post(t.session + "/files", files={"file": ("rows.csv", b"10,25")})
     v2 = (await t.client.post(t.files, json=request(changed.json(), base=v1["id"]))).json()
     assert root.project_revision == 1 and v2["revision"] == 2
@@ -394,11 +395,11 @@ async def test_pinned_file_integrity_and_lineage(project):
             "historical": False,
         }
     ]
-    assert await db.finish_run(
+    assert await sessions.finish_run(
         t.db, root.id, status="completed", answer="30", project_inputs=inputs
     )
     async with t.db() as conn:
-        assert (await conn.get(db.Run, root.id)).project_inputs == inputs
+        assert (await conn.get(models.Run, root.id)).project_inputs == inputs
 
 
 async def test_project_policy_gates_skills(project):
@@ -423,11 +424,11 @@ async def test_project_policy_gates_skills(project):
     refused = await c.post(t.session + "/chat", json={**message, "pinned_skills": ["pdf"]})
     assert refused.status_code == 422 and "does not allow" in refused.text
     async with t.db() as conn:
-        runs = select(func.count()).where(db.Run.session_id == t.a)
+        runs = select(func.count()).where(models.Run.session_id == t.a)
         assert await conn.scalar(runs) == 0
     seen = []
-    root = await db.start_run(t.db, t.a, "Sum it", seen.append)
-    await db.finish_run(t.db, root.id, status="cancelled")
+    root = await sessions.start_run(t.db, t.a, "Sum it", seen.append)
+    await sessions.finish_run(t.db, root.id, status="cancelled")
     frozen = {"version": 1, **{k: saved[k] for k in policy if k != "expected_version"}}
     assert seen == [root.project_policy] == [frozen]
 
@@ -438,7 +439,7 @@ async def test_project_reads_are_bounded(project, monkeypatch):
     saved = []
     for name in ("sources/a.csv", "sources/b.csv", "notes/c.txt"):
         saved.append((await c.post(t.files, json=request(t.file, name))).json())
-    root = await db.start_run(t.db, t.a, "bounded")
+    root = await sessions.start_run(t.db, t.a, "bounded")
     _, view = _view(t, root)
     monkeypatch.setattr(project_files, "PROJECT_PAGE_SIZE", 2)
     async with AsyncExitStack() as stack:
@@ -460,7 +461,7 @@ async def test_project_reads_are_bounded(project, monkeypatch):
         monkeypatch.setattr(project_files, "PROJECT_BYTES_PER_TURN", 4)
         with pytest.raises(ValueError, match="256 MiB"):
             await files.open(UUID(saved[0]["id"]))
-    await db.finish_run(t.db, root.id, status="cancelled")
+    await sessions.finish_run(t.db, root.id, status="cancelled")
 
 
 async def test_project_memory_stays_in_its_project(project, monkeypatch, settings):
@@ -468,12 +469,12 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
     pid = UUID(t.p)
     qid = UUID(t.q)
     marker = f"projectfact{uuid4().hex}"
-    global_fact = db.Memory(kind="fact", scope="global", content=marker, approved=True)
+    global_fact = models.Memory(kind="fact", scope="global", content=marker, approved=True)
     async with t.db.begin() as conn:
         conn.add(global_fact)
     local = await call(
         t.db,
-        db.save_or_update_memory,
+        knowledge.save_or_update_memory,
         project_id=pid,
         session_id=t.a,
         content=marker + " local",
@@ -490,7 +491,7 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
         assert [
             m.id
             for m in await call(
-                t.db, db.search_memories, marker, project_id=pid, include_global=False
+                t.db, knowledge.search_memories, marker, project_id=pid, include_global=False
             )
         ] == [local.id]
         # Tiered recall returns project facts before global facts.
@@ -503,7 +504,7 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
         assert [
             m.id
             for m in await call(
-                t.db, db.search_memories, marker, project_id=qid, include_global=True
+                t.db, knowledge.search_memories, marker, project_id=qid, include_global=True
             )
         ] == [global_fact.id]
 
@@ -534,29 +535,29 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
             SimpleNamespace(sessionmaker=t.db, settings=settings), turn, "answer", [global_item]
         )
         async with t.db() as conn:
-            assert (await conn.get(db.Memory, global_fact.id)).content == marker
-        kept = await call(t.db, db.search_memories, "kept", project_id=pid)
+            assert (await conn.get(models.Memory, global_fact.id)).content == marker
+        kept = await call(t.db, knowledge.search_memories, "kept", project_id=pid)
         assert [(m.content, m.scope, m.origin_session_id) for m in kept] == [
             ("kept", "project", t.a)
         ]
     finally:
         async with t.db.begin() as conn:
-            await conn.execute(delete(db.Memory).where(db.Memory.id == global_fact.id))
+            await conn.execute(delete(models.Memory).where(models.Memory.id == global_fact.id))
 
 
 async def test_project_procedures_are_shared_by_review(project):
     t = project
     c = t.client
-    peer = await db.create_session(t.db, project_id=UUID(t.p))
-    outsider = await db.create_session(t.db, project_id=UUID(t.q))
+    peer = await sessions.create_session(t.db, project_id=UUID(t.p))
+    outsider = await sessions.create_session(t.db, project_id=UUID(t.q))
     query = f"Reconcile currency columns {uuid4().hex}"
     procedures = {}
     for sid in (t.a, outsider.id):
-        run = await db.start_run(t.db, sid, query)
-        await db.finish_run(t.db, run.id, status="completed", answer="ok")
+        run = await sessions.start_run(t.db, sid, query)
+        await sessions.finish_run(t.db, run.id, status="completed", answer="ok")
         procedures[sid] = await call(
             t.db,
-            db.save_turn_memory,
+            knowledge.save_turn_memory,
             sid,
             run.id,
             content=f"{query} first.",
@@ -566,15 +567,15 @@ async def test_project_procedures_are_shared_by_review(project):
     listed = (await c.get("/api/memories", params={"memory_id": str(source.id)})).json()
     assert listed[0]["project_id"] == t.p
     share = {"approved": True, "scope": "project"}
-    assert await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p)) == []
+    assert await call(t.db, knowledge.recall_procedures, peer.id, query, [], UUID(t.p)) == []
     shared = (await c.patch(f"/api/memories/{source.id}", json=share)).json()
     assert shared["scope"] == "project" and shared["approved"]
-    recalled = await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p))
+    recalled = await call(t.db, knowledge.recall_procedures, peer.id, query, [], UUID(t.p))
     assert [m.id for m in recalled] == [source.id]
-    assert await call(t.db, db.recall_procedures, outsider.id, query, [], UUID(t.q)) == []
+    assert await call(t.db, knowledge.recall_procedures, outsider.id, query, [], UUID(t.q)) == []
     revoked = (await c.patch(f"/api/memories/{source.id}", json={"approved": False})).json()
     assert revoked["scope"] == "project" and not revoked["approved"]
-    assert await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p)) == []
+    assert await call(t.db, knowledge.recall_procedures, peer.id, query, [], UUID(t.p)) == []
     # A procedure promoted to global keeps origin_project_id even after its origin thread is
     # deleted, so it can return to project scope while session scope is rejected with 422.
     promoted = await c.patch(
@@ -588,7 +589,7 @@ async def test_project_procedures_are_shared_by_review(project):
     )
     assert promoted.status_code == 200
     async with t.db.begin() as conn:
-        await conn.execute(delete(db.Session).where(db.Session.id == outsider.id))
+        await conn.execute(delete(models.Session).where(models.Session.id == outsider.id))
     try:
         assert (
             await c.patch(
@@ -604,18 +605,18 @@ async def test_project_procedures_are_shared_by_review(project):
         assert returned.json()["project_id"] == t.q
     finally:
         async with t.db.begin() as conn:
-            await conn.execute(delete(db.Memory).where(db.Memory.id == other_project.id))
+            await conn.execute(delete(models.Memory).where(models.Memory.id == other_project.id))
 
 
 async def test_sibling_context_and_retention(project):
     t = project
     pid = UUID(t.p)
-    peer = await db.create_session(t.db, project_id=pid)
-    run = await db.start_run(t.db, t.a, "What is the total?")
-    await db.finish_run(t.db, run.id, status="completed", answer="Neptune total 30")
+    peer = await sessions.create_session(t.db, project_id=pid)
+    run = await sessions.start_run(t.db, t.a, "What is the total?")
+    await sessions.finish_run(t.db, run.id, status="completed", answer="Neptune total 30")
     fact = await call(
         t.db,
-        db.save_or_update_memory,
+        knowledge.save_or_update_memory,
         session_id=t.a,
         project_id=pid,
         content="Neptune sales",
@@ -623,7 +624,7 @@ async def test_sibling_context_and_retention(project):
     )
     procedure = await call(
         t.db,
-        db.save_turn_memory,
+        knowledge.save_turn_memory,
         t.a,
         run.id,
         content="Neptune total by sum",
@@ -655,34 +656,34 @@ async def test_sibling_context_and_retention(project):
         assert activity.rows()[-1]["reused"]
         assert "Neptune" not in str(activity.rows())
         async with t.db.begin() as conn:
-            await conn.execute(delete(db.Session).where(db.Session.id == t.a))
+            await conn.execute(delete(models.Session).where(models.Session.id == t.a))
         with pytest.raises(ValueError, match="Exchange unavailable"):
             await excerpt(str(run.id))
         assert activity.rows()[-1]["status"] == "failed"
     with pytest.raises(ValueError, match="Exchange unavailable"):
         await call(t.db, projects.exchange_excerpt, pid, peer.id, run.id, 0)
-    assert not await call(t.db, db.search_memories, "Neptune", project_id=UUID(t.q))
-    retained = await call(t.db, db.search_memories, "Neptune", project_id=pid)
+    assert not await call(t.db, knowledge.search_memories, "Neptune", project_id=UUID(t.q))
+    retained = await call(t.db, knowledge.search_memories, "Neptune", project_id=pid)
     assert [m.id for m in retained] == [fact.id]
     with activity.step("memory") as (row_id, _):
         turn_memories.record_memory_evidence(activity, row_id, retained, [], retained)
     source = activity.rows()[-1]["evidence"]["outputs"]["Supplied sources"][0]
     assert source["scope"] == "project" and source["memory_id"] == str(fact.id)
-    assert [m.id for m in await call(t.db, db.recall_procedures, peer.id, "Neptune", [], pid)] == [
-        procedure.id
-    ]
+    assert [
+        m.id for m in await call(t.db, knowledge.recall_procedures, peer.id, "Neptune", [], pid)
+    ] == [procedure.id]
     url = f"/api/memories/{procedure.id}"
     revoked = (await t.client.patch(url, json={"approved": False})).json()
     assert not revoked["approved"] and revoked["scope"] == "project"
-    assert not await call(t.db, db.recall_procedures, peer.id, "Neptune", [], pid)
+    assert not await call(t.db, knowledge.recall_procedures, peer.id, "Neptune", [], pid)
     assert not await call(t.db, projects.search_context, pid, 1, peer.id, "sum")
     denied = await t.client.patch(url, json={"approved": True, "scope": "session"})
     assert denied.status_code == 422
     restored = await t.client.patch(url, json={"approved": True, "scope": "project"})
     assert restored.json()["origin_run_id"] is None and restored.json()["kind"] == "procedure"
-    assert [m.id for m in await call(t.db, db.recall_procedures, peer.id, "Neptune", [], pid)] == [
-        procedure.id
-    ]
+    assert [
+        m.id for m in await call(t.db, knowledge.recall_procedures, peer.id, "Neptune", [], pid)
+    ] == [procedure.id]
     assert not await call(t.db, projects.search_context, UUID(t.q), 1, peer.id, "sum")
     records = (await t.client.get(f"/api/memories?project_id={pid}")).json()
     assert {r["kind"] for r in records} == {"fact", "procedure"}
@@ -691,8 +692,8 @@ async def test_sibling_context_and_retention(project):
 
 async def test_chosen_threads_belong_to_the_project(project, monkeypatch):
     t = project
-    peer = await db.create_session(t.db, project_id=UUID(t.p))
-    foreign = await db.create_session(t.db, project_id=UUID(t.q))
+    peer = await sessions.create_session(t.db, project_id=UUID(t.p))
+    foreign = await sessions.create_session(t.db, project_id=UUID(t.q))
     message = {"messages": [{"role": "user", "parts": [{"type": "text", "text": "compare"}]}]}
     seen = []
 
@@ -719,12 +720,12 @@ async def test_project_skill_survives_source_thread(project):
     content = (
         b"---\nname: cedar-check\ndescription: Check Cedar totals\n---\nUse the latest source.\n"
     )
-    await call(t.db, db.install_skill, name, content, UUID(t.p))
-    await call(t.db, db.install_skill, name, content, UUID(t.p))
-    with pytest.raises(db.SkillConflictError):
-        await call(t.db, db.install_skill, name, content + b"Other.\n", UUID(t.p))
+    await call(t.db, knowledge.install_skill, name, content, UUID(t.p))
+    await call(t.db, knowledge.install_skill, name, content, UUID(t.p))
+    with pytest.raises(models.SkillConflictError):
+        await call(t.db, knowledge.install_skill, name, content + b"Other.\n", UUID(t.p))
     async with t.db.begin() as conn:
-        await conn.execute(delete(db.Session).where(db.Session.id == t.a))
+        await conn.execute(delete(models.Session).where(models.Session.id == t.a))
     path = f"/api/projects/{t.p}/skills"
     assert (await t.client.get(path)).json() == [name]
     for suffix, status in (("", 404), (f"?project_id={t.q}", 404), (f"?project_id={t.p}", 200)):
@@ -743,7 +744,7 @@ async def test_project_memory_locks_the_project_before_its_thread(project):
         remembering = asyncio.create_task(
             call(
                 t.db,
-                db.save_or_update_memory,
+                knowledge.save_or_update_memory,
                 session_id=t.a,
                 project_id=pid,
                 content="Ordered lock",
@@ -755,7 +756,9 @@ async def test_project_memory_locks_the_project_before_its_thread(project):
         # The waiting memory must not already hold the thread the file save needs next.
         async with t.db.begin() as other:
             await other.execute(
-                select(db.Session.id).where(db.Session.id == t.a).with_for_update(nowait=True)
+                select(models.Session.id)
+                .where(models.Session.id == t.a)
+                .with_for_update(nowait=True)
             )
     memory = await asyncio.wait_for(remembering, 5)
     assert memory.project_id == pid
@@ -764,8 +767,8 @@ async def test_project_memory_locks_the_project_before_its_thread(project):
 async def _finish_artifact(t, path, content, *, session_id=None, share=True, inputs=None):
     """End a turn with one file, shared with the project as a turn shares its results."""
     sid = session_id or t.a
-    root = await db.start_run(t.db, sid, "generate")
-    assert await db.finish_run(
+    root = await sessions.start_run(t.db, sid, "generate")
+    assert await sessions.finish_run(
         t.db,
         root.id,
         status="completed",
@@ -796,7 +799,7 @@ async def test_turn_execution_shares_only_declared_results(project, monkeypatch)
     t = project
     source = (await t.client.post(t.files, json=request(t.file))).json()
     monkeypatch.setattr(turn, "consolidate_turn", AsyncMock())
-    root = await db.start_run(t.db, t.a, "total")
+    root = await sessions.start_run(t.db, t.a, "total")
     permit = turn_state.TurnPermit(asyncio.Semaphore(1))
     await permit.semaphore.acquire()
     current_turn = turn_state.Turn(
@@ -838,7 +841,7 @@ async def test_turn_execution_shares_only_declared_results(project, monkeypatch)
     assert shared["dependency_ids"] == [source["id"]]
     assert shared["freshness"] == "current"
 
-    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    peer = await sessions.create_session(t.db, project_id=UUID(t.p))
     async with t.db() as connection:
         page = await history.runs(connection, UUID(t.p), peer.id, t.a, "", ())
         record = page["items"][0]
@@ -858,22 +861,22 @@ async def test_turn_execution_shares_only_declared_results(project, monkeypatch)
 async def test_history_shows_only_completed_turns_of_other_threads(project):
     t = project
     pid = UUID(t.p)
-    peer, leaving = [await db.create_session(t.db, project_id=pid) for _ in range(2)]
-    foreign = await db.create_session(t.db, project_id=UUID(t.q))
+    peer, leaving = [await sessions.create_session(t.db, project_id=pid) for _ in range(2)]
+    foreign = await sessions.create_session(t.db, project_id=UUID(t.q))
     done = {}
     for sid in (peer.id, leaving.id, foreign.id, t.a):
-        run = await db.start_run(t.db, sid, "done")
-        await db.finish_run(t.db, run.id, status="completed", answer="done")
+        run = await sessions.start_run(t.db, sid, "done")
+        await sessions.finish_run(t.db, run.id, status="completed", answer="done")
         done[sid] = run.id
-    stopped = await db.start_run(t.db, peer.id, "stopped")
-    await db.finish_run(t.db, stopped.id, status="cancelled")
-    running = await db.start_run(t.db, peer.id, "running")
+    stopped = await sessions.start_run(t.db, peer.id, "stopped")
+    await sessions.finish_run(t.db, stopped.id, status="cancelled")
+    running = await sessions.start_run(t.db, peer.id, "running")
     async with t.db.begin() as conn:
         await conn.execute(
-            update(db.Session).where(db.Session.id == leaving.id).values(deleting=True)
+            update(models.Session).where(models.Session.id == leaving.id).values(deleting=True)
         )
         await conn.execute(
-            update(db.Session).where(db.Session.id == peer.id).values(title="key hunter2")
+            update(models.Session).where(models.Session.id == peer.id).values(title="key hunter2")
         )
 
     async with t.db() as conn:
@@ -885,20 +888,22 @@ async def test_history_shows_only_completed_turns_of_other_threads(project):
         for thread in (foreign.id, leaving.id, t.a):
             with pytest.raises(ValueError, match="No visible"):
                 await history.runs(conn, pid, t.a, thread, "", ())
-    await db.finish_run(t.db, running.id, status="cancelled")
+    await sessions.finish_run(t.db, running.id, status="cancelled")
 
 
 async def test_history_batches_file_references_without_changing_pagination(project):
     t = project
     pid = UUID(t.p)
-    peer = await db.create_session(t.db, project_id=pid)
+    peer = await sessions.create_session(t.db, project_id=pid)
     runs = []
     workspace_paths = []
     for index in range(5):
-        run = await db.start_run(t.db, peer.id, "private-marker")
+        run = await sessions.start_run(t.db, peer.id, "private-marker")
         paths = [f"artifacts/{index}-z.txt", f"artifacts/{index}-a.txt"] if index else []
         files = [await stage(t.db, path, b"source", storage=t.storage) for path in paths]
-        assert await db.finish_run(t.db, run.id, status="completed", answer="source", files=files)
+        assert await sessions.finish_run(
+            t.db, run.id, status="completed", answer="source", files=files
+        )
         workspace_paths.extend(paths)
         runs.append((run.id, sorted(workspace_paths)))
 
@@ -933,7 +938,7 @@ async def test_originals_survive_replacement_until_their_thread_is_deleted(proje
     pid = UUID(t.p)
     await _finish_artifact(t, "artifacts/total.txt", b"30", share=False)
     await _finish_artifact(t, "artifacts/total.txt", b"31", share=False)
-    peer = await db.create_session(t.db, project_id=pid)
+    peer = await sessions.create_session(t.db, project_id=pid)
     await sweep(t)
 
     async with t.db() as conn:
@@ -953,11 +958,11 @@ async def test_originals_survive_replacement_until_their_thread_is_deleted(proje
 async def test_search_reaches_the_end_of_a_very_long_turn(project):
     t = project
     pid = UUID(t.p)
-    peer = await db.create_session(t.db, project_id=pid)
-    run = await db.start_run(t.db, t.a, "long")
+    peer = await sessions.create_session(t.db, project_id=pid)
+    run = await sessions.start_run(t.db, t.a, "long")
     # This many distinct words exceed Postgres' 1 MiB limit for one text search vector.
     answer = " ".join(f"w{number}" for number in range(200_000)) + " zanzibar"
-    assert await db.finish_run(t.db, run.id, status="completed", answer=answer)
+    assert await sessions.finish_run(t.db, run.id, status="completed", answer=answer)
 
     found = await call(t.db, projects.search_context, pid, 0, peer.id, "zanzibar")
     assert [(row["kind"], row["id"]) for row in found] == [("exchange", str(run.id))]
@@ -1018,7 +1023,9 @@ async def test_session_file_edit_preserves_kind_guards_conflicts_and_protects_sk
     root = await _finish_artifact(t, "artifacts/report.md", b"old report")
     async with t.db() as conn:
         art = await conn.scalar(
-            select(db.File).where(db.File.session_id == t.a, db.File.path == "artifacts/report.md")
+            select(models.File).where(
+                models.File.session_id == t.a, models.File.path == "artifacts/report.md"
+            )
         )
     assert art is not None and art.origin_run_id == root.id
     art_edit = await t.client.put(
@@ -1161,13 +1168,13 @@ async def test_a_turn_that_starts_during_an_upload_wins(project):
     started = []
 
     async def start_a_turn(*args, **expected):
-        started.append(await db.start_run(t.db, t.a, "during the upload"))
+        started.append(await sessions.start_run(t.db, t.a, "during the upload"))
         await put(*args, **expected)
 
     t.storage.put = start_a_turn
     response = await t.client.post(t.session + "/files", files={"file": ("rows.csv", b"new")})
     assert response.status_code == 409
-    await db.finish_run(t.db, started[0].id, status="cancelled")
+    await sessions.finish_run(t.db, started[0].id, status="cancelled")
     assert (await t.client.get(t.session + "/files")).json() == [t.file]
 
 
@@ -1264,8 +1271,8 @@ async def test_two_project_sessions(postgres, workspace_api):
     p1 = (await client.post("/api/projects", json={"name": "Smoke P1"})).json()
     p2 = (await client.post("/api/projects", json={"name": "Smoke P2"})).json()
     p1_id, p2_id = UUID(p1["id"]), UUID(p2["id"])
-    a = await db.create_session(postgres, project_id=p1_id)
-    b = await db.create_session(postgres, project_id=p2_id)
+    a = await sessions.create_session(postgres, project_id=p1_id)
+    b = await sessions.create_session(postgres, project_id=p2_id)
     marker = f"fleetcurrency{uuid4().hex}"
     shared_id: UUID | None = None
     try:
@@ -1274,33 +1281,35 @@ async def test_two_project_sessions(postgres, workspace_api):
         )
         assert response.status_code == 201
         prompt = "private " * 3000
-        root = await db.start_run(postgres, a.id, prompt)
+        root = await sessions.start_run(postgres, a.id, prompt)
         await turn_workspace.retain_inline_documents(
             runtime, SimpleNamespace(session_id=a.id, run_id=root.id, prompt=prompt)
         )
-        assert await db.finish_run(
+        assert await sessions.finish_run(
             postgres,
             root.id,
             status="completed",
             answer="30",
             files=[await stage(postgres, "artifacts/total.txt", b"30")],
         )
-        assert {item.path for item in await call(postgres, db.list_session_files, a.id)} == {
+        assert {item.path for item in await call(postgres, sessions.list_session_files, a.id)} == {
             "files/rows.csv",
             "artifacts/total.txt",
-            db.inline_document_path(root.id),
+            sessions.inline_document_path(root.id),
         }
-        assert await db.get_saved_result(postgres, a.id, root.id) == "30"
-        assert await db.get_session_prior_prompt(postgres, a.id, root.id) == prompt
-        assert not await call(postgres, db.list_session_files, b.id)
-        assert not await db.list_saved_results(postgres, b.id)
-        assert not await db.get_session_prior_turns(postgres, b.id, max_turns=8, max_chars=16000)
-        for read in [db.get_session_prior_prompt, db.get_saved_result]:
+        assert await sessions.get_saved_result(postgres, a.id, root.id) == "30"
+        assert await sessions.get_session_prior_prompt(postgres, a.id, root.id) == prompt
+        assert not await call(postgres, sessions.list_session_files, b.id)
+        assert not await sessions.list_saved_results(postgres, b.id)
+        assert not await sessions.get_session_prior_turns(
+            postgres, b.id, max_turns=8, max_chars=16000
+        )
+        for read in [sessions.get_session_prior_prompt, sessions.get_saved_result]:
             with pytest.raises(ValueError, match="unavailable"):
                 await read(postgres, b.id, root.id)
         local = await call(
             postgres,
-            db.save_or_update_memory,
+            knowledge.save_or_update_memory,
             project_id=p1_id,
             session_id=a.id,
             content=marker + " private",
@@ -1308,7 +1317,7 @@ async def test_two_project_sessions(postgres, workspace_api):
         )
         shared = await call(
             postgres,
-            db.save_or_update_memory,
+            knowledge.save_or_update_memory,
             project_id=p1_id,
             session_id=a.id,
             content=marker + " shared",
@@ -1318,11 +1327,13 @@ async def test_two_project_sessions(postgres, workspace_api):
         assert {
             m.id
             for m in await call(
-                postgres, db.search_memories, marker, project_id=p1_id, include_global=True
+                postgres, knowledge.search_memories, marker, project_id=p1_id, include_global=True
             )
         } == {local.id, shared.id}
         assert (
-            await call(postgres, db.search_memories, marker, project_id=p2_id, include_global=True)
+            await call(
+                postgres, knowledge.search_memories, marker, project_id=p2_id, include_global=True
+            )
             == []
         )
         promoted = await client.patch(
@@ -1339,19 +1350,25 @@ async def test_two_project_sessions(postgres, workspace_api):
         assert [
             m.id
             for m in await call(
-                postgres, db.search_memories, marker, project_id=p2_id, include_global=True
+                postgres, knowledge.search_memories, marker, project_id=p2_id, include_global=True
             )
         ] == [shared.id]
         assert (
-            await call(postgres, db.search_memories, marker, project_id=p2_id, include_global=False)
+            await call(
+                postgres, knowledge.search_memories, marker, project_id=p2_id, include_global=False
+            )
             == []
         )
     finally:
         async with postgres.begin() as connection:
             if shared_id is not None:
-                await connection.execute(delete(db.Memory).where(db.Memory.id == shared_id))
-            await connection.execute(delete(db.Session).where(db.Session.id.in_([a.id, b.id])))
-            await connection.execute(delete(db.Project).where(db.Project.id.in_([p1_id, p2_id])))
+                await connection.execute(delete(models.Memory).where(models.Memory.id == shared_id))
+            await connection.execute(
+                delete(models.Session).where(models.Session.id.in_([a.id, b.id]))
+            )
+            await connection.execute(
+                delete(models.Project).where(models.Project.id.in_([p1_id, p2_id]))
+            )
 
 
 @pytest.fixture
@@ -1363,7 +1380,7 @@ async def files(postgres):
     async with postgres.begin() as connection:
         connection.add(owner)
         await connection.flush()
-    session = await db.create_session(postgres, project_id=owner.id)
+    session = await sessions.create_session(postgres, project_id=owner.id)
     created = []
 
     async def old_object(content=b"old"):
@@ -1371,8 +1388,8 @@ async def files(postgres):
         created.append(staged.object.key)
         async with postgres.begin() as connection:
             await connection.execute(
-                update(db.StoredObject)
-                .where(db.StoredObject.key == staged.object.key)
+                update(models.StoredObject)
+                .where(models.StoredObject.key == staged.object.key)
                 .values(created_at=func.now() - timedelta(hours=2))
             )
         return staged
@@ -1380,7 +1397,7 @@ async def files(postgres):
     async def left():
         async with postgres() as connection:
             rows = await connection.scalars(
-                select(db.StoredObject.key).where(db.StoredObject.key.in_(created))
+                select(models.StoredObject.key).where(models.StoredObject.key.in_(created))
             )
             keys = set(rows)
         assert keys == set(created) & set(storage.objects)
@@ -1392,7 +1409,7 @@ async def files(postgres):
         )
     finally:
         async with postgres.begin() as connection:
-            await connection.execute(delete(db.Session).where(db.Session.id == session.id))
+            await connection.execute(delete(models.Session).where(models.Session.id == session.id))
             await connection.execute(delete(Project).where(Project.id == owner.id))
 
 
@@ -1400,7 +1417,7 @@ async def test_a_sweep_deletes_old_objects_that_nothing_uses(postgres, files):
     in_thread, in_project = await files.old_object(), await files.old_object()
     unused = await files.old_object()
     fresh = await stage(postgres, "files/new.csv", b"new", storage=files.storage)
-    await call(postgres, db.publish_files, files.session.id, [in_thread])
+    await call(postgres, sessions.publish_files, files.session.id, [in_thread])
     project = Project(name="Sweep")
     async with postgres.begin() as connection:
         connection.add(project)
@@ -1446,21 +1463,23 @@ async def test_a_failed_deletion_is_repeated_by_the_next_sweep(files, monkeypatc
 async def test_a_sweep_leaves_an_object_that_a_file_is_starting_to_use(postgres, files):
     staged = await files.old_object()
     async with postgres.begin() as saving:
-        await db.publish_files(saving, files.session.id, [staged])
+        await sessions.publish_files(saving, files.session.id, [staged])
         await session_cleanup.sweep_objects(files.runtime)
     assert await files.left() == {staged.object.key}
     async with postgres() as connection:
-        [file] = await db.list_session_files(connection, files.session.id)
+        [file] = await sessions.list_session_files(connection, files.session.id)
     assert file.object_key == staged.object.key
 
 
 async def test_search_matches_words_that_sit_in_different_chunks(project):
     t = project
     pid = UUID(t.p)
-    peer = await db.create_session(t.db, project_id=pid)
+    peer = await sessions.create_session(t.db, project_id=pid)
     # The words before "alpha" keep it out of the title, which every chunk carries.
-    run = await db.start_run(t.db, t.a, "x " * 200 + "alpha beta " + "x " * 3500)
-    assert await db.finish_run(t.db, run.id, status="completed", answer="x " * 40_000 + "omega")
+    run = await sessions.start_run(t.db, t.a, "x " * 200 + "alpha beta " + "x " * 3500)
+    assert await sessions.finish_run(
+        t.db, run.id, status="completed", answer="x " * 40_000 + "omega"
+    )
 
     async def hits(query):
         found = await call(t.db, projects.search_context, pid, 0, peer.id, query)
@@ -1473,8 +1492,10 @@ async def test_search_matches_words_that_sit_in_different_chunks(project):
     assert await hits('omega -"alpha beta"') == []
 
     # "gamma" and "delta" stand at neighbouring positions of two different chunks.
-    apart = await db.start_run(t.db, t.a, "y " * 10 + "gamma")
-    assert await db.finish_run(t.db, apart.id, status="completed", answer="y " * 32_254 + "delta")
+    apart = await sessions.start_run(t.db, t.a, "y " * 10 + "gamma")
+    assert await sessions.finish_run(
+        t.db, apart.id, status="completed", answer="y " * 32_254 + "delta"
+    )
     assert await hits('"gamma delta"') == []
     assert await hits('gamma delta -"gamma delta"') == [str(apart.id)]
 
@@ -1487,8 +1508,8 @@ async def test_opened_originals_are_counted_reused_and_recorded(project, monkeyp
     await _finish_artifact(t, "artifacts/total.txt", b"30", share=False, inputs=read)
     changed = await t.client.post(t.session + "/files", files={"file": ("rows.csv", b"10,25")})
     await t.client.post(t.files, json=request(changed.json(), base=v1["id"]))
-    peer = await db.create_session(t.db, project_id=pid)
-    root = await db.start_run(t.db, peer.id, "compare")
+    peer = await sessions.create_session(t.db, project_id=pid)
+    root = await sessions.start_run(t.db, peer.id, "compare")
     async with t.db() as conn:
         earlier = (await history.runs(conn, pid, peer.id, t.a, "", ()))["items"][0]
     own = {f["path"]: f["file_id"] for f in earlier["files"]}
@@ -1519,7 +1540,7 @@ async def test_opened_originals_are_counted_reused_and_recorded(project, monkeyp
         with pytest.raises(ValueError, match="already opened"):
             await files._original(earlier["run_id"], own["files/rows.csv"])
 
-    assert await db.finish_run(
+    assert await sessions.finish_run(
         t.db, root.id, status="completed", answer="compared", project_inputs=mixed
     )
     async with t.db() as conn:

@@ -10,8 +10,8 @@ if TYPE_CHECKING:
 
 import dspy
 
-from fleet_rlm import db as store
 from fleet_rlm.config import Settings
+from fleet_rlm.db import models
 from fleet_rlm.llm.factory import drain_pending_lm_closes
 from fleet_rlm.sandbox.daytona import AsyncDaytona
 from fleet_rlm.skills.registry import SkillRegistry
@@ -23,7 +23,7 @@ class Services:
     """What an operator command needs to release a session without running the application."""
 
     settings: Settings
-    sessionmaker: store.SessionFactory
+    sessionmaker: models.SessionFactory
     daytona: AsyncDaytona
     storage: ObjectStorage
 

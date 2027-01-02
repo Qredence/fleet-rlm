@@ -19,8 +19,17 @@ from sqlalchemy import create_engine, delete, func, text, update
 from sqlalchemy.exc import DataError, IntegrityError
 from support.workspace import call
 
-from fleet_rlm import db, maintenance
-from fleet_rlm.db import (
+from fleet_rlm import maintenance
+from fleet_rlm.db import core, models, optimize, providers, sessions
+from fleet_rlm.db.knowledge import (
+    get_turn_for_refinement,
+    list_memories,
+    recall_procedures,
+    save_or_update_memory,
+    save_turn_memory,
+    search_memories,
+)
+from fleet_rlm.db.models import (
     Base,
     Memory,
     Project,
@@ -29,21 +38,17 @@ from fleet_rlm.db import (
     SessionFactory,
     SessionNotFoundError,
     TurnConflictError,
+)
+from fleet_rlm.db.sessions import (
     create_session,
     finish_run,
     get_session_or_raise,
     get_session_prior_prompt,
     get_session_prior_turns,
     get_session_ui_message_page,
-    get_turn_for_refinement,
-    list_memories,
     reap_stale_runs,
     rebind_session_sandbox,
-    recall_procedures,
     reserve_session_sandbox,
-    save_or_update_memory,
-    save_turn_memory,
-    search_memories,
     start_run,
 )
 from fleet_rlm.optimize import jobs as optimize_runs
@@ -625,21 +630,25 @@ async def test_procedure_recall_requires_approval_scope_and_context(
 async def test_resume_session_deletes_is_bounded_and_retryable(
     postgres, isolated_settings, monkeypatch
 ):
-    project = db.Project(name="Maintenance deletes")
+    project = models.Project(name="Maintenance deletes")
     async with postgres.begin() as connection:
         connection.add(project)
         await connection.flush()
-    healthy = await db.create_session(postgres, project_id=project.id, title="Interrupted delete")
-    flaky = await db.create_session(postgres, project_id=project.id, title="Provider still failing")
-    queued = await db.create_session(postgres, project_id=project.id, title="Next pass")
-    neighbor = await db.create_session(postgres, project_id=project.id, title="Neighbor")
+    healthy = await sessions.create_session(
+        postgres, project_id=project.id, title="Interrupted delete"
+    )
+    flaky = await sessions.create_session(
+        postgres, project_id=project.id, title="Provider still failing"
+    )
+    queued = await sessions.create_session(postgres, project_id=project.id, title="Next pass")
+    neighbor = await sessions.create_session(postgres, project_id=project.id, title="Neighbor")
     marked = [healthy.id, flaky.id, queued.id]
     # Oldest first, ahead of any rows that other tests left marked.
     async with postgres.begin() as connection:
         for index, session_id in enumerate(marked):
             await connection.execute(
-                update(db.Session)
-                .where(db.Session.id == session_id)
+                update(models.Session)
+                .where(models.Session.id == session_id)
                 .values(
                     deleting=True,
                     daytona_sandbox_id=f"sb-{session_id}",
@@ -647,8 +656,8 @@ async def test_resume_session_deletes_is_bounded_and_retryable(
                 )
             )
         await connection.execute(
-            update(db.Session)
-            .where(db.Session.id == neighbor.id)
+            update(models.Session)
+            .where(models.Session.id == neighbor.id)
             .values(daytona_sandbox_id=f"sb-{neighbor.id}")
         )
 
@@ -671,9 +680,9 @@ async def test_resume_session_deletes_is_bounded_and_retryable(
         assert deleted_vms == [f"sb-{healthy.id}"]
         # An unconfirmed VM deletion keeps the row and its files.
         async with postgres() as connection:
-            assert await connection.get(db.Session, healthy.id) is None
-            assert (await connection.get(db.Session, flaky.id)).deleting is True
-            assert (await connection.get(db.Session, neighbor.id)).deleting is False
+            assert await connection.get(models.Session, healthy.id) is None
+            assert (await connection.get(models.Session, flaky.id)).deleting is True
+            assert (await connection.get(models.Session, neighbor.id)).deleting is False
 
         failing.clear()
         second = await maintenance.resume_session_deletes(runtime, limit=2)
@@ -682,13 +691,13 @@ async def test_resume_session_deletes_is_bounded_and_retryable(
         # The completed session is not visited again, and the neighbor is never touched.
         assert deleted_vms == [f"sb-{session_id}" for session_id in marked]
         async with postgres() as connection:
-            assert (await connection.get(db.Session, neighbor.id)).deleting is False
+            assert (await connection.get(models.Session, neighbor.id)).deleting is False
     finally:
         async with postgres.begin() as connection:
             await connection.execute(
-                delete(db.Session).where(db.Session.id.in_([*marked, neighbor.id]))
+                delete(models.Session).where(models.Session.id.in_([*marked, neighbor.id]))
             )
-            await connection.execute(delete(db.Project).where(db.Project.id == project.id))
+            await connection.execute(delete(models.Project).where(models.Project.id == project.id))
 
 
 async def test_schema_revision_check():
@@ -706,25 +715,25 @@ async def test_schema_revision_check():
     engine = SimpleNamespace(connect=connect)
     try:
         with pytest.raises(RuntimeError, match="current: none"):
-            await db.check_schema_revision(engine)
+            await core.check_schema_revision(engine)
         with database.begin() as connection:
             connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32))"))
             connection.execute(
                 text("INSERT INTO alembic_version VALUES (:revision)"), {"revision": previous}
             )
         with pytest.raises(RuntimeError, match=f"current: {previous}; expected: {head}"):
-            await db.check_schema_revision(engine)
+            await core.check_schema_revision(engine)
         with database.begin() as connection:
             connection.execute(
                 text("UPDATE alembic_version SET version_num = :revision"), {"revision": head}
             )
-        await db.check_schema_revision(engine)
+        await core.check_schema_revision(engine)
     finally:
         database.dispose()
 
 
 async def test_partial_provider_update_preserves_credentials_and_fences_old_versions(postgres):
-    provider = await db.create_llm_provider(
+    provider = await providers.create_llm_provider(
         postgres,
         name=str(uuid4()),
         dialect="openai",
@@ -732,7 +741,7 @@ async def test_partial_provider_update_preserves_credentials_and_fences_old_vers
         default_model="previous",
     )
     try:
-        updated = await db.update_llm_provider(
+        updated = await providers.update_llm_provider(
             postgres,
             provider.id,
             expected_updated_at=provider.updated_at,
@@ -740,21 +749,21 @@ async def test_partial_provider_update_preserves_credentials_and_fences_old_vers
         )
         assert updated is not None and updated.default_model is None
         assert updated.api_key_ciphertext == "stored"
-        with pytest.raises(db.ProviderConflictError, match="already exists"):
-            await db.create_llm_provider(postgres, name=provider.name, dialect="openai")
-        with pytest.raises(db.ProviderConflictError, match="Provider changed"):
-            await db.update_llm_provider(
+        with pytest.raises(models.ProviderConflictError, match="already exists"):
+            await providers.create_llm_provider(postgres, name=provider.name, dialect="openai")
+        with pytest.raises(models.ProviderConflictError, match="Provider changed"):
+            await providers.update_llm_provider(
                 postgres,
                 provider.id,
                 expected_updated_at=provider.updated_at,
                 api_key_ciphertext=None,
             )
     finally:
-        await db.delete_llm_provider(postgres, provider.id)
+        await providers.delete_llm_provider(postgres, provider.id)
 
 
 async def test_llm_provider_branch_env_shape_constraint(postgres):
-    valid = await db.create_llm_provider(
+    valid = await providers.create_llm_provider(
         postgres,
         name=str(uuid4()),
         dialect="neon_ai_gateway",
@@ -784,7 +793,7 @@ async def test_llm_provider_branch_env_shape_constraint(postgres):
             },
         ):
             with pytest.raises(IntegrityError, match="ck_llm_providers_branch_env_shape"):
-                await db.create_llm_provider(postgres, name=str(uuid4()), **invalid_kwargs)
+                await providers.create_llm_provider(postgres, name=str(uuid4()), **invalid_kwargs)
         for missing in (
             {"base_url": None},
             {"api_key_ciphertext": None},
@@ -792,64 +801,64 @@ async def test_llm_provider_branch_env_shape_constraint(postgres):
         ):
             credentials = {"base_url": "https://example.test", "api_key_ciphertext": "encrypted"}
             with pytest.raises(IntegrityError, match="ck_llm_providers_explicit_gateway"):
-                await db.create_llm_provider(
+                await providers.create_llm_provider(
                     postgres,
                     name=str(uuid4()),
                     dialect="neon_ai_gateway",
                     **(credentials | missing),
                 )
     finally:
-        await db.delete_llm_provider(postgres, valid.id)
+        await providers.delete_llm_provider(postgres, valid.id)
 
 
 async def test_concurrent_workspace_settings_edits_preserve_separate_fields(
     postgres: SessionFactory,
 ) -> None:
-    saved = await db.get_workspace_settings_overrides(postgres)
+    saved = await providers.get_workspace_settings_overrides(postgres)
     try:
-        await db.reset_workspace_settings_overrides(postgres)
+        await providers.reset_workspace_settings_overrides(postgres)
         await asyncio.gather(
-            db.update_workspace_settings_overrides(postgres, {"rlm_max_iters": 9}),
-            db.update_workspace_settings_overrides(postgres, {"history_max_turns": 6}),
+            providers.update_workspace_settings_overrides(postgres, {"rlm_max_iters": 9}),
+            providers.update_workspace_settings_overrides(postgres, {"history_max_turns": 6}),
         )
-        assert await db.get_workspace_settings_overrides(postgres) == {
+        assert await providers.get_workspace_settings_overrides(postgres) == {
             "rlm_max_iters": 9,
             "history_max_turns": 6,
         }
         await asyncio.gather(
-            db.update_workspace_settings_overrides(postgres, {"rlm_max_depth": 3}),
-            db.update_workspace_settings_overrides(postgres, {"history_max_turns": None}),
+            providers.update_workspace_settings_overrides(postgres, {"rlm_max_depth": 3}),
+            providers.update_workspace_settings_overrides(postgres, {"history_max_turns": None}),
         )
-        assert await db.get_workspace_settings_overrides(postgres) == {
+        assert await providers.get_workspace_settings_overrides(postgres) == {
             "rlm_max_iters": 9,
             "rlm_max_depth": 3,
         }
     finally:
-        await db.reset_workspace_settings_overrides(postgres)
+        await providers.reset_workspace_settings_overrides(postgres)
         if saved:
-            await db.update_workspace_settings_overrides(postgres, saved)
+            await providers.update_workspace_settings_overrides(postgres, saved)
 
 
 @pytest.fixture
 async def runs(postgres):
     async def clear():
         async with postgres.begin() as session:
-            await session.execute(delete(db.OptimizationRun))
+            await session.execute(delete(models.OptimizationRun))
 
     await clear()
     yield postgres
     await clear()
 
 
-def _saved_run(**values) -> db.OptimizationRun:
-    return db.OptimizationRun(
+def _saved_run(**values) -> models.OptimizationRun:
+    return models.OptimizationRun(
         **{"program": "memory", "kind": "optimize", "dataset": "d", "settings": {}} | values
     )
 
 
 async def _start(postgres, **values):
     async with postgres.begin() as session:
-        return await db.start_optimization(session, _saved_run(**values))
+        return await optimize.start_optimization(session, _saved_run(**values))
 
 
 async def test_one_run_at_a_time(runs, isolated_settings):
@@ -859,32 +868,32 @@ async def test_one_run_at_a_time(runs, isolated_settings):
         return_exceptions=True,
     )
     [(run_id, job)] = [item for item in started if isinstance(item, tuple)]
-    assert sum(isinstance(item, db.OptimizationBusyError) for item in started) == 2
+    assert sum(isinstance(item, models.OptimizationBusyError) for item in started) == 2
     assert job.rows == request.rows and job.state is None
 
     # A run that stopped answering gives up its place.
     async with runs.begin() as session:
         await session.execute(
-            update(db.OptimizationRun).values(heartbeat_at=func.now() - timedelta(minutes=2))
+            update(models.OptimizationRun).values(heartbeat_at=func.now() - timedelta(minutes=2))
         )
     second = await _start(runs, program="agent")
     async with runs() as session:
-        silent = await session.get_one(db.OptimizationRun, run_id)
+        silent = await session.get_one(models.OptimizationRun, run_id)
         assert silent.status == "failed" and silent.finished_at
         assert silent.settings == {"model": isolated_settings.decision_model, "version": None}
-        assert (await session.get_one(db.OptimizationRun, second)).status == "running"
+        assert (await session.get_one(models.OptimizationRun, second)).status == "running"
 
 
 async def test_a_cancelled_run_keeps_its_status(runs):
     run_id = await _start(runs)
     async with runs.begin() as session:
-        assert await db.save_optimization_progress(session, run_id, {"cases": 1})
-        assert await db.finish_optimization(session, run_id, "cancelled")
+        assert await optimize.save_optimization_progress(session, run_id, {"cases": 1})
+        assert await optimize.finish_optimization(session, run_id, "cancelled")
     async with runs.begin() as session:
-        assert not await db.save_optimization_progress(session, run_id, {"cases": 2})
-        assert not await db.finish_optimization(session, run_id, "completed", state={})
+        assert not await optimize.save_optimization_progress(session, run_id, {"cases": 2})
+        assert not await optimize.finish_optimization(session, run_id, "completed", state={})
     async with runs() as session:
-        run = await session.get_one(db.OptimizationRun, run_id)
+        run = await session.get_one(models.OptimizationRun, run_id)
         assert (run.status, run.progress) == ("cancelled", {"cases": 1})
 
 
@@ -894,27 +903,27 @@ async def test_a_program_has_one_active_version(runs):
         versions.append(await _start(runs))
         async with runs.begin() as session:
             outcome = {"cases": [{"task": "NUL \x00"}], "state": {"v": number}}
-            await db.finish_optimization(session, versions[-1], "completed", **outcome)
+            await optimize.finish_optimization(session, versions[-1], "completed", **outcome)
     first, second = versions
 
     async def use(run_id):
         async with runs.begin() as session:
-            return await db.use_version(session, "memory", run_id)
+            return await optimize.use_version(session, "memory", run_id)
 
     async def active():
         async with runs() as session:
-            return await db.active_versions(session, "memory", "agent")
+            return await optimize.active_versions(session, "memory", "agent")
 
     assert await active() == {}
     assert await use(first) and await active() == {"memory": {"v": 1}}
     assert await use(second) and await active() == {"memory": {"v": 2}}
     # The table itself allows one version per program, and only from a finished run.
-    row = update(db.OptimizationRun).values(active=True)
+    row = update(models.OptimizationRun).values(active=True)
     for run_id, rule in (
         (first, "optimization_runs_one_active"),
         (await _start(runs), "optimization_runs_check"),
     ):
         with pytest.raises(IntegrityError, match=rule):
             async with runs.begin() as session:
-                await session.execute(row.where(db.OptimizationRun.id == run_id))
+                await session.execute(row.where(models.OptimizationRun.id == run_id))
     assert await use(None) and await active() == {}

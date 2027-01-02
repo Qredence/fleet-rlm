@@ -9,8 +9,9 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
-from fleet_rlm import db
-from fleet_rlm.db import StagedFile, StoredObject
+from fleet_rlm.db import models as db_models
+from fleet_rlm.db import providers, sessions
+from fleet_rlm.db.models import StagedFile, StoredObject
 from fleet_rlm.db.projects import policy_snapshot
 from fleet_rlm.llm import resolution
 from fleet_rlm.storage import StorageIntegrityError, StorageObjectMissing
@@ -34,7 +35,7 @@ class OfflineStore:
     def __init__(self):
         now = datetime.now(UTC)
         self.project_id = uuid4()
-        self.project = db.Project(
+        self.project = db_models.Project(
             id=self.project_id,
             name="Test project",
             revision=0,
@@ -45,9 +46,9 @@ class OfflineStore:
             created_at=now,
             archived_at=None,
         )
-        self.projects: dict[UUID, db.Project] = {self.project_id: self.project}
+        self.projects: dict[UUID, db_models.Project] = {self.project_id: self.project}
         self.session_id = uuid4()
-        self.session = db.Session(
+        self.session = db_models.Session(
             id=self.session_id,
             project_id=self.project_id,
             title="Test session",
@@ -57,11 +58,11 @@ class OfflineStore:
             created_at=now,
             updated_at=now,
         )
-        self.sessions: dict[UUID, db.Session] = {self.session_id: self.session}
+        self.sessions: dict[UUID, db_models.Session] = {self.session_id: self.session}
         self.active_by_session: dict[UUID, UUID] = {}
         self.checkouts = 0
-        self.files: dict[tuple[UUID, str], db.File] = {}
-        self.memories: dict[UUID, db.Memory] = {}
+        self.files: dict[tuple[UUID, str], db_models.File] = {}
+        self.memories: dict[UUID, db_models.Memory] = {}
         self.ui_messages_by_session: dict[UUID, list[dict]] = {}
         self.statements = []
         self.workspace_overrides = {}
@@ -94,7 +95,7 @@ class OfflineStore:
                 continue
             conflict = pid is None if project_id is None else pid in (None, project_id)
             if conflict and existing != content:
-                raise db.SkillConflictError(f"Skill '{name}' already exists")
+                raise db_models.SkillConflictError(f"Skill '{name}' already exists")
         self.skills[(project_id, name)] = content
 
     async def delete_global_skill(self, _db, name):
@@ -114,16 +115,16 @@ class OfflineStore:
             yield self
 
     async def get(self, model, identity, **_options):
-        if model is db.Project:
+        if model is db_models.Project:
             return self.projects.get(identity)
-        if model is db.Session:
+        if model is db_models.Session:
             return self.sessions.get(identity)
-        if model is db.Memory:
+        if model is db_models.Memory:
             return self.memories.get(identity)
         return None
 
     async def delete(self, record):
-        assert isinstance(record, db.Session)
+        assert isinstance(record, db_models.Session)
         self.sessions.pop(record.id)
         self.active_by_session.pop(record.id, None)
         self.files = {key: file for key, file in self.files.items() if key[0] != record.id}
@@ -132,7 +133,7 @@ class OfflineStore:
         assert self.checkouts > 0
         self.statements.append(query)
         if getattr(query, "is_select", False):
-            if query.column_descriptions[0]["type"] is db.Session:
+            if query.column_descriptions[0]["type"] is db_models.Session:
                 params = query.compile().params
                 session = self.sessions.get(params["id_1"])
                 if session:
@@ -158,14 +159,14 @@ class OfflineStore:
         limit = query._limit_clause.value if query._limit_clause is not None else None
         entity = query.column_descriptions[0]["entity"]
 
-        if entity is db.Project:
+        if entity is db_models.Project:
             rows = sorted(self.projects.values(), key=lambda item: item.id, reverse=True)
             if "projects.archived_at IS NULL" in sql:
                 rows = [item for item in rows if item.archived_at is None]
             elif "projects.archived_at IS NOT NULL" in sql:
                 rows = [item for item in rows if item.archived_at is not None]
             return rows[:limit] if limit is not None else rows
-        if entity is db.Memory:
+        if entity is db_models.Memory:
             rows = list(self.memories.values())
             if "id_1" in params:
                 rows = [item for item in rows if item.id == params["id_1"]]
@@ -186,13 +187,13 @@ class OfflineStore:
         desc = query.column_descriptions[0]
         entity = desc["entity"]
         col_name = desc.get("name")
-        if entity is db.Project:
+        if entity is db_models.Project:
             pid = params.get("id_1")
             project = self.projects.get(pid) if isinstance(pid, UUID) else None
             if project is None:
                 return None
             return project
-        if entity is db.Session:
+        if entity is db_models.Session:
             session = self.sessions.get(params.get("id_1"))
             if session is None:
                 return None
@@ -203,9 +204,9 @@ class OfflineStore:
             if col_name == "id":
                 return session.id
             return session
-        if entity is db.Run:
+        if entity is db_models.Run:
             return self.active_by_session.get(params.get("session_id_1", self.session_id))
-        if entity is db.File:
+        if entity is db_models.File:
             session_id = params.get("session_id_1", self.session_id)
             file = self.files.get((session_id, params["path_1"]))
             if file and col_name == "id":
@@ -215,13 +216,13 @@ class OfflineStore:
 
     def add(self, record):
         now = datetime.now(UTC)
-        if isinstance(record, db.StoredObject):
+        if isinstance(record, db_models.StoredObject):
             return  # Only its file is ever looked up.
         if record.id is None:
             record.id = uuid4()
         if record.created_at is None:
             record.created_at = now
-        if isinstance(record, db.Project):
+        if isinstance(record, db_models.Project):
             if record.revision is None:
                 record.revision = 0
             if record.instructions is None:
@@ -231,22 +232,22 @@ class OfflineStore:
             if record.policy_version is None:
                 record.policy_version = 0
             self.projects[record.id] = record
-        elif isinstance(record, db.Session):
+        elif isinstance(record, db_models.Session):
             if record.deleting is None:
                 record.deleting = False
             if record.updated_at is None:
                 record.updated_at = now
             self.sessions[record.id] = record
-        elif isinstance(record, db.Memory):
+        elif isinstance(record, db_models.Memory):
             if record.approved is None:
                 record.approved = False
             self.memories[record.id] = record
 
     async def get_session(self, _sessionmaker, session_id):
         async with self() as connection:
-            session = await connection.get(db.Session, session_id)
+            session = await connection.get(db_models.Session, session_id)
             if session is None or session.deleting:
-                raise db.SessionNotFoundError(session_id)
+                raise db_models.SessionNotFoundError(session_id)
             return session
 
     async def bind_sandbox(
@@ -262,9 +263,9 @@ class OfflineStore:
         async with self():
             session = self.sessions.get(session_id)
             if session is None:
-                raise db.SessionNotFoundError(session_id)
+                raise db_models.SessionNotFoundError(session_id)
             if owner_run_id is not None and self.active_by_session.get(session_id) != owner_run_id:
-                raise db.TurnConflictError
+                raise db_models.TurnConflictError
             if session.daytona_sandbox_id == expected:
                 if allocation_name is not None:
                     if session.pending_sandbox_name != allocation_name:
@@ -299,9 +300,9 @@ class OfflineStore:
         async with self():
             session = self.sessions.get(session_id)
             if session is None:
-                raise db.SessionNotFoundError(session_id)
+                raise db_models.SessionNotFoundError(session_id)
             if session_id in self.active_by_session:
-                raise db.TurnConflictError
+                raise db_models.TurnConflictError
             project = self.projects[session.project_id]
             policy = policy_snapshot(project)
             if admit is not None:
@@ -336,14 +337,14 @@ class OfflineStore:
 
     async def publish_files(self, _db, session_id, files, *, run_id=None):
         paths = [path for owner, path in self.files if owner == session_id]
-        for path in db.replaced_file_paths(paths, (file.path for file in files)):
+        for path in sessions.replaced_file_paths(paths, (file.path for file in files)):
             del self.files[(session_id, path)]
         return [self.publish_file(session_id, file) for file in files]
 
     def publish_file(self, session_id, file):
         record = self.files.setdefault(
             (session_id, file.path),
-            db.File(
+            db_models.File(
                 id=uuid4(), session_id=session_id, path=file.path, created_at=datetime.now(UTC)
             ),
         )
@@ -392,7 +393,7 @@ class OfflineStorage:
     def seed(self, store, path, content, *, kind="artifact"):
         stored = stored_object(content)
         self.objects[stored.key] = content
-        return store.publish_file(store.session_id, db.StagedFile(path, kind, stored))
+        return store.publish_file(store.session_id, db_models.StagedFile(path, kind, stored))
 
     async def put(self, key, path, *, sha256, size):
         assert self.checkouts() == 0
@@ -444,7 +445,7 @@ class MemoryProviders:
     """The provider and settings tables, kept in memory."""
 
     def __init__(self) -> None:
-        self.rows: dict[UUID, db.LLMProvider] = {}
+        self.rows: dict[UUID, db_models.LLMProvider] = {}
         self.overrides: dict[str, object] = {}
 
     async def get_overrides(self, _sessionmaker) -> dict[str, object]:
@@ -452,24 +453,24 @@ class MemoryProviders:
 
     async def update_overrides(self, _sessionmaker, changes) -> dict[str, object]:
         for value in changes.values():
-            provider_id = db.model_provider_id(value)
+            provider_id = providers.model_provider_id(value)
             if provider_id is not None and provider_id not in self.rows:
-                raise db.ProviderConflictError("The selected provider no longer exists")
+                raise db_models.ProviderConflictError("The selected provider no longer exists")
         merged = self.overrides | changes
         self.overrides = {name: value for name, value in merged.items() if value is not None}
         return dict(self.overrides)
 
-    async def list(self, _sessionmaker) -> list[db.LLMProvider]:
+    async def list(self, _sessionmaker) -> list[db_models.LLMProvider]:
         rows = (row for row in self.rows.values())
         return sorted(rows, key=lambda row: (row.name, row.id))
 
-    async def get(self, _sessionmaker, provider_id) -> db.LLMProvider | None:
+    async def get(self, _sessionmaker, provider_id) -> db_models.LLMProvider | None:
         row = self.rows.get(provider_id)
         return row
 
-    async def create(self, _sessionmaker, **values) -> db.LLMProvider:
+    async def create(self, _sessionmaker, **values) -> db_models.LLMProvider:
         now = datetime.now(UTC)
-        row = db.LLMProvider(id=uuid4(), created_at=now, updated_at=now, **values)
+        row = db_models.LLMProvider(id=uuid4(), created_at=now, updated_at=now, **values)
         self.rows[row.id] = row
         return row
 
@@ -477,16 +478,16 @@ class MemoryProviders:
         row = await self.get(_sessionmaker, provider_id)
         if row is not None:
             if expected_updated_at not in (None, row.updated_at):
-                raise db.ProviderConflictError("Provider changed during the request; retry")
+                raise db_models.ProviderConflictError("Provider changed during the request; retry")
             for key, value in values.items():
                 setattr(row, key, value)
             row.updated_at = datetime.now(UTC)
         return row
 
-    async def delete(self, _sessionmaker, provider_id) -> db.LLMProvider | None:
+    async def delete(self, _sessionmaker, provider_id) -> db_models.LLMProvider | None:
         if await self.get(_sessionmaker, provider_id) is None:
             return None
-        db.providers._guard_workspace_provider_removal(self.overrides, provider_id)
+        providers._guard_workspace_provider_removal(self.overrides, provider_id)
         return self.rows.pop(provider_id, None)
 
 

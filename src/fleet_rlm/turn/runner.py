@@ -12,8 +12,8 @@ import mlflow
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
-from fleet_rlm import db as store
 from fleet_rlm.config import Settings, scrub_secrets
+from fleet_rlm.db import models, optimize, sessions
 from fleet_rlm.llm import factory
 from fleet_rlm.llm.access import effective_settings, open_chat_model, open_sub_lm
 from fleet_rlm.memory import module as memory
@@ -63,11 +63,11 @@ class _Prepared:
     """The settings, history and restored sandbox the turn starts from."""
 
     settings: Settings
-    versions: dict[store.ProgramName, store.JsonObject | None]
-    session: store.Session
+    versions: dict[models.ProgramName, models.JsonObject | None]
+    session: models.Session
     prior_turns: list[dict[str, str]]
     sandbox: AsyncSandbox
-    files: list[store.File]
+    files: list[models.File]
 
     @property
     def manifest(self) -> list[dict]:
@@ -80,9 +80,9 @@ class _Routed:
 
     selected_inputs: list[dict]
     selection: SkillSelection
-    memories: list[store.Memory]
-    procedures: list[store.Memory]
-    task_memories: list[store.Memory]
+    memories: list[models.Memory]
+    procedures: list[models.Memory]
+    task_memories: list[models.Memory]
 
 
 @dataclass(frozen=True)
@@ -90,7 +90,7 @@ class _Answer:
     """An answer ready to commit. Its frames reach the browser only after the commit."""
 
     text: str
-    artifacts: list[store.StagedFile]
+    artifacts: list[models.StagedFile]
     # Where the files that the model declared as results go in the thread's project.
     results: dict[str, str]
     memories: list[dict]
@@ -103,7 +103,7 @@ class _Answer:
 class _Outcome:
     """How the turn ended. Only a completed turn has an answer."""
 
-    status: store.TerminalStatus
+    status: models.TerminalStatus
     stage: str
     answer: _Answer | None = None
     error_type: str | None = None
@@ -182,10 +182,10 @@ class TurnExecution:
         sessionmaker, turn = self.runtime.sessionmaker, self.turn
         effective = await effective_settings(self.runtime, turn.settings_snapshot)
         # Read history after starting the run so it includes the previous completed turn.
-        session = await store.get_session_or_raise(sessionmaker, turn.session_id)
+        session = await sessions.get_session_or_raise(sessionmaker, turn.session_id)
         async with sessionmaker() as db:
-            versions = await store.active_versions(db, "agent", "skills")
-        prior_turns = await store.get_session_prior_turns(
+            versions = await optimize.active_versions(db, "agent", "skills")
+        prior_turns = await sessions.get_session_prior_turns(
             sessionmaker,
             turn.session_id,
             max_turns=effective.history_max_turns,
@@ -197,8 +197,8 @@ class TurnExecution:
         return _Prepared(effective, versions, session, prior_turns, sandbox, files)
 
     async def open_sandbox(
-        self, session: store.Session, settings: Settings
-    ) -> tuple[AsyncSandbox, list[store.File]]:
+        self, session: models.Session, settings: Settings
+    ) -> tuple[AsyncSandbox, list[models.File]]:
         self.stage = "sandbox.acquire"
         existing_sandbox_id = session.daytona_sandbox_id
         with (
@@ -219,7 +219,7 @@ class TurnExecution:
                 )
         self.stage = "workspace.hydrate"
         async with self.runtime.sessionmaker() as db:
-            files = await store.list_session_files(db, self.turn.session_id)
+            files = await sessions.list_session_files(db, self.turn.session_id)
         with workspace_span(
             "fleet.workspace.hydrate", attributes={"fleet.file_count": len(files)}
         ) as span:
@@ -393,7 +393,7 @@ class TurnExecution:
             )
         )
 
-    async def publish(self, prepared: _Prepared) -> list[store.StagedFile]:
+    async def publish(self, prepared: _Prepared) -> list[models.StagedFile]:
         self.stage = "workspace.publish"
         with self.activity.step("publish") as (row_id, info):
             artifacts = await stage_turn_artifacts(
@@ -441,7 +441,9 @@ class TurnExecution:
             draft,
         )
 
-    def results(self, result: dspy.Prediction, artifacts: list[store.StagedFile]) -> dict[str, str]:
+    def results(
+        self, result: dspy.Prediction, artifacts: list[models.StagedFile]
+    ) -> dict[str, str]:
         declared = {
             path.removeprefix(f"{WORKSPACE}/")
             for path in getattr(result, "artifact_paths", None) or ()
@@ -477,7 +479,7 @@ class TurnExecution:
         )
 
     async def write(
-        self, status: store.TerminalStatus, parts: list[dict], error: str | None, **result
+        self, status: models.TerminalStatus, parts: list[dict], error: str | None, **result
     ) -> bool:
         if self.project is not None:
             result["project_inputs"] = self.project.inputs()

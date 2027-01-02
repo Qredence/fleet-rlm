@@ -13,10 +13,11 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from fleet_rlm import db as store
 from fleet_rlm.api import chat, files, knowledge, optimize, projects, providers, sessions
 from fleet_rlm.api.deps import DbDep, RuntimeDep, WorkspaceAccess, require_auth
 from fleet_rlm.config import WORKSPACE_STARTUP_HELP, Settings
+from fleet_rlm.db import core, models
+from fleet_rlm.db import sessions as db_sessions
 from fleet_rlm.db.projects import ProjectError
 from fleet_rlm.llm import catalog, factory, gateway, resolution
 from fleet_rlm.llm.access import ModelDiscoveryError
@@ -53,10 +54,10 @@ def _log_sweep_failure(sweep: asyncio.Task[bool]) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     settings = Settings()
-    engine, sessionmaker = store.create_db(settings)
+    engine, sessionmaker = core.create_db(settings)
     try:
-        await store.check_schema_revision(engine)
-        await store.reap_stale_runs(sessionmaker, settings.stale_run_timeout_seconds)
+        await core.check_schema_revision(engine)
+        await db_sessions.reap_stale_runs(sessionmaker, settings.stale_run_timeout_seconds)
         dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
         skills = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
         turn_semaphore = asyncio.Semaphore(settings.max_concurrent_turns_per_worker)
@@ -142,8 +143,8 @@ app = FastAPI(
         resolution.InvalidWorkspaceSettings: _answer(409),
         ModelDiscoveryError: _answer(503),
         ProjectError: _project_error,
-        store.ProviderConflictError: _answer(409),
-        store.SessionNotFoundError: _answer(404, "Session not found"),
+        models.ProviderConflictError: _answer(409),
+        models.SessionNotFoundError: _answer(404, "Session not found"),
         StorageObjectMissing: _answer(404, "File not found"),
         StorageError: _answer(503, "Workspace storage unavailable"),
         SandboxStartupError: _answer(503, WORKSPACE_STARTUP_HELP, log="Workspace startup failed"),

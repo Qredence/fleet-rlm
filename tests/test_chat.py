@@ -33,11 +33,12 @@ from support.models import BlockedModel, IdleInterpreter, PromptCapture
 from support.sandbox import LocalSandbox
 from support.workspace import PAYLOAD, OfflineStorage
 
-from fleet_rlm import api, db
+from fleet_rlm import api
 from fleet_rlm.api import chat as chat_routes
 from fleet_rlm.api import deps as dependencies
 from fleet_rlm.api import sessions as session_routes
 from fleet_rlm.config import Settings, scrub_secrets
+from fleet_rlm.db import knowledge, models, sessions
 from fleet_rlm.llm import factory
 from fleet_rlm.memory import module as memories_api
 from fleet_rlm.rlm import agent
@@ -161,13 +162,15 @@ async def test_chat_recovers_inline_documents_with_empty_recent_history(offline,
     original_id = uuid4()
     prompt = "ledger\n" + "x" * 20_000 + "\nlast row"
     monkeypatch.setattr(
-        db, "list_unpublished_inline_documents", AsyncMock(return_value=[original_id])
+        sessions, "list_unpublished_inline_documents", AsyncMock(return_value=[original_id])
     )
-    monkeypatch.setattr(db, "get_session_prior_prompt", AsyncMock(return_value=prompt))
+    monkeypatch.setattr(sessions, "get_session_prior_prompt", AsyncMock(return_value=prompt))
     monkeypatch.setattr(
-        db, "list_saved_results", AsyncMock(return_value=[{"run_id": str(original_id)}])
+        sessions, "list_saved_results", AsyncMock(return_value=[{"run_id": str(original_id)}])
     )
-    monkeypatch.setattr(db, "get_saved_result", AsyncMock(return_value="Previous saved total"))
+    monkeypatch.setattr(
+        sessions, "get_saved_result", AsyncMock(return_value="Previous saved total")
+    )
 
     def run_result(value):
         return SimpleNamespace(exit_code=0, stdout=value)
@@ -178,7 +181,7 @@ async def test_chat_recovers_inline_documents_with_empty_recent_history(offline,
     files.remove = AsyncMock()
 
     async def run_workspace_task(workspace):
-        path = db.inline_document_path(original_id)
+        path = sessions.inline_document_path(original_id)
         assert workspace.inputs.prior_turns == []
         assert any(entry["path"] == path for entry in workspace.inputs.files_manifest)
         restored = [call.args[1] for call in files.upload_file.await_args_list]
@@ -192,7 +195,9 @@ async def test_chat_recovers_inline_documents_with_empty_recent_history(offline,
     monkeypatch.setattr(agent, "run_workspace_task", AsyncMock(side_effect=run_workspace_task))
     response = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
     assert response.status_code == 200 and "Verified" in response.text
-    stored = offline.store.files[(offline.store.session_id, db.inline_document_path(original_id))]
+    stored = offline.store.files[
+        (offline.store.session_id, sessions.inline_document_path(original_id))
+    ]
     assert stored.sha256 == hashlib.sha256(prompt.encode()).hexdigest()
     offline.sandbox.fs.remove.assert_awaited_once()
 
@@ -699,7 +704,7 @@ async def test_chat_rejects_invalid_workspace_settings_without_lm_call_or_strand
             run.settings_snapshot = invalid
             return run
 
-        monkeypatch.setattr(db, "start_run", start_with_bad_snapshot)
+        monkeypatch.setattr(sessions, "start_run", start_with_bad_snapshot)
 
     run_task = AsyncMock(side_effect=AssertionError("LM must not run with invalid settings"))
     monkeypatch.setattr(agent, "run_workspace_task", run_task)
@@ -741,7 +746,7 @@ async def test_turn_keeps_pinned_settings_snapshot(offline, monkeypatch, tmp_pat
         return dspy.Prediction(answer="Pinned", artifact_paths=[])
 
     sandbox = LocalSandbox(tmp_path)
-    monkeypatch.setattr(db, "start_run", admit_then_edit)
+    monkeypatch.setattr(sessions, "start_run", admit_then_edit)
     monkeypatch.setattr(turn_workspace, "allocate_session_sandbox", AsyncMock(return_value=sandbox))
     monkeypatch.setattr(turn_workspace, "prepare_sandbox", AsyncMock())
     monkeypatch.setattr(agent, "run_workspace_task", capture_task)
@@ -1276,7 +1281,7 @@ async def test_queued_client_disconnect_never_admits_root(
     semaphore = QueueProbe(0)
     api.app.state.runtime = replace(api.app.state.runtime, turn_semaphore=semaphore)
     admit = AsyncMock()
-    monkeypatch.setattr(db, "start_run", admit)
+    monkeypatch.setattr(sessions, "start_run", admit)
     connection, sent = chat_connection(f"{offline.base}/chat", disconnected, fail_send=False)
     request = asyncio.create_task(api.app(*connection))
     try:
@@ -1297,7 +1302,7 @@ async def test_chat_admission_timeout_leaves_root_uncreated(offline, monkeypatch
     api.app.state.runtime = replace(api.app.state.runtime, turn_semaphore=semaphore)
     monkeypatch.setattr(chat_routes, "_CHAT_ADMISSION_SECONDS", 0.02)
     admit = AsyncMock()
-    monkeypatch.setattr(db, "start_run", admit)
+    monkeypatch.setattr(sessions, "start_run", admit)
 
     response = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
     assert response.status_code == 503
@@ -1444,7 +1449,7 @@ async def test_workspace_browses_checkout_and_skips_symlinks(offline, monkeypatc
     assert timed_out.json() == []
 
 
-_read_all_messages = db.get_session_ui_message_page
+_read_all_messages = sessions.get_session_ui_message_page
 
 
 async def test_transcript_pages_exclude_running_turns_and_keep_turns_together(offline, monkeypatch):
@@ -1477,7 +1482,7 @@ async def test_transcript_pages_exclude_running_turns_and_keep_turns_together(of
 
         runtime = api.app.state.runtime
         api.app.state.runtime = replace(runtime, sessionmaker=sessionmaker)
-        monkeypatch.setattr(db, "get_session_ui_message_page", _read_all_messages)
+        monkeypatch.setattr(sessions, "get_session_ui_message_page", _read_all_messages)
         path = f"{offline.base}/messages"
         first = await offline.client.get(path, params={"limit": 2})
         first.raise_for_status()
@@ -1638,9 +1643,9 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
 ):
     run_id = uuid4()
     session_id = offline.store.session_id
-    run = db.Run(id=run_id, status="failed", prompt="x" * 2001, ui_parts=[])
+    run = models.Run(id=run_id, status="failed", prompt="x" * 2001, ui_parts=[])
     lookup = AsyncMock(return_value=None)
-    monkeypatch.setattr(db, "get_turn_for_refinement", lookup)
+    monkeypatch.setattr(knowledge, "get_turn_for_refinement", lookup)
     content = "When an extract is truncated, search for a narrower source before opening it."
     draft = {"content": content, "evidence_ref": "web_open.truncated", "skill_name": "table"}
     malformed = {"memory": {"content": content}}
@@ -1676,7 +1681,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
 
     async def save(_db, sid, source_id, **fields):
         assert (sid, source_id) == (session_id, run_id)
-        record = db.Memory(
+        record = models.Memory(
             kind="procedure",
             scope="session",
             session_id=sid,
@@ -1690,7 +1695,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
         return record
 
     save_memory = AsyncMock(side_effect=save)
-    monkeypatch.setattr(db, "save_turn_memory", save_memory)
+    monkeypatch.setattr(knowledge, "save_turn_memory", save_memory)
     source = {"session_id": str(session_id), "run_id": str(run_id)}
 
     async def save_procedure(**options):
@@ -1807,7 +1812,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
 
 async def test_memories_bounds_ranked_search_without_affecting_browse(offline, monkeypatch):
     query = AsyncMock(return_value=[])
-    monkeypatch.setattr(db, "list_memories", query)
+    monkeypatch.setattr(knowledge, "list_memories", query)
 
     for params, term, limit in (
         ({"q": " solar ", "limit": 500}, "solar", 100),

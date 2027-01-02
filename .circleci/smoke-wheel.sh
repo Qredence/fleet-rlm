@@ -25,7 +25,7 @@ import fleet_rlm
 from fleet_rlm import cli
 from fleet_rlm.api import app
 from fleet_rlm.config import Settings
-from fleet_rlm.db import alembic_config_path
+from fleet_rlm.db.core import alembic_config_path
 from fleet_rlm.optimize.metrics import rlm_metric
 from fleet_rlm.optimize import programs
 from fleet_rlm.optimize.jobs import builtin_rows

@@ -42,6 +42,7 @@ from support.models import PromptCapture, write_skill
 from support.sandbox import LocalSandbox
 
 from fleet_rlm.config import Settings
+from fleet_rlm.db import sessions as db_sessions
 from fleet_rlm.llm import factory as llm_factory
 from fleet_rlm.llm import resolution
 from fleet_rlm.memory.module import (
@@ -1900,8 +1901,8 @@ async def test_chat_sandbox_discards_stale_allocation_before_rebind_and_hydrate(
     reserve = AsyncMock(return_value=("fleet-pending", recovering))
     rebind = AsyncMock()
     hydrate = AsyncMock()
-    monkeypatch.setattr(turn_workspace.store, "reserve_session_sandbox", reserve)
-    monkeypatch.setattr(turn_workspace.store, "rebind_session_sandbox", rebind)
+    monkeypatch.setattr(db_sessions, "reserve_session_sandbox", reserve)
+    monkeypatch.setattr(db_sessions, "rebind_session_sandbox", rebind)
     monkeypatch.setattr(turn_execution, "hydrate_workspace", hydrate)
 
     runtime = SimpleNamespace(sessionmaker=object(), settings=settings)

@@ -14,7 +14,6 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from fleet_rlm import db as store
 from fleet_rlm.api.deps import (
     DbDep,
     RuntimeDep,
@@ -22,6 +21,7 @@ from fleet_rlm.api.deps import (
     require_session,
     stream_temp_download,
 )
+from fleet_rlm.db import models, sessions
 from fleet_rlm.db.projects import MAX_EDIT_BYTES, lock_member
 from fleet_rlm.llm.access import effective_settings
 from fleet_rlm.runtime import Runtime
@@ -37,17 +37,17 @@ from fleet_rlm.storage import StorageIntegrityError, StorageObjectMissing
 from fleet_rlm.turn.workspace import store_file
 
 
-async def workspace_file(runtime: Runtime, session_id: UUID, file_path: str) -> store.File:
+async def workspace_file(runtime: Runtime, session_id: UUID, file_path: str) -> models.File:
     if not valid_file_path(file_path):
         raise HTTPException(400, "Invalid workspace path")
     async with runtime.sessionmaker() as db:
         file = await db.scalar(
-            select(store.File)
-            .join(store.Session)
+            select(models.File)
+            .join(models.Session)
             .where(
-                store.File.session_id == session_id,
-                store.File.path == file_path,
-                store.Session.deleting.is_(False),
+                models.File.session_id == session_id,
+                models.File.path == file_path,
+                models.Session.deleting.is_(False),
             )
         )
         if file is None:
@@ -59,7 +59,7 @@ async def workspace_file(runtime: Runtime, session_id: UUID, file_path: str) -> 
 
 async def copy_committed_file(
     runtime: Runtime,
-    record: store.File,
+    record: models.File,
     path: Path,
     *,
     max_bytes: int | None = None,
@@ -86,7 +86,7 @@ async def copy_committed_file(
 
 
 async def read_workspace_file(
-    runtime: Runtime, record: store.File, *, max_bytes: int, expected_sha: str | None = None
+    runtime: Runtime, record: models.File, *, max_bytes: int, expected_sha: str | None = None
 ) -> bytes:
     with TemporaryDirectory(prefix="fleet-read-") as temporary:
         path = Path(temporary) / "file"
@@ -130,11 +130,11 @@ async def _spool_upload(upload: UploadFile, path: Path, limit: int | None = None
 
 async def _lock_idle_session(
     db: AsyncSession, session_id: UUID, path: str, expected_sha256: str | None
-) -> store.Session:
+) -> models.Session:
     session = await lock_member(db, session_id)
     await require_idle(db, session)
     if expected_sha256 is not None:
-        await store.require_file_version(db, session_id, path, expected_sha256)
+        await sessions.require_file_version(db, session_id, path, expected_sha256)
     return session
 
 
@@ -144,7 +144,7 @@ async def _save_upload(
     path: str,
     upload: UploadFile,
     *,
-    kind: store.FileKind = "input",
+    kind: models.FileKind = "input",
     expected_sha256: str | None = None,
     limit: int | None = None,
 ) -> FileView:
@@ -158,7 +158,9 @@ async def _save_upload(
     # A turn, an edit or a deletion can start during the upload. The first one wins.
     async with runtime.sessionmaker.begin() as db:
         await _lock_idle_session(db, session_id, path, expected_sha256)
-        [file] = await store.publish_files(db, session_id, [store.StagedFile(path, kind, stored)])
+        [file] = await sessions.publish_files(
+            db, session_id, [models.StagedFile(path, kind, stored)]
+        )
     return FileView.model_validate(file)
 
 
@@ -175,7 +177,7 @@ async def upload_file(
     if not safe_component(name):
         raise HTTPException(400, "Invalid filename")
     path = f"files/{name}"
-    if path.startswith(store.INLINE_DOCUMENT_PREFIX):
+    if path.startswith(models.INLINE_DOCUMENT_PREFIX):
         raise HTTPException(400, "This filename prefix is reserved for saved inline documents")
     return await _save_upload(runtime, session_id, path, file)
 
@@ -183,7 +185,7 @@ async def upload_file(
 def _validate_editable_path(file_path: str) -> None:
     if not valid_file_path(file_path):
         raise HTTPException(400, "Invalid file path")
-    if file_path.startswith(store.INLINE_DOCUMENT_PREFIX):
+    if file_path.startswith(models.INLINE_DOCUMENT_PREFIX):
         raise HTTPException(422, "Inline messages cannot be edited")
     if file_path.startswith("artifacts/") and file_path.rsplit("/", 1)[-1] == "SKILL.md":
         raise HTTPException(422, "SKILL.md artifacts are read-only")
@@ -216,7 +218,7 @@ async def save_edited_file(
 @router.get("/files")
 async def session_files(session_id: UUID, db: DbDep) -> list[FileView]:
     await require_session(db, session_id)
-    files = await store.list_session_files(db, session_id)
+    files = await sessions.list_session_files(db, session_id)
     return [FileView.model_validate(file) for file in files]
 
 
@@ -249,7 +251,7 @@ async def _browse_sandbox(runtime: Runtime, session_id: UUID) -> tuple[AsyncSand
 async def browse_workspace(session_id: UUID, runtime: RuntimeDep) -> list[WorkspaceEntry]:
     sandbox, timeout = await _browse_sandbox(runtime, session_id)
     async with runtime.sessionmaker() as db:
-        records = await store.list_session_files(db, session_id)
+        records = await sessions.list_session_files(db, session_id)
     entries = {
         record.path: WorkspaceEntry(
             path=record.path, size_bytes=record.size_bytes, revision=record.sha256

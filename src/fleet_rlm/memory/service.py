@@ -10,7 +10,7 @@ from uuid import UUID
 
 import mlflow
 
-from fleet_rlm import db as store
+from fleet_rlm.db import knowledge, models, optimize, sessions
 from fleet_rlm.llm import factory
 from fleet_rlm.llm.access import effective_settings, open_decision_lm, open_sub_lm
 from fleet_rlm.memory import module as memory
@@ -66,7 +66,7 @@ async def consolidate_turn(
         runtime.memory_semaphore.release()
 
 
-def memory_context(records: Sequence[store.Memory]) -> list[dict]:
+def memory_context(records: Sequence[models.Memory]) -> list[dict]:
     return [
         {
             "id": str(record.id),
@@ -83,7 +83,7 @@ async def _save_memory(runtime: Runtime, turn: Turn, candidate: memory.MemoryCan
         return
     try:
         async with runtime.sessionmaker.begin() as db:
-            await store.save_or_update_memory(
+            await knowledge.save_or_update_memory(
                 db,
                 project_id=turn.project_id,
                 session_id=turn.session_id,
@@ -101,13 +101,13 @@ async def _consolidate_memory(
     answer: str,
     memories: list[dict],
 ) -> None:
-    answer = store.transcript_value(answer)
+    answer = sessions.transcript_value(answer)
     try:
         async with asyncio.timeout(_MEMORY_EXECUTION_SECONDS):
             effective = await effective_settings(runtime, turn.settings_snapshot)
             async with runtime.sessionmaker() as db:
-                versions = await store.active_versions(db, "memory")
-                candidates = await store.search_memories(
+                versions = await optimize.active_versions(db, "memory")
+                candidates = await knowledge.search_memories(
                     db,
                     f"{turn.prompt}\n{answer}",
                     project_id=turn.project_id,
@@ -157,9 +157,9 @@ async def _consolidate_memory(
 def record_memory_evidence(
     activity: RunActivity,
     row_id: str | None,
-    records: list[store.Memory],
-    procedures: list[store.Memory],
-    supplied: list[store.Memory],
+    records: list[models.Memory],
+    procedures: list[models.Memory],
+    supplied: list[models.Memory],
 ) -> None:
     activity.evidence(
         row_id,
@@ -186,7 +186,7 @@ def record_memory_evidence(
 
 async def retrieve_turn_memories(
     runtime: Runtime, turn: Turn, selected: list[str]
-) -> tuple[list[store.Memory], list[store.Memory], list[store.Memory]]:
+) -> tuple[list[models.Memory], list[models.Memory], list[models.Memory]]:
     with workspace_span("fleet.memory.retrieve", span_type="RETRIEVER") as retrieval:
         if retrieval is not None:
             record(retrieval.set_inputs, {"selected_skills": selected})
@@ -195,13 +195,13 @@ async def retrieve_turn_memories(
             procedure_query = _skill_mention(name).sub(" ", procedure_query)
         async with runtime.sessionmaker() as db:
             # Recall approved project facts first, then fill remaining slots with global facts.
-            records = await store.search_memories(
+            records = await knowledge.search_memories(
                 db,
                 turn.prompt,
                 project_id=turn.project_id,
                 include_global=True,
             )
-            procedures = await store.recall_procedures(
+            procedures = await knowledge.recall_procedures(
                 db,
                 turn.session_id,
                 procedure_query.strip(),
@@ -210,7 +210,7 @@ async def retrieve_turn_memories(
             )
             task_memories = records
             if "skill-creator" in selected:
-                task_memories = await store.list_approved_session_memories(db, turn.session_id)
+                task_memories = await knowledge.list_approved_session_memories(db, turn.session_id)
         if retrieval is not None:
             record(
                 retrieval.set_outputs,

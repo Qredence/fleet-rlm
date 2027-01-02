@@ -33,9 +33,10 @@ from support.models import FakeMemoryLM, FakeSkillLM
 from support.sandbox import LocalSandbox
 from support.workspace import PAYLOAD
 
-from fleet_rlm import db
 from fleet_rlm.api import optimize as http_optimize
 from fleet_rlm.config import Settings
+from fleet_rlm.db import models
+from fleet_rlm.db import optimize as db_optimize
 from fleet_rlm.llm import catalog, credentials, factory, resolution
 from fleet_rlm.memory import service as memories
 from fleet_rlm.memory.module import (
@@ -961,8 +962,8 @@ def saved(monkeypatch):
     async def finish(_session, _run_id, status, **outcome):
         state.outcome = status, outcome
 
-    monkeypatch.setattr(optimize_runs.store, "save_optimization_progress", progress)
-    monkeypatch.setattr(optimize_runs.store, "finish_optimization", finish)
+    monkeypatch.setattr(db_optimize, "save_optimization_progress", progress)
+    monkeypatch.setattr(db_optimize, "finish_optimization", finish)
     monkeypatch.setattr(optimize_runs, "_HEARTBEAT_SECONDS", 0.05)
 
     @asynccontextmanager
@@ -1057,8 +1058,8 @@ async def optimize(workspace_api, monkeypatch):
 
     async def clear():
         async with runtime.sessionmaker.begin() as session:
-            await session.execute(delete(db.OptimizationRun))
-            await session.execute(delete(db.Dataset))
+            await session.execute(delete(models.OptimizationRun))
+            await session.execute(delete(models.Dataset))
 
     monkeypatch.setattr(optimize_runs, "_work", work)
     page.start, page.finish = start, finish
@@ -1158,7 +1159,7 @@ async def test_chats_use_the_chosen_versions(offline, monkeypatch):
     async def consolidate(*_args, state=None, **_options):
         seen["memory"] = state
 
-    monkeypatch.setattr(db, "active_versions", active)
+    monkeypatch.setattr(db_optimize, "active_versions", active)
     monkeypatch.setattr(routing, "select_skills_async", select)
     monkeypatch.setattr(agent, "run_workspace_task", run)
     monkeypatch.setattr(memories.memory, "consolidate_memory", consolidate)
@@ -1206,7 +1207,7 @@ async def test_ignored_handles_provider_errors_and_floating_models(
     }
     valid_skills = skill_version
     mismatched_skills = valid_skills | {"decision_model": "typesafe:jev-1.13.0"}
-    states: dict[db.ProgramName, db.JsonObject | None] = {
+    states: dict[models.ProgramName, models.JsonObject | None] = {
         "memory": valid_memory,
         "skills": mismatched_skills,
     }
@@ -1260,7 +1261,7 @@ async def test_ignored_handles_provider_errors_and_floating_models(
     # Floating decision models ignore every tuned gate, even when names match.
     for floating in ("typesafe:jev-latest", "typesafe/jev-preview"):
         await resolve_model(floating)
-        floating_states: dict[db.ProgramName, db.JsonObject | None] = {
+        floating_states: dict[models.ProgramName, models.JsonObject | None] = {
             "memory": valid_memory | {"decision_model": floating},
             "skills": valid_skills | {"decision_model": floating},
         }

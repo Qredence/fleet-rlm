@@ -20,8 +20,8 @@ from dspy.lm15 import (
     UnsupportedModelError,
 )
 
-from fleet_rlm import db as store
 from fleet_rlm.config import WORKSPACE_STARTUP_HELP, scrub_secrets
+from fleet_rlm.db import models, sessions
 from fleet_rlm.llm import gateway, resolution
 from fleet_rlm.llm.factory import is_timeout_error, iter_error_chain
 from fleet_rlm.runtime import Runtime
@@ -93,12 +93,12 @@ class Turn:
 
 
 async def finish_turn(
-    sessionmaker: store.SessionFactory,
+    sessionmaker: models.SessionFactory,
     turn: Turn,
-    status: store.TerminalStatus,
+    status: models.TerminalStatus,
     **result,
 ) -> bool:
-    committed = await store.finish_run(
+    committed = await sessions.finish_run(
         sessionmaker,
         turn.run_id,
         status=status,
