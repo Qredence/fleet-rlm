@@ -22,7 +22,7 @@ from dspy.experimental import Noul
 from pydantic import SecretStr
 from support.workspace import MemoryProviders, public_address
 
-from fleet_rlm import api, db, optimize_runs
+from fleet_rlm import api, db
 from fleet_rlm.config import Settings, normalize_neon_ai_gateway_base_url
 from fleet_rlm.llm import access as model_access
 from fleet_rlm.llm import catalog as llm_catalog
@@ -43,6 +43,7 @@ from fleet_rlm.llm.credentials import (
 )
 from fleet_rlm.llm.factory import KEYLESS_API_KEY, PROVIDER_DIALECTS
 from fleet_rlm.llm.resolution import settings_lm
+from fleet_rlm.optimize import jobs as optimize_runs
 from fleet_rlm.optimize import programs as optimize_programs
 from fleet_rlm.turn.state import is_timeout_error, turn_failure_message
 
@@ -1262,7 +1263,8 @@ async def test_workspace_settings_upsert_validates_before_committing():
 async def test_sanitize_overrides_and_cli_reject_invalid_values_without_leaking_secrets(
     settings, monkeypatch
 ):
-    from fleet_rlm import cli, optimize_runs
+    from fleet_rlm import cli
+    from fleet_rlm.optimize import jobs as optimize_runs
 
     assert resolution.sanitize_overrides(
         {

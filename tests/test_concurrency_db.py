@@ -19,11 +19,7 @@ from sqlalchemy import create_engine, delete, func, text, update
 from sqlalchemy.exc import DataError, IntegrityError
 from support.workspace import call
 
-from fleet_rlm import (
-    db,
-    maintenance,
-    optimize_runs,
-)
+from fleet_rlm import db, maintenance
 from fleet_rlm.db import (
     Base,
     Memory,
@@ -50,7 +46,8 @@ from fleet_rlm.db import (
     search_memories,
     start_run,
 )
-from fleet_rlm.optimize_runs import Request
+from fleet_rlm.optimize import jobs as optimize_runs
+from fleet_rlm.optimize.jobs import Request
 from fleet_rlm.runtime import Services
 from fleet_rlm.sandbox.daytona import DaytonaError
 

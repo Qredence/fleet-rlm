@@ -97,8 +97,8 @@ The turn coordinator buffers definitive artifact and answer frames until root fi
 
 The Optimization page and `fleet-rlm optimize` share one optimizer. It has four parts:
 
-- [`optimize/specs.py`](../src/fleet_rlm/optimize/specs.py) owns the shared program literals (`ProgramName`, `OptimizationKind`, `Budget`, `ModelRole`) and the `Request` / `Job` stdin wire contract with zero database, storage or supervisor imports, keeping `datasets/`, `optimize/programs.py` and `optimize/worker.py` isolated from `db/`, `storage.py` and `optimize_runs.py`.
-- [`optimize_runs.py`](../src/fleet_rlm/optimize_runs.py) claims the single running slot in `optimization_runs`, starts a worker process and follows it. The job travels over stdin. The worker starts in an empty folder with an allowlisted environment, so it holds no database or storage access. A heartbeat saves progress every two seconds. Changing the row's status cancels the run: the next heartbeat finds no running row and asks the worker to stop.
+- [`optimize/specs.py`](../src/fleet_rlm/optimize/specs.py) owns the shared program literals (`ProgramName`, `OptimizationKind`, `Budget`, `ModelRole`) and the `Request` / `Job` stdin wire contract with zero database, storage or supervisor imports, keeping `optimize/datasets.py`, `optimize/programs.py` and `optimize/worker.py` isolated from `db/`, `storage.py` and `optimize/jobs.py`.
+- [`optimize/jobs.py`](../src/fleet_rlm/optimize/jobs.py) claims the single running slot in `optimization_runs`, starts a worker process and follows it. The job travels over stdin. The worker starts in an empty folder with an allowlisted environment, so it holds no database or storage access. A heartbeat saves progress every two seconds. Changing the row's status cancels the run: the next heartbeat finds no running row and asks the worker to stop.
 - [`optimize/worker.py`](../src/fleet_rlm/optimize/worker.py) scores the version in use with `dspy.Evaluate`, runs the optimizer, then scores the result on the same held-out cases. It reports JSON lines on stdout.
 - [`optimize/programs.py`](../src/fleet_rlm/optimize/programs.py) defines the three programs. The agent uses `dspy.GEPA`. The Skill Selector and MemoryGate use ReAnchor, and their versions apply only to the exact decision model they were tuned with. `MemoryGate` v2 calibration also checks its criteria digest, so legacy v1 rows or changed gate criteria fall back to defaults until re-tuned.
 
@@ -106,7 +106,7 @@ The Optimization page and `fleet-rlm optimize` share one optimizer. It has four 
 
 [`api/optimize.py`](../src/fleet_rlm/api/optimize.py) serves the page, which reads a running run again every three seconds. **Use this version** marks one completed run per program as active. Each chat turn reads the active versions with its other settings: the root agent gets the optimized instructions, and skill routing and memory saving get the tuned thresholds. Chat leaves a gate version out when it does not match the workspace's decision model or current gate criteria, and the page says so.
 
-The [dataset package](../src/fleet_rlm/datasets/) defines the row and verifier models and splits the cases. Uploads, built-in cases and runs all read rows through it. See the [evaluation guide](evaluation.md) for datasets and scores.
+The [dataset module](../src/fleet_rlm/optimize/datasets.py) defines the row and verifier models and splits the cases. Uploads, built-in cases and runs all read rows through it. See the [evaluation guide](evaluation.md) for datasets and scores.
 
 ## Tracing
 

@@ -8,7 +8,7 @@ import dspy
 from dspy import AdapterParseError
 from pydantic import Field, TypeAdapter
 
-from fleet_rlm.datasets import RubricVerifier
+from fleet_rlm.optimize.datasets import RubricVerifier
 
 type RubricScore = Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False)]
 

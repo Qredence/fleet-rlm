@@ -14,13 +14,13 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from fleet_rlm import db as store
-from fleet_rlm import optimize_runs
 from fleet_rlm.api import chat, files, knowledge, optimize, projects, providers, sessions
 from fleet_rlm.api.deps import DbDep, RuntimeDep, WorkspaceAccess, require_auth
 from fleet_rlm.config import WORKSPACE_STARTUP_HELP, Settings
 from fleet_rlm.db.projects import ProjectError
 from fleet_rlm.llm import catalog, factory, gateway, resolution
 from fleet_rlm.llm.access import ModelDiscoveryError
+from fleet_rlm.optimize import jobs as optimize_runs
 from fleet_rlm.resources import bundled
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.sandbox.daytona import DaytonaError, SandboxStartupError, make_daytona_client

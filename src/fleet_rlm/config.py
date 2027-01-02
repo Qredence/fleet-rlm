@@ -19,6 +19,9 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+type ProgramName = Literal["agent", "skills", "memory"]
+type OptimizationKind = Literal["evaluate", "optimize"]
+
 type ProviderDialect = Literal[
     "openai",
     "openai_compatible",

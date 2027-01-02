@@ -33,10 +33,9 @@ from support.models import FakeMemoryLM, FakeSkillLM
 from support.sandbox import LocalSandbox
 from support.workspace import PAYLOAD
 
-from fleet_rlm import datasets, db, evals, optimize_runs
+from fleet_rlm import db
 from fleet_rlm.api import optimize as http_optimize
 from fleet_rlm.config import Settings
-from fleet_rlm.evals import judge
 from fleet_rlm.llm import catalog, credentials, factory, resolution
 from fleet_rlm.memory import service as memories
 from fleet_rlm.memory.module import (
@@ -48,8 +47,10 @@ from fleet_rlm.memory.module import (
     memory_criteria_sha256,
     memory_gate,
 )
-from fleet_rlm.optimize import cases, programs, worker
-from fleet_rlm.optimize_runs import Job
+from fleet_rlm.optimize import cases, judge, metrics, programs, worker
+from fleet_rlm.optimize import datasets as optimize_datasets
+from fleet_rlm.optimize import jobs as optimize_runs
+from fleet_rlm.optimize.jobs import Job
 from fleet_rlm.resources import PROJECT_ROOT
 from fleet_rlm.rlm import agent, tools
 from fleet_rlm.sandbox import daytona as daytona_host
@@ -63,11 +64,11 @@ from fleet_rlm.turn import routing
 
 def test_a_lineage_stays_together_and_kinds_are_spread():
     cases = [Case(task=(kind, n), lineage=f"{kind}{n // 2}") for kind in "ab" for n in range(20)]
-    train, held_out = datasets.split_cases("skills", cases, kind=lambda case: case.task[0])
+    train, held_out = optimize_datasets.split_cases("skills", cases, kind=lambda case: case.task[0])
     assert {case.lineage for case in train}.isdisjoint(case.lineage for case in held_out)
     assert [sum(case.task[0] == kind for case in held_out) for kind in "ab"] == [6, 6]
     with pytest.raises(ValueError, match="Nothing is left for val, holdout"):
-        datasets.split_cases("agent", [Case(task=n, lineage="same") for n in range(5)])
+        optimize_datasets.split_cases("agent", [Case(task=n, lineage="same") for n in range(5)])
 
 
 @pytest.mark.parametrize(
@@ -82,8 +83,8 @@ def test_a_lineage_stays_together_and_kinds_are_spread():
     ],
 )
 def test_an_upload_says_what_is_wrong(raw, error):
-    with pytest.raises(datasets.DatasetValidationError, match=error):
-        datasets.read_dataset(raw, "memory")
+    with pytest.raises(optimize_datasets.DatasetValidationError, match=error):
+        optimize_datasets.read_dataset(raw, "memory")
 
 
 @pytest.mark.parametrize(
@@ -127,8 +128,8 @@ def test_an_upload_says_what_is_wrong(raw, error):
     ],
 )
 def test_dataset_rejects_malformed_labels_and_duplicate_ids(program, rows, error):
-    with pytest.raises(datasets.DatasetValidationError, match=error):
-        datasets.read_dataset(rows.encode(), program)
+    with pytest.raises(optimize_datasets.DatasetValidationError, match=error):
+        optimize_datasets.read_dataset(rows.encode(), program)
 
 
 def test_worker_conversions_validate_stored_rows_and_preserve_valid_defaults(settings):
@@ -162,7 +163,7 @@ def test_worker_conversions_validate_stored_rows_and_preserve_valid_defaults(set
             "Row:1: existing_memories.0.approved",
         ),
     ]:
-        with pytest.raises(datasets.DatasetValidationError, match=expected):
+        with pytest.raises(optimize_datasets.DatasetValidationError, match=expected):
             programs.memory_examples([bad_memory])
 
     # Skill worker conversion: explicit false, omitted needs_skill inference, strict booleans.
@@ -183,7 +184,7 @@ def test_worker_conversions_validate_stored_rows_and_preserve_valid_defaults(set
         ({"task": "a", "needs_skill": "false"}, "Row:1: needs_skill"),
         ({"task": "a", "project": "false"}, "Row:1: project"),
     ]:
-        with pytest.raises(datasets.DatasetValidationError, match=expected):
+        with pytest.raises(optimize_datasets.DatasetValidationError, match=expected):
             programs.skill_examples([bad_skill], registry, settings)
 
     # Agent worker conversion: omitted/null memories, valid strict_json=False, invalid stored rows.
@@ -212,7 +213,7 @@ def test_worker_conversions_validate_stored_rows_and_preserve_valid_defaults(set
             "Row:2: the ID 'row-2' is used twice",
         ),
     ]:
-        with pytest.raises((datasets.DatasetValidationError, ValueError), match=expected):
+        with pytest.raises((optimize_datasets.DatasetValidationError, ValueError), match=expected):
             programs.agent_cases(bad_agent, registry)
 
 
@@ -258,22 +259,24 @@ async def test_rejected_dataset_upload_returns_422_without_persisting(offline, m
 )
 def test_an_upload_with_a_secret_is_refused(secret):
     raw = json.dumps({"task": secret, "answer": "", "worth_saving": False}).encode()
-    with pytest.raises(datasets.DatasetValidationError, match="credentials or API keys") as error:
-        datasets.read_dataset(raw, "memory")
+    with pytest.raises(
+        optimize_datasets.DatasetValidationError, match="credentials or API keys"
+    ) as error:
+        optimize_datasets.read_dataset(raw, "memory")
     assert secret not in str(error.value)
 
 
 def test_an_agent_upload_needs_a_verifier_that_works():
     row = {"task": "Count", "verifier": {"type": "exact", "expected": "3"}}
     raw = "\n".join([json.dumps(row)] * 3).encode()
-    assert datasets.read_dataset(raw, "agent") == [row] * 3
+    assert optimize_datasets.read_dataset(raw, "agent") == [row] * 3
     broken = json.dumps(row | {"verifier": {"type": "unknown"}}).encode()
-    with pytest.raises(datasets.DatasetValidationError, match="Line 1: verifier"):
-        datasets.read_dataset(broken, "agent")
+    with pytest.raises(optimize_datasets.DatasetValidationError, match="Line 1: verifier"):
+        optimize_datasets.read_dataset(broken, "agent")
 
 
 def test_shipped_agent_cases_reject_a_wrong_answer():
-    from fleet_rlm import optimize_runs
+    from fleet_rlm.optimize import jobs as optimize_runs
 
     examples, cases = programs.agent_cases(
         optimize_runs.builtin_rows("agent"),
@@ -281,7 +284,7 @@ def test_shipped_agent_cases_reject_a_wrong_answer():
     )
     assert len(examples) == len(cases) == 34
     example = next(case for case in examples if case.case_id == "web-truncated-triage")
-    result = evals.rlm_metric(example, dspy.Prediction(answer="deliberately wrong"))
+    result = metrics.rlm_metric(example, dspy.Prediction(answer="deliberately wrong"))
     assert result.score == 0 and not result.outcome.passed
 
 
@@ -302,9 +305,9 @@ def test_canonical_structured_claim_rejects_unsupported_source_or_invalid_value(
             "expected": {"source": "verified#p2", "count": 1},
         }
     )
-    assert evals.rlm_metric(gold, dspy.Prediction(answer=answer)).score == 0.0
+    assert metrics.rlm_metric(gold, dspy.Prediction(answer=answer)).score == 0.0
     assert (
-        evals.rlm_metric(gold, dspy.Prediction(answer='{"source":"verified#p2","count":1}')).score
+        metrics.rlm_metric(gold, dspy.Prediction(answer='{"source":"verified#p2","count":1}')).score
         == 1.0
     )
 
@@ -316,8 +319,8 @@ def test_rubric_rejects_an_extra_unsupported_citation_before_judging(monkeypatch
         verifier={"type": "rubric", "allowed_urls": [allowed], "required_urls": [allowed]}
     )
     credited = f"The ledger supports it [{allowed}]."
-    assert evals.rlm_metric(gold, dspy.Prediction(answer=credited)).score == 1.0
-    result = evals.rlm_metric(
+    assert metrics.rlm_metric(gold, dspy.Prediction(answer=credited)).score == 1.0
+    result = metrics.rlm_metric(
         gold, dspy.Prediction(answer=credited + " See https://example.test/fabricated.")
     )
     assert result.score == 0.0
@@ -343,7 +346,7 @@ def test_rubric_rejects_an_extra_unsupported_citation_before_judging(monkeypatch
 )
 def test_invalid_file_checks_are_not_existence_checks(check):
     with pytest.raises(ValidationError) as error:
-        datasets.parse_verifier({"type": "artifact", "artifacts": {"report.md": check}})
+        optimize_datasets.parse_verifier({"type": "artifact", "artifacts": {"report.md": check}})
     assert error.value.errors()[0]["loc"][:3] == ("artifact", "artifacts", "report.md")
 
 
@@ -362,7 +365,7 @@ def test_file_existence_and_answer_checks_are_both_enforced(check):
         ("wrong", files, False),
         ("right", {}, False),
     ]:
-        result = evals.rlm_metric(example, dspy.Prediction(answer=answer, artifacts=artifacts))
+        result = metrics.rlm_metric(example, dspy.Prediction(answer=answer, artifacts=artifacts))
         assert result.outcome.passed is passed
         assert result.score == float(passed)
 
@@ -398,7 +401,7 @@ def test_rubric_judge_retries_once_on_parse_error_and_falls_back(monkeypatch) ->
 
     score, passed, notes = judge.verify_rubric(
         dspy.Example(task="Task"),
-        datasets.RubricVerifier(type="rubric"),
+        optimize_datasets.RubricVerifier(type="rubric"),
         "Ref",
         "Actual",
         dspy.LM("openai/judge"),
@@ -434,7 +437,7 @@ def _raw_json_lm(payloads: list[str]) -> tuple[dspy.LM, list[int]]:
 )
 def test_rubric_accepts_valid_scores_in_one_call(raw_score: str, expected: float, passed: bool):
     lm, calls = _raw_json_lm([f'{{"critique": "Checked", "score": {raw_score}}}'])
-    verifier = datasets.RubricVerifier(type="rubric", required_facts=["evidence"])
+    verifier = optimize_datasets.RubricVerifier(type="rubric", required_facts=["evidence"])
     score, ok, notes = judge.verify_rubric(
         dspy.Example(task="Task"), verifier, "Ref", "evidence", lm
     )
@@ -454,7 +457,7 @@ def test_rubric_rejects_invalid_scores_through_dspy_adapter(bad_score: str):
             '{"critique": "Good", "score": 0.8}',
         ]
     )
-    verifier = datasets.RubricVerifier(type="rubric", required_facts=["evidence"])
+    verifier = optimize_datasets.RubricVerifier(type="rubric", required_facts=["evidence"])
     gold = dspy.Example(task="Task")
     score, passed, notes = judge.verify_rubric(gold, verifier, "Ref", "evidence", lm)
     assert (score, passed) == (0.8, True)
@@ -464,7 +467,7 @@ def test_rubric_rejects_invalid_scores_through_dspy_adapter(bad_score: str):
 
 def test_rubric_retry_exhaustion_guards_and_forbidden_claims():
     gold = dspy.Example(task="Task")
-    verifier = datasets.RubricVerifier(
+    verifier = optimize_datasets.RubricVerifier(
         type="rubric",
         required_facts=["fact-a"],
         required_urls=["https://example.com/a"],
@@ -506,7 +509,7 @@ def test_rubric_retry_exhaustion_guards_and_forbidden_claims():
     # A rubric with no guards still invokes the judge.
     lm_open, open_calls = _raw_json_lm(['{"critique": "Solid", "score": 0.8}'])
     score, passed, notes = judge.verify_rubric(
-        gold, datasets.RubricVerifier(type="rubric"), "Ref", "answer", lm_open
+        gold, optimize_datasets.RubricVerifier(type="rubric"), "Ref", "answer", lm_open
     )
     assert (score, passed) == (0.8, True)
     assert open_calls == [1]
@@ -786,12 +789,12 @@ def _swallow(fn):
 def test_worker_and_datasets_import_without_db_or_storage():
     code = (
         "import json, sys\n"
-        "import fleet_rlm.datasets\n"
+        "import fleet_rlm.optimize.datasets\n"
         "import fleet_rlm.optimize.programs\n"
         "import fleet_rlm.optimize.specs\n"
         "import fleet_rlm.optimize.worker\n"
         "forbidden = (\n"
-        "    'fleet_rlm.db', 'fleet_rlm.optimize_runs', 'fleet_rlm.storage',\n"
+        "    'fleet_rlm.db', 'fleet_rlm.optimize.jobs', 'fleet_rlm.storage',\n"
         "    'sqlalchemy', 'alembic', 'psycopg', 'boto3', 'botocore',\n"
         ")\n"
         "loaded = sorted(\n"

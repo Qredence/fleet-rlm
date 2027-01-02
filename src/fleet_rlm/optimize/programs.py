@@ -12,12 +12,18 @@ import dspy
 from dspy.experimental import ReAnchor
 from dspy.teleprompt.gepa import InstructionProposer
 
-from fleet_rlm import datasets
 from fleet_rlm.config import Settings
-from fleet_rlm.evals import decision_value, memory_metric, rlm_metric, skill_metric, skill_sets
 from fleet_rlm.llm import factory
 from fleet_rlm.memory import module as memory
+from fleet_rlm.optimize import datasets as optimize_datasets
 from fleet_rlm.optimize.cases import AgentCase, AgentCases, Run, case_loop
+from fleet_rlm.optimize.metrics import (
+    decision_value,
+    memory_metric,
+    rlm_metric,
+    skill_metric,
+    skill_sets,
+)
 from fleet_rlm.optimize.specs import Job, ModelRole
 from fleet_rlm.resources import bundled
 from fleet_rlm.skills import registry as skills_registry
@@ -80,7 +86,7 @@ def _agent(job: Job, settings: Settings, on_case: Callable[[], object], run: Run
     # A repeated case must run again. A cached answer would only repeat the last score.
     lm.cache = sub_lm.cache = False
     examples, cases = agent_cases(job.rows, _registry(job, settings))
-    train, validation, held_out = datasets.split_cases(job.program, examples)
+    train, validation, held_out = optimize_datasets.split_cases(job.program, examples)
     metric = _counted(wraps(rlm_metric)(partial(rlm_metric, judge_lm=lm)), on_case)
     # DSPy's shortest budget, light, scores more than 700 answers however few the cases are.
     budget: dict[str, Any] = (
@@ -134,7 +140,9 @@ def agent_cases(
     cases: dict[str, AgentCase] = {}
     for index, raw in enumerate(rows, 1):
         place = f"Row:{index}"
-        row = datasets.checked(datasets.RlmRow.model_validate, raw, location=place)
+        row = optimize_datasets.checked(
+            optimize_datasets.RlmRow.model_validate, raw, location=place
+        )
         case_id = row.case_id(index)
         if case_id in cases:
             raise ValueError(f"{place}: the ID {case_id!r} is used twice")
@@ -191,7 +199,7 @@ def _gate(
             f"Choose an exact decision model instead of {lm.model}. The thresholds "
             "would stop matching when it moves to a new release."
         )
-    train, held_out = datasets.split_cases(
+    train, held_out = optimize_datasets.split_cases(
         job.program, examples, kind=lambda example: tuple(example[name] for name in strata)
     )
     counted = _counted(metric, on_case)
@@ -225,7 +233,9 @@ def skill_examples(
     examples = []
     for index, raw in enumerate(rows, 1):
         place = f"Row:{index}"
-        row = datasets.checked(datasets.SkillRow.model_validate, raw, location=place)
+        row = optimize_datasets.checked(
+            optimize_datasets.SkillRow.model_validate, raw, location=place
+        )
         labels = row.labels(known, location=place)
         prior_turns = [turn.model_dump(exclude_none=True) for turn in row.prior_turns]
         files = [file.model_dump() for file in row.workspace_files]
@@ -289,7 +299,9 @@ def memory_examples(rows: Rows) -> list[dspy.Example]:
     """Read memory rows, with the existing memories prepared as chat prepares them."""
     examples = []
     for index, raw in enumerate(rows, 1):
-        row = datasets.checked(datasets.MemoryRow.model_validate, raw, location=f"Row:{index}")
+        row = optimize_datasets.checked(
+            optimize_datasets.MemoryRow.model_validate, raw, location=f"Row:{index}"
+        )
         memories = [
             {
                 "id": existing.id or f"mem-{number}",

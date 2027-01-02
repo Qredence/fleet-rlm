@@ -12,10 +12,11 @@ from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from support.workspace import MemoryProviders, public_address
 
-from fleet_rlm import db, optimize_runs
+from fleet_rlm import db
 from fleet_rlm.config import Settings
 from fleet_rlm.llm import access as model_access
 from fleet_rlm.llm import catalog, credentials, factory, resolution
+from fleet_rlm.optimize import jobs as optimize_runs
 from fleet_rlm.optimize import programs
 
 GATEWAY = "https://br-branch-123-api.ai.us-east-2.aws.neon.tech"
