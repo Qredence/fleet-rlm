@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 import fleet_rlm
-from fleet_rlm import cli
+from fleet_rlm.cli import main as cli
 from fleet_rlm.api import app
 from fleet_rlm.config import Settings
 from fleet_rlm.db.core import alembic_config_path

@@ -23,11 +23,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from support.workspace import OfflineStore
 from typer.testing import CliRunner
 
-from fleet_rlm import cli, maintenance, onboarding
+from fleet_rlm.cli import main as cli
+from fleet_rlm.cli import maintenance, onboarding
+from fleet_rlm.cli.maintenance import resume_session_deletes
 from fleet_rlm.config import Settings, image_name
 from fleet_rlm.db import models, sessions
 from fleet_rlm.llm import gateway
-from fleet_rlm.maintenance import resume_session_deletes
 from fleet_rlm.runtime import Services
 from fleet_rlm.sandbox import daytona as daytona_host
 from fleet_rlm.storage import StorageError

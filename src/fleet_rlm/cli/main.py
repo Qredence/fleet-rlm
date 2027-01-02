@@ -22,11 +22,11 @@ from dotenv import load_dotenv
 from pydantic import ValidationError
 from rich_toolkit import RichToolkit
 
-from fleet_rlm import onboarding
+from fleet_rlm.cli import onboarding
+from fleet_rlm.cli.onboarding import ENV_FILE, toolkit, write_env
 from fleet_rlm.config import Settings, image_name
 from fleet_rlm.db import core, models, providers
 from fleet_rlm.llm import resolution
-from fleet_rlm.onboarding import ENV_FILE, toolkit, write_env
 from fleet_rlm.resources import bundled
 
 if TYPE_CHECKING:
@@ -329,7 +329,7 @@ def resume_session_deletes(
     limit: Annotated[int, typer.Option(min=1, max=500, help="Most sessions in this pass")] = 20,
 ) -> None:
     """Finish sessions whose deletion was interrupted."""
-    from fleet_rlm.maintenance import delete_command
+    from fleet_rlm.cli.maintenance import delete_command
 
     _report(*asyncio.run(delete_command(_settings(toolkit()), limit)))
 
