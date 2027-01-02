@@ -561,6 +561,7 @@ FORBIDDEN = {
 ONLY = {
     ("fleet_rlm.api",): ("api", "cli.py"),
     ("daytona",): ("sandbox",),
+    ("fastapi",): ("api",),
     ("boto3", "botocore"): ("storage.py",),
 }
 
