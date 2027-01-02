@@ -31,7 +31,7 @@ from fleet_rlm.sandbox.files import (
     ArtifactScanLimit,
     ArtifactSizeMismatch,
 )
-from fleet_rlm.skills import SkillRegistry, ToolGuidanceError
+from fleet_rlm.skills.registry import SkillRegistry, ToolGuidanceError
 from fleet_rlm.tracing import experiment_link
 
 

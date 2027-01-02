@@ -35,25 +35,25 @@ from support.models import PromptCapture, skill_decisions, write_skill
 from support.sandbox import LocalSandbox
 from support.workspace import OfflineStore
 
-from fleet_rlm import api, db, skills
-from fleet_rlm import memory as memories_api
+from fleet_rlm import api, db
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.config import Settings
 from fleet_rlm.evals import rlm_metric
 from fleet_rlm.llm import resolution
+from fleet_rlm.memory import module as memories_api
 from fleet_rlm.resources import PROJECT_ROOT
 from fleet_rlm.rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.sandbox import files as sandbox_files
 from fleet_rlm.sandbox.daytona import SandboxStartupError, ephemeral_sandbox, make_daytona_client
 from fleet_rlm.sandbox.interpreter import make_interpreter_factory
-from fleet_rlm.skills import (
-    SkillRegistry,
+from fleet_rlm.skills import registry as skills_registry
+from fleet_rlm.skills import router as route
+from fleet_rlm.skills.registry import SkillRegistry, skill_read_tools
+from fleet_rlm.skills.router import (
     build_skill_selector,
-    route,
     select_skills,
     select_skills_async,
     skill_calibration_applies,
-    skill_read_tools,
 )
 from fleet_rlm.turn import routing as turn_routing
 from fleet_rlm.turn import runner as turns
@@ -104,7 +104,7 @@ async def test_skill_read_tools_only_expose_admitted_instructions(settings, tmp_
     many_listing, _ = skill_read_tools(SkillRegistry.load(many_root), settings, RunActivity())
     assert len(await many_listing.acall()) == 20
     assert len(await many_listing.acall(offset=20)) == 5
-    bundled = SkillRegistry.load(skills.bundled_skills_dir())
+    bundled = SkillRegistry.load(skills_registry.bundled_skills_dir())
     no_tavily = settings.model_copy(update={"tavily_api_key": None})
     bundled_listing, bundled_read = skill_read_tools(bundled, no_tavily, RunActivity())
     listed_names = [row["name"] for row in await bundled_listing.acall()]
@@ -180,7 +180,9 @@ def test_skill_registry_with_additive_pins_and_provider_fallback(settings, tmp_p
         return skill_decisions(self, {"charts": 0.85})
 
     monkeypatch.setattr(dspy.Predict, "forward", decide)
-    pins = skills.explicit_skill_pins(registry, "@data-analysis Count rows", ["@data-analysis"])
+    pins = skills_registry.explicit_skill_pins(
+        registry, "@data-analysis Count rows", ["@data-analysis"]
+    )
     result = select_skills(settings, registry, "Count rows", pins)
     assert [skill.name for skill in result.active_skills] == ["data-analysis", "charts"]
     assert result.pins == ("data-analysis",)
@@ -190,7 +192,7 @@ def test_skill_registry_with_additive_pins_and_provider_fallback(settings, tmp_p
     assert skill.mcp_servers == ("catalog",)
     assert result.scores == {"data-analysis": 1.0, "charts": 0.85}
     assert result.allowed_tools == ("inspect_csv", "retrieve")
-    assert skills.explicit_skill_pins(registry, "Don't use @charts.") == ()
+    assert skills_registry.explicit_skill_pins(registry, "Don't use @charts.") == ()
     with pytest.raises(ValueError, match="Unknown pinned Skills"):
         select_skills(settings, registry, "Count rows", ["@missing"])
 
@@ -406,7 +408,7 @@ async def test_live_skill_selection_and_ab_results():
     ],
 )
 def test_skill_validation_on_load_and_install(tmp_path, monkeypatch, content, reason):
-    monkeypatch.setattr(skills.definition, "bundled", lambda *_: tmp_path)
+    monkeypatch.setattr(skills_registry, "bundled", lambda *_: tmp_path)
     registry = SkillRegistry.load(tmp_path)
     path = tmp_path / "broken" / "SKILL.md"
     path.parent.mkdir()
@@ -421,7 +423,7 @@ def test_installed_skills_are_data_that_never_shadow_bundled_names(tmp_path, mon
     bundled = tmp_path / "bundled_skills"
     bundled.mkdir()
     write_skill(bundled, "web-research")
-    monkeypatch.setattr(skills.definition, "bundled", lambda *_: bundled)
+    monkeypatch.setattr(skills_registry, "bundled", lambda *_: bundled)
     registry = SkillRegistry.load(tmp_path / "unused", fallback_to_bundled=True)
     custom = b"---\nname: custom\ndescription: Custom skill\n---\nRead it."
     shadow = custom.replace(b"name: custom", b"name: web-research")
@@ -432,7 +434,7 @@ def test_installed_skills_are_data_that_never_shadow_bundled_names(tmp_path, mon
     installed = catalog.pin_names()["custom"]
     assert installed.revision == hashlib.sha256(custom).hexdigest()
     assert installed.body == "Read it."
-    assert skills.host_tools_path(installed) is None
+    assert skills_registry.host_tools_path(installed) is None
     assert catalog.pin_names()["web-research"] in registry.skills
 
 
@@ -676,7 +678,7 @@ def _create_bundled_demo_skill(
     body: str = "Use bundled helpers.",
     scripts: dict[str, bytes] | None = None,
     references: dict[str, bytes] | None = None,
-) -> skills.SkillDefinition:
+) -> skills_registry.SkillDefinition:
     skill_dir = root / name
     skill_dir.mkdir(parents=True, exist_ok=True)
     skill_md = skill_dir / "SKILL.md"
@@ -689,15 +691,15 @@ def _create_bundled_demo_skill(
         path = skill_dir / "references" / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    registry = skills.SkillRegistry.load(root)
+    registry = skills_registry.SkillRegistry.load(root)
     return registry.pin_names()[name]
 
 
 def test_skill_support_files_filters_exclusions_and_ignores_installed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real_registry = skills.SkillRegistry.load(skills.bundled_skills_dir())
-    web_support = skills.skill_support_files(real_registry.pin_names()["web-research"])
+    real_registry = skills_registry.SkillRegistry.load(skills_registry.bundled_skills_dir())
+    web_support = skills_registry.skill_support_files(real_registry.pin_names()["web-research"])
     assert "scripts/host_tools.py" not in web_support
     assert list(web_support) == ["references/research_protocol.md"]
 
@@ -729,9 +731,9 @@ def test_skill_support_files_filters_exclusions_and_ignores_installed(
     (outside_dir / "leak.md").write_bytes(b"leak")
     (bundled_root / "demo-skill" / "references" / "linked_dir").symlink_to(outside_dir)
 
-    monkeypatch.setattr(skills.definition, "bundled", lambda *_: bundled_root)
+    monkeypatch.setattr(skills_registry, "bundled", lambda *_: bundled_root)
 
-    support = skills.skill_support_files(skill)
+    support = skills_registry.skill_support_files(skill)
     assert list(support) == [
         "references/recipes.md",
         "references/sub/guide.md",
@@ -741,8 +743,10 @@ def test_skill_support_files_filters_exclusions_and_ignores_installed(
     assert support["scripts/recalc.py"] == b"print('recalc')\n"
     assert support["references/recipes.md"] == b"# Recipes\n"
 
-    installed = skills.parse_installed_skill(_make_skill_md("demo-skill", "Installed body."))
-    assert skills.skill_support_files(installed) == {}
+    installed = skills_registry.parse_installed_skill(
+        _make_skill_md("demo-skill", "Installed body.")
+    )
+    assert skills_registry.skill_support_files(installed) == {}
 
     other_root = tmp_path / "other"
     other_skill = _create_bundled_demo_skill(
@@ -750,7 +754,7 @@ def test_skill_support_files_filters_exclusions_and_ignores_installed(
         "demo-skill",
         scripts={"recalc.py": b"print('other')\n"},
     )
-    assert skills.skill_support_files(other_skill) == {}
+    assert skills_registry.skill_support_files(other_skill) == {}
 
 
 async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
@@ -759,12 +763,12 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
     bundled_root = tmp_path / "bundled"
     opt_root = tmp_path / "opt-skills"
     staged_root = tmp_path / "tmp-skills"
-    monkeypatch.setattr(skills.definition, "bundled", lambda *_: bundled_root)
+    monkeypatch.setattr(skills_registry, "bundled", lambda *_: bundled_root)
     monkeypatch.setattr(sandbox_files, "OPT_SKILLS_ROOT", str(opt_root))
     monkeypatch.setattr(sandbox_files, "STAGED_SKILLS_ROOT", str(staged_root))
 
     empty_skill = _create_bundled_demo_skill(bundled_root, "plain-skill")
-    installed_skill = skills.parse_installed_skill(_make_skill_md("custom-skill"))
+    installed_skill = skills_registry.parse_installed_skill(_make_skill_md("custom-skill"))
     sandbox = _SkillStageSandbox()
 
     try:
@@ -1563,7 +1567,7 @@ async def test_migration_keeps_setup_and_cleanup_failures(
 
 
 async def _install(store: OfflineStore, content: bytes) -> None:
-    await store.install_skill(None, skills.parse_installed_skill(content).name, content)
+    await store.install_skill(None, skills_registry.parse_installed_skill(content).name, content)
 
 
 @pytest.mark.parametrize(

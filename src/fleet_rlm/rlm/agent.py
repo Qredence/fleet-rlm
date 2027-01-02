@@ -32,7 +32,8 @@ from fleet_rlm.rlm.module import (
 )
 from fleet_rlm.sandbox.daytona import SandboxCleanupError
 from fleet_rlm.sandbox.interpreter import Execution, ensure_media_types
-from fleet_rlm.skills import SkillSelection, render_active_skills
+from fleet_rlm.skills.registry import render_active_skills
+from fleet_rlm.skills.router import SkillSelection
 from fleet_rlm.tracing import bounded_capture, daemon_call, record, redact_data_uris, trace_context
 from fleet_rlm.tracing import payload as trace_payload
 from fleet_rlm.tracing import span as trace_span

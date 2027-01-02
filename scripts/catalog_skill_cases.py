@@ -563,7 +563,8 @@ def evaluate_routing(output):
 
     from fleet_rlm.config import Settings
     from fleet_rlm.resources import bundled
-    from fleet_rlm.skills import SkillRegistry, select_skills
+    from fleet_rlm.skills.registry import SkillRegistry
+    from fleet_rlm.skills.router import select_skills
 
     settings = Settings()
     registry = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)

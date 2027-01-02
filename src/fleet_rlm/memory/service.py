@@ -11,10 +11,10 @@ from uuid import UUID
 import mlflow
 
 from fleet_rlm import db as store
-from fleet_rlm import memory
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.llm import factory
 from fleet_rlm.llm.access import effective_settings, open_decision_lm, open_sub_lm
+from fleet_rlm.memory import module as memory
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.tracing import active_span, record, record_trace_failure, root_trace
 from fleet_rlm.tracing import span as workspace_span

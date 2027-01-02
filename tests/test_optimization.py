@@ -33,12 +33,13 @@ from support.models import FakeMemoryLM, FakeSkillLM
 from support.sandbox import LocalSandbox
 from support.workspace import PAYLOAD
 
-from fleet_rlm import datasets, db, evals, optimize_runs, skills
+from fleet_rlm import datasets, db, evals, optimize_runs
 from fleet_rlm.api import optimize as http_optimize
 from fleet_rlm.config import Settings
 from fleet_rlm.evals import judge
 from fleet_rlm.llm import catalog, credentials, factory, resolution
-from fleet_rlm.memory import (
+from fleet_rlm.memory import service as memories
+from fleet_rlm.memory.module import (
     DistillMemory,
     MemoryCalibration,
     MemoryGate,
@@ -53,8 +54,11 @@ from fleet_rlm.resources import PROJECT_ROOT
 from fleet_rlm.rlm import agent, tools
 from fleet_rlm.sandbox import daytona as daytona_host
 from fleet_rlm.sandbox import files as sandbox_files
-from fleet_rlm.skills import SkillRegistry, build_skill_selector, unavailable_skill_selection
-from fleet_rlm.turn import memories, routing
+from fleet_rlm.skills import registry as skills_registry
+from fleet_rlm.skills import router as skills_router
+from fleet_rlm.skills.registry import SkillRegistry
+from fleet_rlm.skills.router import build_skill_selector, unavailable_skill_selection
+from fleet_rlm.turn import routing
 
 
 def test_a_lineage_stays_together_and_kinds_are_spread():
@@ -128,7 +132,7 @@ def test_dataset_rejects_malformed_labels_and_duplicate_ids(program, rows, error
 
 
 def test_worker_conversions_validate_stored_rows_and_preserve_valid_defaults(settings):
-    registry = skills.SkillRegistry.load(PROJECT_ROOT / "skills")
+    registry = skills_registry.SkillRegistry.load(PROJECT_ROOT / "skills")
 
     # Memory worker conversion: valid false and strict validation on stored rows.
     valid_memory = programs.memory_examples(
@@ -272,7 +276,8 @@ def test_shipped_agent_cases_reject_a_wrong_answer():
     from fleet_rlm import optimize_runs
 
     examples, cases = programs.agent_cases(
-        optimize_runs.builtin_rows("agent"), skills.SkillRegistry.load(PROJECT_ROOT / "skills")
+        optimize_runs.builtin_rows("agent"),
+        skills_registry.SkillRegistry.load(PROJECT_ROOT / "skills"),
     )
     assert len(examples) == len(cases) == 34
     example = next(case for case in examples if case.case_id == "web-truncated-triage")
@@ -861,7 +866,7 @@ def test_reanchor_tunes_the_memory_gate(settings, monkeypatch):
 
 
 def test_reanchor_tunes_the_skill_selector(settings, monkeypatch):
-    registry = skills.SkillRegistry.load(settings.skills_dir)
+    registry = skills_registry.SkillRegistry.load(settings.skills_dir)
 
     def route(task, name):
         wanted = name == "charts" and "chart" in task["current_request"]
@@ -882,7 +887,7 @@ def test_reanchor_tunes_the_skill_selector(settings, monkeypatch):
     assert result["scores"]["after"] == 100.0 > result["scores"]["before"]
     assert [change["name"] for change in result["changes"]] == ["charts threshold"]
     assert result["cases"][0]["feedback"] == "Expected charts. Chose charts."
-    skills.SkillCalibration.model_validate(result["state"])
+    skills_router.SkillCalibration.model_validate(result["state"])
 
 
 def test_a_gate_is_tuned_only_for_an_exact_model(settings, monkeypatch):
@@ -1166,7 +1171,7 @@ async def test_chats_use_the_chosen_versions(offline, monkeypatch):
 @pytest.fixture
 def skill_version(settings, monkeypatch):
     """A Skill selector version that was tuned for the bundled skills."""
-    registry = SkillRegistry.load(skills.bundled_skills_dir())
+    registry = SkillRegistry.load(skills_registry.bundled_skills_dir())
 
     async def installed(_runtime):
         return registry

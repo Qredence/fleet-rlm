@@ -20,7 +20,7 @@ from fleet_rlm.config import Settings
 from fleet_rlm.db import projects as project_store
 from fleet_rlm.llm.access import ensure_usable_env_override
 from fleet_rlm.runtime import Runtime
-from fleet_rlm.skills import SkillRegistry, explicit_skill_pins
+from fleet_rlm.skills.registry import SkillRegistry, explicit_skill_pins
 from fleet_rlm.tracing import record, root_trace
 from fleet_rlm.turn import Turn, TurnExecution, TurnPermit, finish_turn
 from fleet_rlm.turn.live import LiveRun

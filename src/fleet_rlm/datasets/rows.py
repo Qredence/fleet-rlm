@@ -21,7 +21,7 @@ from fleet_rlm.config import contains_secret
 from fleet_rlm.datasets.splits import split_cases
 from fleet_rlm.datasets.verifiers import AnyText, NonBlank, nonblank, parse_verifier
 from fleet_rlm.optimize.specs import ProgramName
-from fleet_rlm.skills import SkillLabelNames, leading_skill_pins
+from fleet_rlm.skills.registry import SkillLabelNames, leading_skill_pins
 
 type SplitKind = Literal["train", "val", "holdout"]
 

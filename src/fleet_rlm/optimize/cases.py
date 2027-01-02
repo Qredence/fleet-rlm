@@ -12,14 +12,14 @@ from uuid import uuid4
 import dspy
 from dspy import AdapterParseError
 
-from fleet_rlm import skills
 from fleet_rlm.config import Settings
 from fleet_rlm.optimize.recorded_web import CaseTelemetry, RecordedWeb
 from fleet_rlm.rlm import agent, module
 from fleet_rlm.sandbox import daytona as daytona_host
 from fleet_rlm.sandbox import files as sandbox_files
 from fleet_rlm.sandbox import interpreter as sandbox_interpreter
-from fleet_rlm.skills import SkillDefinition
+from fleet_rlm.skills import router
+from fleet_rlm.skills.registry import SkillDefinition
 
 type CaseRunner = Callable[[daytona_host.AsyncDaytona], Coroutine[Any, Any, dspy.Prediction]]
 type Run = Callable[[CaseRunner], dspy.Prediction]
@@ -219,7 +219,7 @@ async def solve(
                 sandbox, settings, asyncio.get_running_loop()
             ),
             host_tools={"web_search": web.web_search, "web_open": web.web_open},
-            selection=skills.build_selection(case.skills, pins=case.skills),
+            selection=router.build_selection(case.skills, pins=case.skills),
             skill_dirs=await sandbox_files.stage_bundled_skill_files(
                 sandbox, case.skills, timeout=timeout
             ),

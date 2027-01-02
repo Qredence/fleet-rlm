@@ -21,14 +21,14 @@ from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr
 
 from fleet_rlm import db as repo
-from fleet_rlm import memory as memories_api
 from fleet_rlm.api import application as api
 from fleet_rlm.config import Settings
 from fleet_rlm.db import SessionFactory, create_db
 from fleet_rlm.llm import gateway, resolution
+from fleet_rlm.memory import module as memories_api
 from fleet_rlm.sandbox import daytona as daytona_host
 from fleet_rlm.sandbox import files as sandbox_files
-from fleet_rlm.skills import SkillRegistry
+from fleet_rlm.skills.registry import SkillRegistry
 from fleet_rlm.turn import workspace as turn_workspace
 
 pytest.register_assert_rewrite("support")
