@@ -23,21 +23,28 @@ from fleet_rlm.config import Settings
 from fleet_rlm.optimize.programs import skill_examples
 
 ROOT = Path(__file__).resolve().parents[2]
-DATASET = ROOT / "backend/eval_datasets/skill_routing_implicit.jsonl"
+DATASET = ROOT / "eval_datasets/skill_routing_implicit.jsonl"
 INSTALLED = DATASET.parent / "skill_candidates/parcel-threshold-demo-1203/SKILL.md"
 
 
 def incumbent_selector(ref: str, directory: Path):
     """Import that revision's whole package under another name."""
+    source_path = "src/fleet_rlm"
+    if subprocess.run(
+        ["git", "cat-file", "-e", f"{ref}:{source_path}/__init__.py"],
+        cwd=ROOT,
+        stderr=subprocess.DEVNULL,
+    ).returncode:
+        source_path = "backend/src/fleet_rlm"
     archive = subprocess.run(
-        ["git", "archive", ref, "backend/src/fleet_rlm"],
+        ["git", "archive", ref, source_path],
         cwd=ROOT,
         capture_output=True,
         check=True,
     ).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
         files.extractall(directory, filter="data")
-    name, source = "incumbent_fleet_rlm", directory / "backend/src/fleet_rlm"
+    name, source = "incumbent_fleet_rlm", directory / source_path
     spec = importlib.util.spec_from_file_location(
         name, source / "__init__.py", submodule_search_locations=[str(source)]
     )

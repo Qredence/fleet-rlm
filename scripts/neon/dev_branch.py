@@ -12,9 +12,9 @@ from contextlib import chdir
 from datetime import UTC, datetime, timedelta
 
 from dotenv import dotenv_values
-from rehearse_roles import BACKEND, REFERENCE, checked, endpoints, neon, require
+from rehearse_roles import REFERENCE, ROOT, checked, endpoints, neon, require
 
-ENV_FILE = BACKEND / ".env.branch"
+ENV_FILE = ROOT / ".env.branch"
 STORAGE_NAMES = {
     "AWS_ACCESS_KEY_ID": "FLEET_S3_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY": "FLEET_S3_SECRET_ACCESS_KEY",

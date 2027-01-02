@@ -8,6 +8,7 @@ import sys
 import time
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -21,9 +22,9 @@ def registry_files(version):
 def preflight(version):
     import tomllib
 
-    project = tomllib.loads(Path("backend/pyproject.toml").read_text())["project"]
+    project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
     if project["name"] != "fleet-rlm" or project["version"] != version:
-        raise SystemExit("Requested release does not match backend/pyproject.toml")
+        raise SystemExit("Requested release does not match pyproject.toml")
     try:
         registry_files(version)
     except HTTPError as error:
@@ -54,7 +55,10 @@ def download(version):
     if published != expected:
         raise SystemExit("Public PyPI digests do not match the CircleCI build")
     (wheel,) = [file for file in files if file["packagetype"] == "bdist_wheel"]
-    with urlopen(wheel["url"], timeout=60) as response:
+    wheel_url = wheel["url"]
+    if urlsplit(wheel_url).scheme != "https":
+        raise SystemExit("PyPI returned a wheel URL without HTTPS")
+    with urlopen(wheel_url, timeout=60) as response:  # noqa: S310 - HTTPS checked above.
         contents = response.read()
     if hashlib.sha256(contents).hexdigest() != expected[wheel["filename"]]:
         raise SystemExit("Downloaded wheel checksum does not match the CircleCI build")
@@ -82,7 +86,7 @@ def alert(version):
             }
         ).encode(),
     )
-    with urlopen(request, timeout=20) as response:
+    with urlopen(request, timeout=20) as response:  # noqa: S310 - fixed HTTPS CircleCI URL.
         print(f"CircleCI accepted the canary alert (HTTP {response.status})")
 
 

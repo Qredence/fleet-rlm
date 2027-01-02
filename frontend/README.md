@@ -11,7 +11,7 @@ pnpm dev
 
 Vite forwards API requests to FastAPI in development and reloads the page as you edit. If the server requires a bearer token, enter it in **Settings → General → API Bearer Token**. The token is kept in the current browser tab's session storage.
 
-Use `pnpm typecheck` to check the application and Vite configuration, and `pnpm build` to write the web app to `backend/web/`. The backend serves it from there, so `fleet-rlm serve` opens the whole app at one address.
+Use `pnpm typecheck` to check the application and Vite configuration, and `pnpm build` to write the web app to `web/`. The backend serves it from there, so `fleet-rlm serve` opens the whole app at one address.
 
 ## Design policy in lint
 

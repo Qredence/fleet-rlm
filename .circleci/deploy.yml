@@ -29,7 +29,7 @@ jobs:
       - persist_to_workspace:
           root: .
           paths:
-            - backend/web
+            - web
 
   prepare:
     docker: &python
@@ -52,7 +52,7 @@ jobs:
       - run:
           name: Build and smoke-test release distributions
           command: |
-            uv build --python 3.14 --clear --out-dir "$PWD/dist" backend
+            uv build --python 3.14 --clear --out-dir "$PWD/dist"
             uvx --python 3.14 --from 'twine>=7,<8' twine check --strict dist/fleet_rlm-*
             sha256sum dist/fleet_rlm-* > dist/SHA256SUMS
             bash .circleci/smoke-wheel.sh dist/fleet_rlm-*.whl

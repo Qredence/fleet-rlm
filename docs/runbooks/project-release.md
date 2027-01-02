@@ -30,9 +30,9 @@ Use `http://localhost:5173` in the in-app Browser, with the frozen frontend poin
 
 Release engineer owns the schedule, host, credentials, resource limits and cleanup. QA owns browser evidence. An independent reviewer reconciles submitted answers, source bytes, traces and costs. The release owner decides separately on production.
 
-1. Use a fresh private directory and empty environment without developer dotenv files. Set REPO to a clean copy of the reviewed tooling without a backend/.env file, APP and FALLBACK to empty directories, EVIDENCE to a new private directory and STAGE to an absolute, mode-600 shell-compatible staging env file. In STAGE, set FLEET_STAGING_REVISION to the last serving-code change and FLEET_FALLBACK_REVISION to the change that adds migration `0022`, both as full commit hashes. Run from a trusted host. Record the tooling Git SHA and diff digest separately. The offline tooling fingerprint below covers the tooling as committed with this runbook. Recompute it whenever those three files change.
+1. Use a fresh private directory and empty environment without developer dotenv files. Set REPO to a clean copy of the reviewed tooling, APP and FALLBACK to empty directories, EVIDENCE to a new private directory and STAGE to an absolute, mode-600 shell-compatible staging env file. In STAGE, set FLEET_STAGING_REVISION to the last serving-code change and FLEET_FALLBACK_REVISION to the change that adds migration `0022`, both as full commit hashes. Run from a trusted host. Record the tooling Git SHA and diff digest separately. Recompute the tooling fingerprint below whenever those three files change.
 2. For a future external deployment only, after separate approval, assign an existing TLS hostname to the temporary host. Serve the built frontend at / and proxy /api, /healthz and /readyz without SSE buffering to loopback ports 8001 and 8002. Preserve host and scheme. Keep direct worker probes and MLflow on loopback. Restrict ingress to testers. Use distinct workspace and provider administrator tokens and FLEET_SHARED_DEPLOYMENT=true.
-3. Configure an isolated Neon PostgreSQL 18 branch with pgvector, private branch-local S3 credentials, pooled runtime and direct migrator URLs. Validate matching targets, grants and synthetic data before migration. Use a dedicated Daytona v2 project with a recorded immutable image ID, region and scoped credentials. Set provider keys on the host only. Export FLEET_DATABASE_URL, FLEET_DATABASE_DIRECT_URL, FLEET_S3_BUCKET, FLEET_S3_ENDPOINT_URL, FLEET_S3_REGION, the S3 access pair, FLEET_DAYTONA_API_KEY, FLEET_DAYTONA_IMAGE, FLEET_DAYTONA_REGION and the model settings from backend/.env.example. Also export `TAVILY_API_KEY`. Without it the app hides `web-research` and lists ten Skills. Ensure the temporary host has Bash, Git, uv, pnpm and a Playwright-compatible browser. Confirm DeepSeek V4.1 Flash for both roles, typesafe:jev-1.14.0, eleven bundled Skills, default routing, no added pins, compatible calibration and unchanged incumbent. Use the frozen worker limits 20/50/4/10000 on both workers. Record effective settings, provider snapshots and image IDs before testing.
+3. Configure an isolated Neon PostgreSQL 18 branch with pgvector, private branch-local S3 credentials, pooled runtime and direct migrator URLs. Validate matching targets, grants and synthetic data before migration. Use a dedicated Daytona v2 project with a recorded immutable image ID, region and scoped credentials. Set provider keys on the host only. Export FLEET_DATABASE_URL, FLEET_DATABASE_DIRECT_URL, FLEET_S3_BUCKET, FLEET_S3_ENDPOINT_URL, FLEET_S3_REGION, the S3 access pair, FLEET_DAYTONA_API_KEY, FLEET_DAYTONA_IMAGE, FLEET_DAYTONA_REGION and the model settings from the [environment example](../../.env.example). Also export `TAVILY_API_KEY`. Without it the app hides `web-research` and lists ten Skills. Ensure the temporary host has Bash, Git, uv, pnpm and a Playwright-compatible browser. Confirm DeepSeek V4.1 Flash for both roles, typesafe:jev-1.14.0, eleven bundled Skills, default routing, no added pins, compatible calibration and unchanged incumbent. Use the frozen worker limits 20/50/4/10000 on both workers. Record effective settings, provider snapshots and image IDs before testing.
 4. Provide FLEET_STAGING_URL, FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001 and a unique FLEET_MLFLOW_EXPERIMENT. Keep keys out of commands, reports and browser traces. Use the [operator guide](operating-fleet-rlm.md) for provider and storage configuration.
 
 For a separately authorized new schedule only. Use Bash with pipefail and private file permissions.
@@ -47,17 +47,26 @@ mkdir -p "$APP" "$FALLBACK" "$EVIDENCE"
 cd "$REPO"
 git rev-parse HEAD > "$EVIDENCE/tooling-head"
 git diff HEAD | shasum -a 256 > "$EVIDENCE/tooling-diff"
-shasum -a 256 scripts/daytona_migration_cases.py backend/tests/test_skills.py frontend/e2e/project-workspace.spec.ts | shasum -a 256
-# ad0c0ac323717dabdeeedd28feb4b20201e5229405457d80a24db3bcf505e690
+shasum -a 256 scripts/daytona_migration_cases.py tests/test_skills.py frontend/e2e/project-workspace.spec.ts | shasum -a 256
 git archive "$FLEET_STAGING_REVISION" | tar -x -C "$APP"
 git archive "$FLEET_FALLBACK_REVISION" | tar -x -C "$FALLBACK"
-# uv ignores the root .python-version when it runs in backend/
+python_project() {
+  if [[ -f "$1/pyproject.toml" ]]; then
+    printf '%s\n' "$1"
+  else
+    test -f "$1/backend/pyproject.toml" && printf '%s\n' "$1/backend"
+  fi
+}
+APP_PYTHON_PROJECT=$(python_project "$APP")
+FALLBACK_PYTHON_PROJECT=$(python_project "$FALLBACK")
+export APP_PYTHON_PROJECT FALLBACK_PYTHON_PROJECT
 export UV_PYTHON="$(cat "$REPO/.python-version")"
+(cd "$APP_PYTHON_PROJECT" && uv sync --locked)
+(cd "$FALLBACK_PYTHON_PROJECT" && uv sync --locked)
 for tree in "$APP" "$FALLBACK"; do
-  (cd "$tree/backend" && uv sync --locked)
   (cd "$tree/frontend" && pnpm install --frozen-lockfile && pnpm build)
 done
-cd "$APP/backend"
+cd "$APP_PYTHON_PROJECT"
 uv run --locked python --version  # Must match .python-version
 uv run --locked alembic current
 # After confirming isolated 0015 with synthetic standalone data and drained workers
@@ -65,17 +74,17 @@ uv run --locked alembic upgrade head
 uv run --locked alembic current
 ```
 
-Start MLflow once in its own terminal using the staged environment and a private empty working directory. Start each API process in its own terminal with the same exported variables. Use the approved image and publication defaults on both. Keep staging metadata and tokens out of the web bundle.
+Start MLflow once in its own terminal using the staged environment and a private empty working directory. Start each API process in its own terminal with the same exported variables and the Python project path determined above. Use the approved image and publication defaults on both. Keep staging metadata and tokens out of the web bundle.
 
 ```bash
-uv run --project "$APP/backend" --locked mlflow server --host 127.0.0.1 --port 5001 --backend-store-uri "sqlite:///$EVIDENCE/traces.db"
+uv run --project "$APP_PYTHON_PROJECT" --locked mlflow server --host 127.0.0.1 --port 5001 --backend-store-uri "sqlite:///$EVIDENCE/traces.db"
 # In separate shells define this function and run one invocation per shell
 serve_worker() {
-  cd "$1/backend"
+  cd "$1"
   uv run --locked python -c 'import dspy,sys,uvicorn; dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False); uvicorn.run("fleet_rlm.api:app",host="127.0.0.1",port=int(sys.argv[1]),forwarded_allow_ips="127.0.0.1",timeout_graceful_shutdown=15)' "$2"
 }
-serve_worker "$APP" 8000
-serve_worker "$APP" 8001
+serve_worker "$APP_PYTHON_PROJECT" 8000
+serve_worker "$APP_PYTHON_PROJECT" 8001
 ```
 
 ## Ordered qualification
@@ -86,13 +95,13 @@ serve_worker "$APP" 8001
 4. **Operator** drains both workers, switches frontend and both APIs to FALLBACK, verifies standalone and project access, then restores APP and verifies unchanged project records, downloads, retained knowledge and schema. Never downgrade. A failed restoration blocks rollout.
 
 ```bash
-cd "$APP/backend"
+cd "$APP_PYTHON_PROJECT"
 # Step 1, once in each mode
 worker_tests=tests/test_agent.py
 if [[ -f tests/test_interpreter.py ]]; then worker_tests=tests/test_interpreter.py; fi
 FLEET_RUN_PHASE2_LIVE=1 uv run --locked pytest -q "$worker_tests" -k 'live_daytona_enforces_worker_deadline or live_streamed_worker_failure_recovery'
 cd "$REPO"
-uv run --locked --project "$APP/backend" python scripts/fleet_workflow_baseline.py --daytona-migration v2 --url "$FLEET_STAGING_URL" --repeats 5 --output-dir "$EVIDENCE/workflows"
+uv run --locked --project "$APP_PYTHON_PROJECT" python scripts/fleet_workflow_baseline.py --daytona-migration v2 --url "$FLEET_STAGING_URL" --repeats 5 --output-dir "$EVIDENCE/workflows"
 cd "$REPO/frontend"
 pnpm install --frozen-lockfile
 FLEET_E2E_URL=http://localhost:5173 pnpm e2e

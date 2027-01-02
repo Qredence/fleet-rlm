@@ -9,7 +9,10 @@ pytest-of-*/
 .mypy_cache/
 dist/
 build/
+/web/
+# Build output and locally installed skills from older checkouts
 /backend/web/
+/backend/skills/.installed/
 .coverage
 .coverage.*
 htmlcov/
@@ -78,6 +81,8 @@ outputs/
 .agents/*
 !.agents/skills/
 .agents/skills/*
+!.agents/skills/fastapi
+!.agents/skills/library-skills/
 !.agents/skills/running-the-fleet-tui/
 .agents/skills/running-the-fleet-tui/*
 !.agents/skills/running-the-fleet-tui/SKILL.md
@@ -192,7 +197,6 @@ skills-lock.json
 .factory/skills/
 
 # Fleet runtime skill installations
-/backend/skills/.installed/
 /skills/.installed/
 
 plans

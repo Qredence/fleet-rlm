@@ -14,7 +14,7 @@ workflows:
           config-path: .circleci/continue-config.yml
           resource_class: small
           mapping: |
-            backend/.* run-backend true
+            ((src|tests|alembic|skills|snapshot|eval_datasets)/.*|alembic\.ini|pyproject\.toml|uv\.lock|\.env\.example) run-backend true
             (scripts/.*|docs/.*|AGENTS\.md|README\.md|GLOSSARY\.md) run-backend true
             \.node-version run-frontend true
             frontend/.* run-frontend true

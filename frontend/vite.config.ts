@@ -13,7 +13,7 @@ export default defineConfig({
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
   // The backend serves this folder, and its package includes it.
-  build: { outDir: '../backend/web', emptyOutDir: true },
+  build: { outDir: '../web', emptyOutDir: true },
   server: {
     // Also check files that plugins load, not only direct requests.
     fs: { strict: 'extended' },
