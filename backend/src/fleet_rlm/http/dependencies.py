@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
 from fleet_rlm import db as store
-from fleet_rlm.interpreter import safe_workspace_component
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills import SkillRegistry
 
@@ -92,12 +91,6 @@ DisplayName = Annotated[str, AfterValidator(display_name)]
 OptionalText = Annotated[str | None, AfterValidator(lambda value: (value or "").strip() or None)]
 
 
-WORKSPACE_STARTUP_HELP = (
-    "Fleet could not start the workspace. Try again. If the problem persists, "
-    "ask your administrator to check the Daytona image and region."
-)
-
-
 async def require_session(db: AsyncSession, session_id: UUID) -> store.Session:
     session = await db.scalar(
         select(store.Session).where(
@@ -152,12 +145,3 @@ async def stream_temp_download(
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"},
         media_type="application/octet-stream",
     )
-
-
-def safe_component(name: str) -> bool:
-    return safe_workspace_component(name) and ":" not in name and "%" not in name
-
-
-def valid_file_path(path: str) -> bool:
-    root, *parts = path.split("/")
-    return root in {"files", "artifacts"} and bool(parts) and all(map(safe_component, parts))

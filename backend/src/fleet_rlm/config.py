@@ -237,6 +237,7 @@ class Settings(BaseSettings):
     rlm_max_llm_calls: RlmMaxLlmCalls = 50
     rlm_max_output_chars: RlmMaxOutputChars = 10_000
     rlm_max_depth: RlmMaxDepth = 4
+    automatic_memory: bool = False
     history_max_turns: HistoryMaxTurns = 8
     history_max_chars: HistoryMaxChars = 16_000
 
@@ -455,3 +456,9 @@ class WorkspaceSettingsPatch(BaseModel, extra="forbid"):
         if isinstance(value, bool):
             raise ValueError("must be an integer, not a boolean")
         return value
+
+
+WORKSPACE_STARTUP_HELP = (
+    "Fleet could not start the workspace. Try again. If the problem persists, "
+    "ask your administrator to check the Daytona image and region."
+)

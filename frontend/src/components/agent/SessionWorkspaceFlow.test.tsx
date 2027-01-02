@@ -298,9 +298,16 @@ describe('SessionWorkspace', () => {
     expect(await screen.findByText('Totals are 42.')).toBeTruthy()
     expect(screen.getByText('Run in progress…').closest('[data-slot="status-pill"]')).toBeTruthy()
 
+    const cancel = vi.fn(async () => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', cancel)
+    const options = stream.createStreamingChat.mock.calls[0][0]
+    options.onRun('run-1')
     await user.click(screen.getByRole('button', { name: 'Stop' }))
-    expect(chat.stop).toHaveBeenCalledOnce()
-    expect(onTurnStopped).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledWith('/api/sessions/s1/runs/run-1/cancel', expect.objectContaining({ method: 'POST' }))
+    expect(screen.getByText('Stopping…')).toBeTruthy()
+    // The server owns the run, so it is only reported stopped once its last frame says so.
+    expect(chat.stop).not.toHaveBeenCalled()
+    expect(onTurnStopped).not.toHaveBeenCalled()
 
     chat.emit({ status: 'ready' })
     stream.createStreamingChat.mock.calls[0][0].onComplete()

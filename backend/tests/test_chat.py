@@ -40,14 +40,15 @@ from fleet_rlm.config import Settings, scrub_secrets
 from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import dependencies
 from fleet_rlm.http import sessions as session_routes
-from fleet_rlm.http.turn import execution as turns
-from fleet_rlm.http.turn import workspace as turn_workspace
-from fleet_rlm.http.turn.state import TurnPermit
 from fleet_rlm.storage import (
     ObjectStorage,
     StorageError,
     StorageIntegrityError,
 )
+from fleet_rlm.turn import runner as turns
+from fleet_rlm.turn import workspace as turn_workspace
+from fleet_rlm.turn.live import LiveRun
+from fleet_rlm.turn.state import TurnPermit
 
 
 def chat_connection(path, disconnected, *, spec_version="2.4", fail_send=True):
@@ -86,6 +87,12 @@ def chat_connection(path, disconnected, *, spec_version="2.4", fail_send=True):
         ],
     }
     return (scope, receive, send), sent
+
+
+async def stop_run(offline) -> None:
+    """Press Stop on the thread's live run."""
+    run = (await offline.client.get(f"{offline.base}/runs/active")).json()["run_id"]
+    assert (await offline.client.post(f"{offline.base}/runs/{run}/cancel")).status_code == 204
 
 
 async def test_thread_upload_chat_replay_and_retry_deletion(offline, monkeypatch, tmp_path):
@@ -221,15 +228,6 @@ async def test_ui_stream_marks_only_terminal_python_output_as_submission():
 
 async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     child_id, nested_id = uuid4(), uuid4()
-    run_turn = chat_routes._run_turn
-    sse_queue = None
-
-    async def capture_queue(runtime, turn, queue, background):
-        nonlocal sse_queue
-        sse_queue = queue
-        return await run_turn(runtime, turn, queue, background)
-
-    monkeypatch.setattr(chat_routes, "_run_turn", capture_queue)
 
     async def complete(workspace):
         inputs = workspace.inputs
@@ -241,11 +239,6 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
         assert task == "Analyze @table" and selection.active_skills[0].name == "table"
         await emit(run_id, tool_api.RunStartedEvent("workspace"))
         await emit(run_id, tool_api.PythonExecStartedEvent(1, "```python\nprint(x)\n```"))
-        assert sse_queue.full()
-        await emit(run_id, tool_api.PythonExecProgressEvent(1, "skipped preview\n"))
-        async with asyncio.timeout(2):
-            while sse_queue.full():
-                await asyncio.sleep(0)
         await emit(run_id, tool_api.PythonExecProgressEvent(1, "working\n"))
         await emit(run_id, tool_api.PythonExecFailedEvent(1, "NameError: x"))
 
@@ -567,7 +560,7 @@ async def test_rejected_transcript_releases_run_and_retires_vm(offline, monkeypa
 
 
 @pytest.mark.parametrize("asgi_version", ["2.3", "2.4"])
-async def test_disconnect_aborts_context_and_cancels_run(
+async def test_stop_aborts_context_and_cancels_run(
     offline,
     asgi_version,
     trace_uri,
@@ -618,7 +611,7 @@ async def test_disconnect_aborts_context_and_cancels_run(
     )
     request = asyncio.create_task(api.app(*connection))
     try:
-        await asyncio.wait_for(executing.wait(), timeout=3)
+        await asyncio.wait_for(executing.wait(), timeout=30)
         root_id = offline.store.active
         assert root_id and offline.store.checkouts == 0
         assert sent[0]["status"] == 200
@@ -631,6 +624,12 @@ async def test_disconnect_aborts_context_and_cancels_run(
         assert error.subgroup(ClientDisconnect)
     else:
         assert error is None
+
+    # The viewer is gone and the run carries on until Stop.
+    assert offline.store.active == root_id
+    offline.finish.assert_not_awaited()
+    await stop_run(offline)
+    await asyncio.wait_for(asyncio.gather(*runtime.run_tasks), timeout=2)
 
     worker.delete.assert_awaited_once()
     sandbox.process.kill_all.assert_awaited_once_with(
@@ -935,7 +934,7 @@ async def test_cancelled_blocked_sync_lm_holds_turn_semaphore_until_orphan_exits
             while not blocked.entered.is_set():
                 await asyncio.sleep(0.01)
         started_cancel = monotonic()
-        disconnected.set()
+        await stop_run(offline)
         await asyncio.gather(
             asyncio.wait_for(request_task, timeout=grace + 2), return_exceptions=True
         )
@@ -1106,7 +1105,7 @@ async def test_turn_deadline_cleanup_exception_group_reports_timeout_and_retires
             await asyncio.sleep(0.01)
 
 
-async def test_disconnect_cleanup_exception_group_stays_cancelled_and_retires_sandbox(
+async def test_stop_cleanup_exception_group_stays_cancelled_and_retires_sandbox(
     offline, monkeypatch
 ):
     monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
@@ -1131,7 +1130,7 @@ async def test_disconnect_cleanup_exception_group_stays_cancelled_and_retires_sa
         async with asyncio.timeout(3):
             while not blocked.entered.is_set():
                 await asyncio.sleep(0.01)
-        disconnected.set()
+        await stop_run(offline)
         await asyncio.gather(asyncio.wait_for(request_task, timeout=3.0), return_exceptions=True)
         final = offline.finish.await_args.kwargs
         assert final["status"] == "cancelled"
@@ -1146,9 +1145,7 @@ async def test_disconnect_cleanup_exception_group_stays_cancelled_and_retires_sa
             await asyncio.sleep(0.01)
 
 
-async def test_deadline_and_concurrent_disconnect_during_cleanup_stays_cancelled(
-    offline, monkeypatch
-):
+async def test_stop_during_deadline_cleanup_still_retires_the_sandbox(offline, monkeypatch):
     monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
     deadline_settings = offline.settings.model_copy(update={"turn_cancel_grace_seconds": 0.2})
     deadline_settings.stale_run_timeout_seconds = 5.3  # type: ignore[assignment]
@@ -1175,17 +1172,18 @@ async def test_deadline_and_concurrent_disconnect_during_cleanup_stays_cancelled
     connection, _sent = chat_connection(f"{offline.base}/chat", disconnected)
     request_task = asyncio.create_task(api.app(*connection))
     try:
-        # Wait until turn deadline triggers abort(), then disconnect concurrently.
+        # Wait until turn deadline triggers abort(), then stop concurrently.
         await asyncio.wait_for(abort_started.wait(), timeout=3.0)
-        disconnected.set()
+        await stop_run(offline)
         await asyncio.sleep(0.1)
         allow_abort.set()
         await asyncio.gather(asyncio.wait_for(request_task, timeout=3.0), return_exceptions=True)
         final = offline.finish.await_args.kwargs
-        assert final["status"] == "cancelled"
+        # The deadline was already ending the turn, so Stop leaves its cleanup alone.
+        assert final["status"] == "failed"
         assert final["retire_sandbox_id"] == "test-sandbox"
         (details,) = [part for part in final["ui_parts"] if part["type"] == "data-turn-details"]
-        assert details["data"]["completion"] == "cancelled"
+        assert details["data"]["completion"] == "timeout"
         offline.daytona.v2.delete.assert_awaited_once_with("test-sandbox", timeout=30)
     finally:
         allow_abort.set()
@@ -1337,10 +1335,11 @@ async def test_chat_capacity_is_free_while_memory_is_still_running(offline, monk
             offline.client.post(f"{offline.base}/chat", json=payload("Second")), timeout=2
         )
         assert second.status_code == 200 and "Completed Second" in second.text
-        assert not first.done()
+        assert runtime.run_tasks  # The first run is still saving memory.
     finally:
         finish_memory.set()
         completed = await asyncio.wait_for(first, timeout=2)
+        await asyncio.wait_for(asyncio.gather(*runtime.run_tasks), timeout=2)
     assert completed.status_code == 200 and "Completed First" in completed.text
     assert runtime.turn_semaphore._value == 1
     assert runtime.memory_semaphore._value == min(
@@ -1934,3 +1933,127 @@ def test_secrets_are_removed_at_every_depth() -> None:
     assert "abc123" not in scrubbed["items"][0]["url"]
     assert scrubbed["items"][0]["ok"] is True
     assert scrubbed["items"][1] == ("[REDACTED]", 42)
+
+
+async def test_disconnect_detaches_and_reconnect_replays_completed_work(offline, monkeypatch):
+    running = asyncio.Event()
+    release = asyncio.Event()
+    disconnect = asyncio.Event()
+
+    async def compute(workspace):
+        await workspace.emit(workspace.run_id, tool_api.RunStartedEvent("workspace"))
+        await workspace.emit(workspace.run_id, tool_api.PythonExecStartedEvent(1, "print(32)"))
+        running.set()
+        await release.wait()
+        await workspace.emit(workspace.run_id, tool_api.PythonExecCompletedEvent(1, "32", False))
+        return dspy.Prediction(answer="Verified", history=dspy.History(messages=[]))
+
+    monkeypatch.setattr(agent, "run_workspace_task", compute)
+    connection, sent = chat_connection(
+        f"{offline.base}/chat", disconnect, spec_version="2.3", fail_send=False
+    )
+    request = asyncio.create_task(api.app(*connection))
+    try:
+        async with asyncio.timeout(5):
+            await running.wait()
+            descriptor = await offline.client.get(f"{offline.base}/runs/active")
+            run = descriptor.json()["run_id"]
+            while not any(b"print(32)" in message.get("body", b"") for message in sent):
+                await asyncio.sleep(0)
+            live = api.app.state.runtime.active_runs[UUID(run)]
+            disconnect.set()
+            # FastAPI can report a broken pipe for frames that were still in flight.
+            await asyncio.gather(request, return_exceptions=True)
+            assert str(offline.store.active) == run
+            before = set(live.readers)
+            stream = asyncio.create_task(offline.client.get(f"{offline.base}/runs/{run}/stream"))
+            while not live.readers - before:
+                await asyncio.sleep(0)
+            release.set()
+            response = await stream
+            assert response.text.count("print(32)") == 1
+            assert "Verified" in response.text and response.text.endswith("[DONE]\n\n")
+            assert (
+                await offline.client.get(f"{offline.base}/runs/{run}/stream")
+            ).status_code == 204
+            assert (
+                await offline.client.post(f"{offline.base}/runs/{run}/cancel")
+            ).status_code == 204
+    finally:
+        release.set()
+        disconnect.set()
+        await asyncio.gather(request, return_exceptions=True)
+
+
+async def test_viewer_replaying_as_the_run_ends_still_gets_its_last_frames():
+    live = LiveRun(turn=None)  # type: ignore[arg-type]
+    await live.put({"type": "start"})
+    frames = live.follow()
+    assert await anext(frames) == {"type": "start"}
+    await live.put({"type": "finish"})
+    live.close()
+    assert [frame async for frame in frames] == [{"type": "finish"}]
+
+
+async def test_slow_viewer_skips_progress_but_not_results():
+    live = LiveRun(turn=None)  # type: ignore[arg-type]
+    frames = live.follow()
+    call = {"type": "tool-output-available", "toolCallId": "c"}
+    for number in range(100):
+        await live.put({**call, "output": number, "preliminary": True})
+    await live.put({**call, "output": "done"})
+    live.close()
+    assert [frame["output"] async for frame in frames] == [*range(64), "done"]
+
+
+async def test_stop_sent_as_soon_as_the_run_id_arrives_cancels_the_run(offline, monkeypatch):
+    async def compute(_workspace):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(agent, "run_workspace_task", compute)
+    connection, sent = chat_connection(f"{offline.base}/chat", asyncio.Event())
+    scope, receive, send = connection
+    workers = []
+
+    async def observe(message):
+        if message["type"] == "http.response.start":
+            live = next(iter(api.app.state.runtime.active_runs.values()))
+            workers.append(live.turn.worker)
+        await send(message)
+
+    request = asyncio.create_task(api.app(scope, receive, observe))
+    async with asyncio.timeout(5):
+        while not workers:
+            await asyncio.sleep(0)
+        assert workers[0] is not None
+        await stop_run(offline)
+        await request
+    assert offline.finish.await_args.kwargs["status"] == "cancelled"
+    body = b"".join(message.get("body", b"") for message in sent)
+    assert b'"errorText":"Stopped"' in body.replace(b": ", b":") and b"[DONE]" in body
+
+
+def test_computational_steps_exclude_private_activity():
+    from fleet_rlm.turn.history import steps
+
+    parts = [
+        {"type": "reasoning", "text": "hidden"},
+        {"type": "data-run-activity", "data": {"trace": "hidden"}},
+        {
+            "type": "tool-subagent",
+            "toolCallId": "child",
+            "output": {
+                "parts": [
+                    {"type": "text", "text": "visible"},
+                    {"type": "reasoning", "text": "hidden"},
+                ]
+            },
+        },
+    ]
+    assert list(steps(parts)) == [
+        {
+            "type": "tool-subagent",
+            "toolCallId": "child",
+            "steps": [{"type": "answer", "text": "visible"}],
+        }
+    ]

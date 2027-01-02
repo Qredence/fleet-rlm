@@ -2,7 +2,11 @@
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+if TYPE_CHECKING:
+    from fleet_rlm.turn.live import LiveRun
 
 import dspy
 
@@ -34,6 +38,15 @@ class Runtime(Services):
     mlflow_experiment_id: str | None = None
     mlflow_optimization_experiment_id: str | None = None
     tracking_pending: bool = False
+    active_runs: dict[UUID, LiveRun] = field(default_factory=dict)
+    run_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+
+    async def close_runs(self) -> None:
+        for live in tuple(self.active_runs.values()):
+            if live.turn.worker and not live.turn.finalizing:
+                live.turn.worker.cancel()
+        await asyncio.gather(*tuple(self.run_tasks), return_exceptions=True)
+
     optimizations: set[asyncio.Task[None]] = field(default_factory=set)
     _orphan_workers: set[asyncio.Future[Any]] = field(default_factory=set, repr=False)
     memory_semaphore: asyncio.Semaphore = field(init=False)

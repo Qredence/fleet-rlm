@@ -1,9 +1,7 @@
 """Share thread files, answers and edits with a project."""
 
-import hashlib
 import unicodedata
 from datetime import datetime
-from pathlib import Path
 from uuid import UUID
 
 from fastapi import HTTPException, UploadFile
@@ -12,9 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from fleet_rlm.db import projects as catalog
 from fleet_rlm.db.models import ProjectFile
-from fleet_rlm.http.dependencies import safe_component
-from fleet_rlm.http.stored_files import store_bytes
 from fleet_rlm.runtime import Runtime
+from fleet_rlm.workspace_files.objects import store_bytes
+from fleet_rlm.workspace_files.paths import safe_component
 
 
 class Version(BaseModel, from_attributes=True):
@@ -43,17 +41,6 @@ def checked_path(raw: str) -> str:
     ):
         raise HTTPException(422, "Use sources, results or notes followed by one safe filename")
     return path
-
-
-def result_path(session_id: UUID, path: str) -> str:
-    """Where a turn's result goes in its project. Each thread path has its own project path."""
-    name = Path(path)
-    suffix = hashlib.sha256(f"{session_id}/{path}".encode()).hexdigest()[:20]
-    stem = name.stem.encode()[:140].decode(errors="ignore")
-    filename = unicodedata.normalize("NFC", f"{stem}-{suffix}{name.suffix[:16].rstrip()}")
-    if filename.startswith("inline-message-"):
-        filename = f"result-{filename}"
-    return f"results/{filename if safe_component(filename) else f'result-{suffix}'}"
 
 
 def version_of(row: ProjectFile, freshness: catalog.Freshness | None = None) -> Version:

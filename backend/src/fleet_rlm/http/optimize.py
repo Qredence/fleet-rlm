@@ -16,8 +16,8 @@ from fleet_rlm import datasets, llm, optimize_runs
 from fleet_rlm import db as store
 from fleet_rlm.config import Settings
 from fleet_rlm.http.dependencies import DbDep, DisplayName, RuntimeDep, skill_registry
-from fleet_rlm.http.models import effective_settings, open_decision_lm
 from fleet_rlm.memory import memory_calibration_applies
+from fleet_rlm.model_access import effective_settings, open_decision_lm
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills import skill_calibration_applies
 from fleet_rlm.tracing import experiment_link

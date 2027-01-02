@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from fleet_rlm import db as store
 from fleet_rlm import llm, optimize_runs
-from fleet_rlm.config import Settings
+from fleet_rlm.config import WORKSPACE_STARTUP_HELP, Settings
 from fleet_rlm.db.projects import ProjectError
 from fleet_rlm.http import (
     chat,
@@ -29,8 +29,9 @@ from fleet_rlm.http import (
     skills,
 )
 from fleet_rlm.http.access import WorkspaceAccess, require_auth
-from fleet_rlm.http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, RuntimeDep
+from fleet_rlm.http.dependencies import DbDep, RuntimeDep
 from fleet_rlm.interpreter import DaytonaError, SandboxStartupError, make_daytona_client
+from fleet_rlm.model_access import ModelDiscoveryError
 from fleet_rlm.resources import bundled
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.session_cleanup import sweep_objects
@@ -102,6 +103,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                 runtime.drain_orphaned_workers, settings.turn_cancel_grace_seconds
             )
             clients.push_async_callback(optimize_runs.stop_all, runtime.optimizations)
+            clients.push_async_callback(runtime.close_runs)
             app.state.runtime = runtime
             # Storage can be slow, so the server doesn't wait for the sweep to start serving.
             sweep = asyncio.create_task(sweep_objects(runtime))
@@ -148,6 +150,7 @@ app = FastAPI(
     exception_handlers={
         RequestValidationError: _invalid_request,
         llm.InvalidWorkspaceSettings: _answer(409),
+        ModelDiscoveryError: _answer(503),
         ProjectError: _project_error,
         store.ProviderConflictError: _answer(409),
         store.SessionNotFoundError: _answer(404, "Session not found"),

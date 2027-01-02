@@ -20,24 +20,23 @@ from fleet_rlm.http.dependencies import (
     RuntimeDep,
     require_idle,
     require_session,
-    safe_component,
     stream_temp_download,
-    valid_file_path,
 )
-from fleet_rlm.http.models import effective_settings
 from fleet_rlm.http.stored_files import (
     copy_committed_file,
     read_workspace_file,
-    store_file,
     workspace_file,
 )
 from fleet_rlm.interpreter import AsyncSandbox, DaytonaError, get_running_sandbox
+from fleet_rlm.model_access import effective_settings
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.workspace_files import (
     WorkspaceBrowseLimit,
     list_workspace_files,
     read_browsable_workspace_file,
 )
+from fleet_rlm.workspace_files.objects import store_file
+from fleet_rlm.workspace_files.paths import safe_component, valid_file_path
 
 router = APIRouter(prefix="/sessions/{session_id}", tags=["files"])
 

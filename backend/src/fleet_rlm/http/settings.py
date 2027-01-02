@@ -11,19 +11,21 @@ from fleet_rlm.config import ProviderDialect, Settings, WorkspaceSettingsPatch
 from fleet_rlm.http.access import can_manage_settings, require_settings_access
 from fleet_rlm.http.dependencies import RuntimeDep, display_endpoint_url, skill_registry
 from fleet_rlm.http.models import (
-    CatalogModel,
-    ChatModel,
-    ChatModelRole,
     WorkspaceSettingsFields,
-    chat_model_label,
-    effective_settings,
     env_chat_model_label,
     env_chat_models,
-    primary_chat_model,
     settings_fields,
     validate_chat_model,
     validate_decision_model,
     validate_workspace_model,
+)
+from fleet_rlm.model_access import (
+    CatalogModel,
+    ChatModel,
+    ChatModelRole,
+    chat_model_label,
+    effective_settings,
+    primary_chat_model,
 )
 from fleet_rlm.runtime import Runtime
 

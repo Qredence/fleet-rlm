@@ -20,17 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from fleet_rlm import db as store
 from fleet_rlm.activity import public_transcript
+from fleet_rlm.config import ReasoningEffort
 from fleet_rlm.db.projects import lock_member
 from fleet_rlm.http.dependencies import DbDep, OptionalText, RuntimeDep, refuse_null, require_idle
-from fleet_rlm.http.models import (
-    ChatModel,
-    ReasoningEffort,
-    applied_effort,
-    effective_settings,
-    primary_chat_model,
-    validate_chat_model,
-)
+from fleet_rlm.http.models import validate_chat_model
 from fleet_rlm.interpreter import DaytonaError, SandboxStartupError
+from fleet_rlm.model_access import ChatModel, applied_effort, effective_settings, primary_chat_model
 from fleet_rlm.session_cleanup import release_deleting_session, sweep_objects
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])

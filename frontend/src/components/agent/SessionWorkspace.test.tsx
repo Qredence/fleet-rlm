@@ -63,8 +63,8 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn<typeof fetch>((_input, init) => new Promise<Response>((resolve, reject) => {
     const signal = init?.signal as AbortSignal
     chatRequests.push({ signal, respond: resolve })
-    signal.throwIfAborted()
-    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    signal?.throwIfAborted()
+    signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
   })))
 })
 
@@ -141,25 +141,27 @@ it('cancels a send stopped while the chat client loads and keeps the draft', asy
   expect(composer().value).toBe('')
 })
 
-it('does not revive a stopped send when admission answers late', async () => {
-  const { user, onTurnAccepted } = renderWorkspace()
+it('cancels the run a Stop was pressed for before it was admitted', async () => {
+  const { user } = renderWorkspace()
   await ready()
 
   await user.type(composer(), 'Find the totals{Enter}')
   await waitFor(() => expect(chatRequests).toHaveLength(1))
   await user.click(screen.getByRole('button', { name: 'Stop' }))
-  expect(chatRequests[0].signal.aborted).toBe(true)
+  // Dropping the request would leave the run going on the server.
+  expect(chatRequests[0].signal.aborted).toBe(false)
+  expect(await screen.findByText('Stopping…')).toBeTruthy()
 
-  chatRequests[0].respond(reply())
+  const stopped = sse([{ type: 'start', messageId: 'a2' }, { type: 'error', errorText: 'Stopped' }])
+  stopped.headers.set('x-fleet-run', 'run-1')
+  chatRequests[0].respond(stopped)
+  await waitFor(() => expect(chatRequests).toHaveLength(2))
+  expect(vi.mocked(fetch).mock.calls[1][0]).toBe('/api/sessions/s1/runs/run-1/cancel')
+
   await idle()
-  await vi.dynamicImportSettled()
-
-  expect(composer().value).toBe('Find the totals')
-  expect(onTurnAccepted).not.toHaveBeenCalled()
-  expect(screen.queryByText('Totals are 42.')).toBeNull()
-  expect(screen.queryByText('Find the totals', { ignore: 'textarea' })).toBeNull()
+  expect(screen.queryByText('Stopping…')).toBeNull()
   expect(screen.queryByRole('alert')).toBeNull()
-  expect(chatRequests).toHaveLength(1)
+  expect(composer().value).toBe('')
 })
 
 it('does not retry a stopped send while waiting for a previous run to stop', async () => {

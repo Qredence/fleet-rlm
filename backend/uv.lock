@@ -514,6 +514,19 @@ wheels = [
 ]
 
 [[package]]
+name = "dspy-dsml-adapter"
+version = "0.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "dspy" },
+    { name = "json-repair" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c6/65/7d42db696d700de3c493660751012ebc604c6fbf022d9b8f517ba5298831/dspy_dsml_adapter-0.2.1.tar.gz", hash = "sha256:5b10845353f3245ebacb8154d53b18344a609501885e41a1693b287e67b5c7de", size = 23355, upload-time = "2026-12-28T16:59:32.922Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c4/51/50f56236601c5c49e8a53d7aec01a2c345bad081f2cae9cba8b8e6056334/dspy_dsml_adapter-0.2.1-py3-none-any.whl", hash = "sha256:ef08c48fb09ab9988866db92f50ae3c5729e4c1e2530bc15df3457147cf5ad89", size = 25971, upload-time = "2026-12-28T16:59:32.2Z" },
+]
+
+[[package]]
 name = "execnet"
 version = "2.1.2"
 source = { registry = "https://pypi.org/simple" }
@@ -580,6 +593,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "daytona", extra = ["otel"] },
     { name = "dspy" },
+    { name = "dspy-dsml-adapter" },
     { name = "fastapi" },
     { name = "gepa" },
     { name = "httpx" },
@@ -615,6 +629,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=50.0.2,<52" },
     { name = "daytona", extras = ["otel"], specifier = "==2.20.0" },
     { name = "dspy", specifier = "==3.5.1" },
+    { name = "dspy-dsml-adapter", specifier = "==0.2.1" },
     { name = "fastapi", specifier = ">=0.165.0,<0.169" },
     { name = "gepa", specifier = ">=0.1.4,<0.2" },
     { name = "httpx", specifier = ">=0.28.0,<1" },

@@ -27,15 +27,15 @@ from fleet_rlm.activity import RunActivity
 from fleet_rlm.db import projects
 from fleet_rlm.db.models import Project, ProjectFile
 from fleet_rlm.http import chat
-from fleet_rlm.http.publication import result_path
-from fleet_rlm.http.turn import execution as turn
-from fleet_rlm.http.turn import memories as turn_memories
-from fleet_rlm.http.turn import project_files
-from fleet_rlm.http.turn import state as turn_state
-from fleet_rlm.http.turn import workspace as turn_workspace
 from fleet_rlm.session_cleanup import sweep_objects
 from fleet_rlm.skills import SkillRegistry, bundled_skills_dir
 from fleet_rlm.storage import StorageError
+from fleet_rlm.turn import history, project_files
+from fleet_rlm.turn import memories as turn_memories
+from fleet_rlm.turn import runner as turn
+from fleet_rlm.turn import state as turn_state
+from fleet_rlm.turn import workspace as turn_workspace
+from fleet_rlm.workspace_files.paths import result_path
 
 
 def request(file, path="sources/rows.csv", base=None):
@@ -440,7 +440,7 @@ async def test_project_reads_are_bounded(project, monkeypatch):
     monkeypatch.setattr(project_files, "PROJECT_PAGE_SIZE", 2)
     async with AsyncExitStack() as stack:
         files = view(stack)
-        listing = files.tools()[0].func
+        listing = next(tool.func for tool in files.tools() if tool.name == "list_project_files")
         first = await listing()
         assert [row["path"] for row in first["items"]] == ["notes/c.txt", "sources/a.csv"]
         second = await listing(cursor=first["next_cursor"])
@@ -834,6 +834,93 @@ async def test_turn_execution_shares_only_declared_results(project, monkeypatch)
     shared = heads[result_path(t.a, "artifacts/total.csv")]
     assert shared["dependency_ids"] == [source["id"]]
     assert shared["freshness"] == "current"
+
+    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    async with t.db() as connection:
+        page = await history.runs(connection, UUID(t.p), peer.id, t.a, "", ())
+        record = page["items"][0]
+        assert record["run_id"] == str(root.id)
+        assert {(f["path"], f["role"]) for f in record["files"]} == {
+            ("files/rows.csv", "input"),
+            ("artifacts/total.csv", "artifact"),
+            ("artifacts/draft.csv", "artifact"),
+        }
+        original_id = UUID(record["files"][0]["file_id"])
+        original = await history.original(connection, UUID(t.p), peer.id, root.id, original_id)
+        assert original.sha256 == record["files"][0]["sha256"]
+        with pytest.raises(ValueError, match="unavailable"):
+            await history.original(connection, UUID(t.q), peer.id, root.id, original_id)
+
+
+async def test_history_shows_only_completed_turns_of_other_threads(project):
+    t = project
+    pid = UUID(t.p)
+    peer, leaving = [await db.create_session(t.db, project_id=pid) for _ in range(2)]
+    foreign = await db.create_session(t.db, project_id=UUID(t.q))
+    done = {}
+    for sid in (peer.id, leaving.id, foreign.id, t.a):
+        run = await db.start_run(t.db, sid, "done")
+        await db.finish_run(t.db, run.id, status="completed", answer="done")
+        done[sid] = run.id
+    stopped = await db.start_run(t.db, peer.id, "stopped")
+    await db.finish_run(t.db, stopped.id, status="cancelled")
+    running = await db.start_run(t.db, peer.id, "running")
+    async with t.db.begin() as conn:
+        await conn.execute(
+            update(db.Session).where(db.Session.id == leaving.id).values(deleting=True)
+        )
+        await conn.execute(
+            update(db.Session).where(db.Session.id == peer.id).values(title="key hunter2")
+        )
+
+    async with t.db() as conn:
+        listed = (await history.threads(conn, pid, t.a, "", ("hunter2",)))["items"]
+        assert [(row["thread_id"], row["turns"]) for row in listed] == [(str(peer.id), 1)]
+        assert listed[0]["title"] == "key [REDACTED]"
+        page = await history.runs(conn, pid, t.a, peer.id, "", ())
+        assert [row["run_id"] for row in page["items"]] == [str(done[peer.id])]
+        for thread in (foreign.id, leaving.id, t.a):
+            with pytest.raises(ValueError, match="No visible"):
+                await history.runs(conn, pid, t.a, thread, "", ())
+    await db.finish_run(t.db, running.id, status="cancelled")
+
+
+async def test_originals_survive_replacement_until_their_thread_is_deleted(project):
+    t = project
+    pid = UUID(t.p)
+    await _finish_artifact(t, "artifacts/total.txt", b"30", share=False)
+    await _finish_artifact(t, "artifacts/total.txt", b"31", share=False)
+    peer = await db.create_session(t.db, project_id=pid)
+    await sweep(t)
+
+    async with t.db() as conn:
+        first = (await history.runs(conn, pid, peer.id, t.a, "", ()))["items"][0]
+        ref = next(f for f in first["files"] if f["path"] == "artifacts/total.txt")
+        kept = await history.original(
+            conn, pid, peer.id, UUID(first["run_id"]), UUID(ref["file_id"])
+        )
+        assert t.storage.objects[kept.object.key] == b"30"
+
+    deleted = await t.client.delete(t.session)
+    assert deleted.status_code == 204
+    await sweep(t)
+    assert not t.storage.objects
+
+
+async def test_search_reaches_the_end_of_a_very_long_turn(project):
+    t = project
+    pid = UUID(t.p)
+    peer = await db.create_session(t.db, project_id=pid)
+    run = await db.start_run(t.db, t.a, "long")
+    # This many distinct words exceed Postgres' 1 MiB limit for one text search vector.
+    answer = " ".join(f"w{number}" for number in range(200_000)) + " zanzibar"
+    assert await db.finish_run(t.db, run.id, status="completed", answer=answer)
+
+    found = await call(t.db, projects.search_context, pid, 0, peer.id, "zanzibar")
+    assert [(row["kind"], row["id"]) for row in found] == [("exchange", str(run.id))]
+    assert "zanzibar" in found[0]["snippet"]
+    everything = await call(t.db, projects.search_context, pid, 0, peer.id, "")
+    assert [row["id"] for row in everything] == [str(run.id)]
 
 
 async def test_session_file_edit_preserves_kind_guards_conflicts_and_protects_skill(project):
@@ -1322,3 +1409,81 @@ async def test_a_sweep_leaves_an_object_that_a_file_is_starting_to_use(postgres,
     async with postgres() as connection:
         [file] = await db.list_session_files(connection, files.session.id)
     assert file.object_key == staged.object.key
+
+
+async def test_search_matches_words_that_sit_in_different_chunks(project):
+    t = project
+    pid = UUID(t.p)
+    peer = await db.create_session(t.db, project_id=pid)
+    # The words before "alpha" keep it out of the title, which every chunk carries.
+    run = await db.start_run(t.db, t.a, "x " * 200 + "alpha beta " + "x " * 3500)
+    assert await db.finish_run(t.db, run.id, status="completed", answer="x " * 40_000 + "omega")
+
+    async def hits(query):
+        found = await call(t.db, projects.search_context, pid, 0, peer.id, query)
+        return [row["id"] for row in found]
+
+    for query in ("alpha omega", "alpha OR missing", '"alpha beta" omega', "omega - missing"):
+        assert await hits(query) == [str(run.id)], query
+    for query in ("alpha -omega", "alpha - omega", "alpha missing", '"beta alpha"'):
+        assert await hits(query) == [], query
+    assert await hits('omega -"alpha beta"') == []
+
+    # "gamma" and "delta" stand at neighbouring positions of two different chunks.
+    apart = await db.start_run(t.db, t.a, "y " * 10 + "gamma")
+    assert await db.finish_run(t.db, apart.id, status="completed", answer="y " * 32_254 + "delta")
+    assert await hits('"gamma delta"') == []
+    assert await hits('gamma delta -"gamma delta"') == [str(apart.id)]
+
+
+async def test_opened_originals_are_counted_reused_and_recorded(project, monkeypatch):
+    t = project
+    pid = UUID(t.p)
+    v1 = (await t.client.post(t.files, json=request(t.file))).json()
+    read = [{"id": v1["id"], "path": v1["path"], "revision": 1}]
+    await _finish_artifact(t, "artifacts/total.txt", b"30", share=False, inputs=read)
+    changed = await t.client.post(t.session + "/files", files={"file": ("rows.csv", b"10,25")})
+    await t.client.post(t.files, json=request(changed.json(), base=v1["id"]))
+    peer = await db.create_session(t.db, project_id=pid)
+    root = await db.start_run(t.db, peer.id, "compare")
+    async with t.db() as conn:
+        earlier = (await history.runs(conn, pid, peer.id, t.a, "", ()))["items"][0]
+    own = {f["path"]: f["file_id"] for f in earlier["files"]}
+    sandbox, view = _view(t, root, session_id=peer.id)
+
+    async with AsyncExitStack() as stack:
+        files = view(stack)
+        tools = {tool.name: tool.func for tool in files.tools()}
+        old = await tools["open_run_file"](earlier["run_id"], v1["id"])
+        assert sandbox.files[old["path"]] == b"10,20"
+        assert await tools["open_run_file"](earlier["run_id"], v1["id"]) == old
+        versions = files.inputs()
+        assert [(i["id"], i["historical"]) for i in versions] == [(v1["id"], True)]
+
+        kept = await tools["open_run_file"](earlier["run_id"], own["artifacts/total.txt"])
+        assert await tools["open_run_file"](earlier["run_id"], own["artifacts/total.txt"]) == kept
+        assert len(sandbox.files) == 2
+        mixed = files.inputs()
+        record = {
+            "run_id": earlier["run_id"],
+            "file_id": own["artifacts/total.txt"],
+            "path": "artifacts/total.txt",
+            "sha256": kept["sha256"],
+        }
+        assert mixed == [*versions, record]
+
+        monkeypatch.setattr(project_files, "PROJECT_OPENS_PER_TURN", 2)
+        with pytest.raises(ValueError, match="already opened"):
+            await files._original(earlier["run_id"], own["files/rows.csv"])
+
+    assert await db.finish_run(
+        t.db, root.id, status="completed", answer="compared", project_inputs=mixed
+    )
+    async with t.db() as conn:
+        (seen,) = (await history.runs(conn, pid, t.a, peer.id, "", ()))["items"]
+    assert seen["project_inputs"] == versions and seen["opened_files"] == [record]
+    await _finish_artifact(t, "artifacts/from-version.txt", b"1", inputs=versions)
+    await _finish_artifact(t, "artifacts/from-own.txt", b"2", inputs=mixed)
+    heads = await _heads(t)
+    assert heads[result_path(t.a, "artifacts/from-version.txt")]["freshness"] == "stale"
+    assert heads[result_path(t.a, "artifacts/from-own.txt")]["freshness"] == "unknown"

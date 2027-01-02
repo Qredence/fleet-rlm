@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fleet_rlm.db.core import completed_turns, lock_session, on_conflict, require_running
-from fleet_rlm.db.files import publish_files
+from fleet_rlm.db.files import publish_files, retain_run_files
 from fleet_rlm.db.models import (
     RUNNING_INDEX,
     JsonObject,
@@ -216,6 +216,8 @@ async def finish_run(
             published = await publish_files(connection, session.id, files, run_id=run_id)
             if project is not None and results:
                 await share_results(connection, project, published, results)
+        if status == "completed":
+            await retain_run_files(connection, session.id, run_id)
     return True
 
 

@@ -1,7 +1,7 @@
 import { Chat, useChat } from '@ai-sdk/react'
 import { DefaultChatTransport, type ChatStatus } from 'ai'
 import { useLayoutEffect } from 'react'
-import { bearerHeaders, chatPath } from './api'
+import { bearerHeaders, chatPath, sessionPath } from './api'
 import { chatFetch } from './chat-fetch'
 import type { FleetMessage } from './messages'
 
@@ -11,22 +11,29 @@ export type ChatSnapshot = {
   error: Error | undefined
 }
 
-export function createStreamingChat({ id, token, messages, consumeRecentStop, onWaitingForStop, onRequestAccepted, onAccepted, onComplete }: {
+export function createStreamingChat({ id, token, messages, onRun, resumeRun, consumeRecentStop, onWaitingForStop, stopRequested, onRequestAccepted, onAccepted, onComplete }: {
   id: string
+  onRun?: (id: string | null) => void
+  resumeRun?: string
   token: string
   messages: FleetMessage[]
   consumeRecentStop: () => boolean
   onWaitingForStop: (waiting: boolean) => void
+  stopRequested?: () => boolean
   onRequestAccepted: () => void
   onAccepted: () => void
   onComplete: () => void
 }) {
+  // The run this chat follows: the one it reattached to, or the one its last send started.
+  let run = resumeRun
   return new Chat<FleetMessage>({
     id,
     messages,
     transport: new DefaultChatTransport<FleetMessage>({
       api: chatPath(id),
       headers: bearerHeaders(token),
+      resumeStreamIsReplay: true,
+      prepareReconnectToStreamRequest: () => ({ api: `${sessionPath(id)}/runs/${run}/stream` }),
       prepareSendMessagesRequest: ({ messages: outgoing, body }) => {
         const latest = outgoing.findLast((message) => message.role === 'user')
         return {
@@ -39,10 +46,13 @@ export function createStreamingChat({ id, token, messages, consumeRecentStop, on
           },
         }
       },
-      fetch: chatFetch(consumeRecentStop, onWaitingForStop, () => {
+      fetch: chatFetch(consumeRecentStop, onWaitingForStop, response => {
+        const started = response.headers.get('x-fleet-run')
+        run = started ?? run
+        onRun?.(started)
         onRequestAccepted()
         onAccepted()
-      }),
+      }, stopRequested),
     }),
     onFinish: onComplete,
   })

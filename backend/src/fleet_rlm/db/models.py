@@ -194,6 +194,16 @@ Index(RUNNING_INDEX, Run.session_id, unique=True, postgresql_where=Run.status ==
 Index("idx_runs_session", Run.session_id, Run.id.desc())
 
 
+class RunFile(_HasObject, Base):
+    """Immutable references to the original workspace of a completed run."""
+
+    __tablename__ = "run_files"
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), index=True)
+    path: Mapped[str]
+    role: Mapped[str]
+
+
 class File(_HasObject, Base):
     __tablename__ = "files"
     __table_args__ = (

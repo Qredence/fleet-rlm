@@ -171,6 +171,8 @@ class UiStream:
 
     async def web_call(self, event: tools.WebCallEvent) -> None:
         row = asdict(event)
+        if row.get("result") is None:
+            row.pop("result", None)
         if event.outcome == "running":
             self._web_calls[event.id] = row
         else:

@@ -43,8 +43,6 @@ from support.sandbox import LocalSandbox
 from fleet_rlm import llm
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
-from fleet_rlm.http.turn import execution as turn_execution
-from fleet_rlm.http.turn import workspace as turn_workspace
 from fleet_rlm.interpreter import (
     ClientTimeoutError,
     DaytonaConnectionError,
@@ -85,6 +83,8 @@ from fleet_rlm.tools import (
     SubagentStartedEvent,
 )
 from fleet_rlm.tracing import redact_data_uris as _redact_data_uris
+from fleet_rlm.turn import runner as turn_execution
+from fleet_rlm.turn import workspace as turn_workspace
 from fleet_rlm.ui_stream import UiStream
 from fleet_rlm.workspace_files import (
     ArtifactScanLimit,
@@ -610,6 +610,79 @@ async def test_non_reasoning_lm_xml_adapter_parses_plan_and_code_in_one_call(set
     assert "For XML start with <code>" not in system_text
     assert isinstance(default_agent_adapter(), dspy.XMLAdapter)
     assert default_agent_adapter().use_native_function_calling is True
+
+
+async def test_only_deepseek_4_models_are_asked_for_dsml(settings, tmp_path):
+    dsml = "\uff5cDSML\uff5c"
+    root, sub = "openai/deepseek/deepseek-v4.1-flash", "openai/gpt-4o-mini"
+    prompts = {}
+
+    def model(name, reply):
+        class Engine:
+            def complete(self, request):
+                prompts[name] = request.system or ""
+                return Response(
+                    id=None,
+                    model=request.model,
+                    message=Message.assistant(reply),
+                    finish_reason="stop",
+                    usage=Usage(input_tokens=10, output_tokens=12, total_tokens=22),
+                )
+
+        return dspy.BaseLM(model=name, model_type="chat", cache=False, engine=Engine())
+
+    # A sandbox sub-agent shares the run's adapter but is answered by the sub-model.
+    code = (
+        "import dspy\n"
+        "answer = dspy.Predict('question -> answer')(question='3 + 4').answer\n"
+        "SUBMIT(answer, [])"
+    )
+    result = await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Add 3 and 4", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+            ),
+            run_id="deepseek-dsml",
+            emit=AsyncMock(),
+            root_lm=model(
+                root, f'<{dsml}parameter name="code" string="true">\n{code}\n</{dsml}parameter>'
+            ),
+            sub_lm=model(sub, "<answer>\n7\n</answer>"),
+        )
+    )
+    assert result.answer == "7"
+    assert f"{dsml}parameter" in prompts[root]
+    assert "DSML" not in prompts[sub] and "<answer>" in prompts[sub]
+
+
+def test_unreadable_deepseek_4_reply_is_asked_again_in_dsml():
+    dsml = "\uff5cDSML\uff5c"
+    replies = iter(
+        ["print(1)", f'<{dsml}parameter name="code" string="true">print(1)</{dsml}parameter>']
+    )
+    prompts = []
+
+    class Engine:
+        def complete(self, request):
+            prompts.append(request.system or "")
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(next(replies)),
+                finish_reason="stop",
+                usage=Usage(input_tokens=1, output_tokens=1, total_tokens=2),
+            )
+
+    # With the cache on, the retry must not be answered by the reply that did not parse.
+    dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=True)
+    lm = dspy.BaseLM(
+        model="openai/deepseek-v4.1-flash", model_type="chat", cache=True, engine=Engine()
+    )
+    with dspy.context(lm=lm, adapter=default_agent_adapter()):
+        assert dspy.Predict("question -> code")(question="hi").code == "print(1)"
+    assert [dsml in prompt for prompt in prompts] == [True, True]
 
 
 async def test_concurrent_nested_rlms_timeout_reset_never_replays_actions(settings, tmp_path):

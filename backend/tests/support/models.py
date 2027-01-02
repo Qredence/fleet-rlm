@@ -205,7 +205,7 @@ class BlockedModel:
     async def open_chat_model(
         self, *_args, owned_lms=None, **_kwargs
     ) -> AsyncGenerator[tuple[dspy.BaseLM, str]]:
-        """Stand in for http.models.open_chat_model, including deferred closing."""
+        """Stand in for model_access.open_chat_model, including deferred closing."""
         if owned_lms is not None:
             owned_lms.track(self.lm)
         try:

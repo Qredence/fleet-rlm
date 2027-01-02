@@ -25,8 +25,8 @@ from fleet_rlm import db as repo
 from fleet_rlm import memory as memories_api
 from fleet_rlm.config import Settings
 from fleet_rlm.db import SessionFactory, create_db
-from fleet_rlm.http.turn import workspace as turn_workspace
 from fleet_rlm.skills import SkillRegistry
+from fleet_rlm.turn import workspace as turn_workspace
 
 pytest.register_assert_rewrite("support")
 from support.models import ModelServer  # noqa: E402
@@ -219,6 +219,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
         llm_api_key="offline",
         mlflow_tracking_uri=tracking_endpoint.uri if tracking_endpoint else None,
         api_bearer_token="offline-token",
+        automatic_memory=True,
         skills_dir=tmp_path,
     )
     monkeypatch.setattr(repo, "list_llm_providers", AsyncMock(return_value=[]))
@@ -367,9 +368,12 @@ async def workspace_api(postgres, monkeypatch, settings):
         skills=SkillRegistry(()),
         turn_semaphore=asyncio.Semaphore(2),
         mlflow_experiment_id=None,
+        active_runs={},
+        run_tasks=set(),
     )
     monkeypatch.setattr(api.app.state, "runtime", runtime, raising=False)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=api.app), base_url="http://localhost", headers=AUTH
     ) as client:
         yield client, runtime
+        await asyncio.gather(*runtime.run_tasks, return_exceptions=True)

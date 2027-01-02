@@ -10,8 +10,7 @@ from mlflow.entities import LiveSpan
 from fleet_rlm import db as store
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.config import Settings
-from fleet_rlm.http.models import open_decision_lm
-from fleet_rlm.http.turn.state import Turn
+from fleet_rlm.model_access import open_decision_lm
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills import (
     SkillSelection,
@@ -21,6 +20,7 @@ from fleet_rlm.skills import (
     unavailable_skill_selection,
 )
 from fleet_rlm.tracing import record
+from fleet_rlm.turn.state import Turn
 
 _LOG = logging.getLogger(__name__)
 

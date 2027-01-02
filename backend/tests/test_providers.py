@@ -22,13 +22,8 @@ from dspy.experimental import Noul
 from pydantic import SecretStr
 from support.workspace import MemoryProviders, public_address
 
-from fleet_rlm import api, db, llm, optimize_runs
-from fleet_rlm.config import (
-    Settings,
-    normalize_neon_ai_gateway_base_url,
-)
-from fleet_rlm.http import models as http_models
-from fleet_rlm.http.turn.state import is_timeout_error, turn_failure_message
+from fleet_rlm import api, db, llm, model_access, optimize_runs
+from fleet_rlm.config import Settings, normalize_neon_ai_gateway_base_url
 from fleet_rlm.llm import (
     KEYLESS_API_KEY,
     PROVIDER_DIALECTS,
@@ -45,6 +40,7 @@ from fleet_rlm.llm import (
 )
 from fleet_rlm.llm import gateway as llm_gateway
 from fleet_rlm.optimize import programs as optimize_programs
+from fleet_rlm.turn.state import is_timeout_error, turn_failure_message
 
 
 def build_lm(dialect, api_mode, model, api_key=None, base_url=None, *, settings=None, **choice):
@@ -874,7 +870,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     )
 
     qualified = f"provider/{provider_id}/gpt-4.1"
-    async with http_models.open_chat_model(
+    async with model_access.open_chat_model(
         api.app.state.runtime, providers.settings, qualified
     ) as (lm, label):
         assert label == "Primary Gateway · gpt-4.1"
@@ -885,11 +881,11 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
         update={"llm_model": qualified, "sub_llm_model": qualified}
     )
     async with (
-        http_models.open_chat_model(api.app.state.runtime, defaults, None) as (
+        model_access.open_chat_model(api.app.state.runtime, defaults, None) as (
             primary,
             inherited_label,
         ),
-        http_models.open_sub_lm(api.app.state.runtime, defaults) as sub,
+        model_access.open_sub_lm(api.app.state.runtime, defaults) as sub,
     ):
         assert inherited_label == label
         assert primary.kwargs["api_base"] == sub.kwargs["api_base"] == expected_base
@@ -952,7 +948,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     assert len(refreshed["provider"]["cached_models"]) == 2
     assert refreshed["provider"]["last_tested_at"] is not None
     runtime = api.app.state.runtime
-    model = await http_models.primary_chat_model(runtime, providers.settings, qualified)
+    model = await model_access.primary_chat_model(runtime, providers.settings, qualified)
     assert model.efforts == ("low", "max")
 
     async def rotate_during_fetch(*args, **kwargs):
@@ -1211,8 +1207,8 @@ async def test_gateway_credentials_and_billing(offline, providers, monkeypatch):
     assert GATEWAY_TOKEN not in echoed.text
 
     # 8. Open decision LM resolves compiled TypeSafe route over gateway host.
-    effective = await http_models.effective_settings(api.app.state.runtime)
-    async with http_models.open_decision_lm(api.app.state.runtime, effective) as dlm:
+    effective = await model_access.effective_settings(api.app.state.runtime)
+    async with model_access.open_decision_lm(api.app.state.runtime, effective) as dlm:
         assert dlm.model == "typesafe:typesafeai-jev-1-14-0"
         assert dlm.kwargs["api_base"] == f"{GATEWAY_HOST}/typesafe"
         assert dlm.kwargs["api_key"] == GATEWAY_TOKEN
@@ -1628,7 +1624,7 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
 
     # Normal exit closes owned chat, sub, and decision LMs with expected bounds.
     owned_lms = llm.OwnedLMs()
-    async with http_models.open_chat_model(
+    async with model_access.open_chat_model(
         runtime,  # type: ignore[arg-type]
         effective,
         f"provider/{chat_provider.id}/gpt-4.1",
@@ -1642,7 +1638,7 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
         assert owned_lms.is_deferred(chat_lm) is False
     assert closed == [chat_lm]
 
-    async with http_models.open_sub_lm(
+    async with model_access.open_sub_lm(
         runtime,  # type: ignore[arg-type]
         effective,
     ) as sub_lm:
@@ -1652,7 +1648,7 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
         assert sub_lm.num_retries == 2
     assert closed[-1] is sub_lm
 
-    async with http_models.open_decision_lm(
+    async with model_access.open_decision_lm(
         runtime,  # type: ignore[arg-type]
         effective,
     ) as decision_lm:
@@ -1668,13 +1664,13 @@ async def test_http_models_open_helpers_attach_bounds_and_honor_deferred_close(
     deferred_owned = llm.OwnedLMs()
     worker_future: asyncio.Future[object] = asyncio.get_running_loop().create_future()
     async with (
-        http_models.open_chat_model(
+        model_access.open_chat_model(
             runtime,  # type: ignore[arg-type]
             effective,
             f"provider/{chat_provider.id}/gpt-4.1",
             owned_lms=deferred_owned,
         ) as (deferred_chat, _),
-        http_models.open_sub_lm(
+        model_access.open_sub_lm(
             runtime,  # type: ignore[arg-type]
             effective,
             owned_lms=deferred_owned,
@@ -1764,7 +1760,7 @@ def test_turn_failure_message_classifies_all_dspy_lm_errors_and_chains() -> None
         )
 
     # SandboxStartupError chained with TimeoutError must preserve Daytona guidance, not timeout.
-    from fleet_rlm.http.dependencies import WORKSPACE_STARTUP_HELP
+    from fleet_rlm.config import WORKSPACE_STARTUP_HELP
     from fleet_rlm.interpreter import SandboxStartupError
 
     startup_timeout = SandboxStartupError("Daytona startup timed out")
@@ -1796,7 +1792,7 @@ async def test_open_decision_lm_never_closes_borrowed_ambient_lm(monkeypatch) ->
 
     ambient = dspy.LM("typesafe:jev-1.15.0")
     with dspy.context(lm=ambient):
-        async with http_models.open_decision_lm(
+        async with model_access.open_decision_lm(
             runtime,  # type: ignore[arg-type]
             effective,
         ) as lm:
@@ -1804,7 +1800,7 @@ async def test_open_decision_lm_never_closes_borrowed_ambient_lm(monkeypatch) ->
     assert closed == []
 
     # Without a matching ambient LM, open_decision_lm owns and closes the new LM.
-    async with http_models.open_decision_lm(
+    async with model_access.open_decision_lm(
         runtime,  # type: ignore[arg-type]
         effective,
     ) as owned_lm:
@@ -1929,7 +1925,7 @@ async def test_environment_model_catalog_route_validation_and_thread_override_li
     # Use the actual model factory for this assertion instead of the offline fixture's LM.
     with monkeypatch.context() as routing:
         routing.setattr(llm, "settings_lm", settings_lm)
-        async with http_models.open_chat_model(
+        async with model_access.open_chat_model(
             runtime, gateway_settings, session.model_override
         ) as (model, _):
             assert model.kwargs["api_base"] == f"{gateway_host}/openai/v1"

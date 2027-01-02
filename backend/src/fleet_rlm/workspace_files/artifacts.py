@@ -15,14 +15,9 @@ from fleet_rlm.interpreter import (
     AsyncSandbox,
     DaytonaError,
     TransferCancelledError,
-    safe_workspace_component,
 )
 from fleet_rlm.workspace_files.browse import workspace_query
-
-
-def _is_valid_relative_path(path: str, *, root: str) -> bool:
-    directory, *parts = path.split("/")
-    return directory == root and bool(parts) and all(map(safe_workspace_component, parts))
+from fleet_rlm.workspace_files.paths import valid_file_path
 
 
 class ArtifactSizeMismatch(RuntimeError):
@@ -139,7 +134,7 @@ def publication_candidates(
     pending = []
     for artifact in discovered:
         path = artifact["path"].removeprefix(f"{interpreter.WORKSPACE}/")
-        if ":" in path or "%" in path or not _is_valid_relative_path(path, root="artifacts"):
+        if not valid_file_path(path, roots=("artifacts",)):
             continue
         size = artifact["size_bytes"]
         if type(size) is not int or size < 0:
