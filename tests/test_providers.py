@@ -1262,7 +1262,7 @@ async def test_workspace_settings_upsert_validates_before_committing():
 async def test_sanitize_overrides_and_cli_reject_invalid_values_without_leaking_secrets(
     settings, monkeypatch
 ):
-    from fleet_rlm import cli
+    from fleet_rlm.cli import main as cli
     from fleet_rlm.optimize import jobs as optimize_runs
 
     assert resolution.sanitize_overrides(
@@ -1891,7 +1891,7 @@ def test_build_dspy_lm_accepts_settings_and_detects_neon_jev_gate_models() -> No
 async def test_environment_model_catalog_route_validation_and_thread_override_lifecycle(
     offline, monkeypatch
 ):
-    from fleet_rlm import cli
+    from fleet_rlm.cli import main as cli
 
     runtime = api.app.state.runtime
     gateway_host = "https://br-env-catalog-api.ai.us-east-2.aws.neon.tech"

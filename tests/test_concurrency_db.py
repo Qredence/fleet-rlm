@@ -19,7 +19,7 @@ from sqlalchemy import create_engine, delete, func, text, update
 from sqlalchemy.exc import DataError, IntegrityError
 from support.workspace import call
 
-from fleet_rlm import maintenance
+from fleet_rlm.cli import maintenance
 from fleet_rlm.db import core, models, optimize, providers, sessions
 from fleet_rlm.db.knowledge import (
     get_turn_for_refinement,

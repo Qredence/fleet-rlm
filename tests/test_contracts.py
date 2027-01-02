@@ -559,7 +559,7 @@ FORBIDDEN = {
 }
 # Imports -> the only sources that may have them.
 ONLY = {
-    ("fleet_rlm.api",): ("api", "cli.py"),
+    ("fleet_rlm.api",): ("api", "cli"),
     ("daytona",): ("sandbox",),
     ("boto3", "botocore"): ("storage.py",),
 }
