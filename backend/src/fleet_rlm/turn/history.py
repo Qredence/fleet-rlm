@@ -95,6 +95,7 @@ async def runs(
         refs = await db.scalars(
             select(RunFile).where(RunFile.run_id == run.id).order_by(RunFile.path, RunFile.role)
         )
+        inputs = run.project_inputs or []
         items.append(
             {
                 "thread_id": str(thread),
@@ -103,7 +104,8 @@ async def runs(
                 "user": run.prompt,
                 "answer": run.answer,
                 "steps": list(steps(run.ui_parts)),
-                "project_inputs": run.project_inputs or [],
+                "project_inputs": [e for e in inputs if "id" in e],
+                "opened_files": [e for e in inputs if "id" not in e],
                 "files": [
                     {
                         "file_id": str(f.id),
@@ -135,7 +137,7 @@ async def original(
         )
         if file:
             return file
-        if any(e["id"] == str(file_id) for e in run.project_inputs or []):
+        if any(e.get("id") == str(file_id) for e in run.project_inputs or []):
             version = await db.scalar(
                 select(ProjectFile).where(
                     ProjectFile.project_id == project, ProjectFile.id == file_id

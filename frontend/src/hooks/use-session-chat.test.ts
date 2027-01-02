@@ -295,6 +295,44 @@ describe('useSessionChat', () => {
     expect(result.current.isBusy()).toBe(false)
   })
 
+  it('keeps trying, with Stop available, while the connection stays away', async () => {
+    vi.useFakeTimers()
+    const { result } = renderChat()
+    act(() => {
+      void result.current.send('Hello', [], vi.fn())
+    })
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    act(() => {
+      options().onRun!('run-1')
+      options().onRequestAccepted!()
+    })
+    // Every try fails until the network is back.
+    current.chat.resumeStream.mockImplementation(async () => {})
+    await act(async () => {
+      current.chat.error = new TypeError('Failed to fetch')
+      result.current.setSnapshot({ messages: history, status: 'error', error: current.chat.error })
+      current.finish()
+    })
+
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+
+    expect(current.chat.resumeStream.mock.calls.length).toBeGreaterThan(3)
+    expect(result.current.active).toBe(true)
+    expect(result.current.error?.message).toBe('Failed to fetch')
+    await act(async () => result.current.stop())
+    expect(cancelled()).toEqual(['/api/sessions/s1/runs/run-1/cancel'])
+
+    current.chat.resumeStream.mockImplementation(async () => {
+      current.chat.error = undefined
+      current.chat.messages = [{ id: 'run-1', role: 'assistant', parts: [] }]
+      result.current.setSnapshot({ messages: current.chat.messages, status: 'ready', error: undefined })
+    })
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+
+    expect(result.current.active).toBe(false)
+    expect(result.current.isBusy()).toBe(false)
+  })
+
   it('does not add a prompt the transcript already has', async () => {
     const saved: FleetMessage[] = [{ id: 'run-1:user', role: 'user', parts: [{ type: 'text', text: 'Still going' }] }]
     fetch.mockResolvedValue(Response.json({ run_id: 'run-1', prompt: 'Still going' }))

@@ -1,6 +1,8 @@
 """Project locks, the versions of a project's files, and queries pinned to a revision."""
 
 import hashlib
+import json
+import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
@@ -224,8 +226,8 @@ async def _lineage(db: AsyncSession, file: ProjectFile) -> list[str] | None:
     if file.source_run_id is None:
         return [] if file.source_kind == "input" else None  # A person's upload is a source.
     inputs = await db.scalar(select(Run.project_inputs).where(Run.id == file.source_run_id))
-    if not inputs or any(item.get("partial") for item in inputs):
-        return None
+    if not inputs or any("id" not in item for item in inputs):
+        return None  # A thread's own file is no version, so the versions are not the whole list.
     return sorted({str(item["id"]) for item in inputs})
 
 
@@ -560,6 +562,24 @@ async def pinned_heads(
     return rows, await freshness(db, project_id, pin, rows)
 
 
+# A word or quoted phrase with the minus signs before it, as websearch_to_tsquery reads them.
+_SEARCH_TERM = re.compile(r'((?:-\s*)*)("[^"]*"?|[^\s"-][^\s"]*)')
+
+
+def _search_terms(query: str) -> list[dict]:
+    """Split a search into its words and phrases, each in one of its OR alternatives."""
+    terms: list[dict] = []
+    alternative = 0
+    for minus, term in _SEARCH_TERM.findall(query):
+        follows_term = terms and terms[-1]["alternative"] == alternative
+        if term.lower() == "or" and not minus and follows_term:
+            alternative += 1
+        else:
+            excluded = minus.count("-") % 2 == 1
+            terms.append({"alternative": alternative, "excluded": excluded, "term": term})
+    return terms
+
+
 async def search_context(
     db: AsyncSession,
     project_id: UUID,
@@ -569,6 +589,7 @@ async def search_context(
     offset: int = 0,
 ) -> list[dict]:
     """Search only visible heads, shared knowledge and completed sibling exchanges."""
+    query = query.strip()[:200]
     statement = text("""
         WITH heads AS (
             SELECT DISTINCT ON (path) id,path,search_text
@@ -592,22 +613,26 @@ async def search_context(
             SELECT kind,id,title,thread,part,substr(body,part,65536) AS body
             FROM items CROSS JOIN LATERAL generate_series(1,length(body),64512) AS part
         ), asked AS (
-            SELECT coalesce(array_agg(lexeme),'{}') AS words
-            FROM unnest(to_tsvector('simple',:query))
+            SELECT alternative,excluded,term,websearch_to_tsquery('simple',term) AS wanted
+            FROM jsonb_to_recordset(CAST(:terms AS jsonb))
+                AS asked(alternative int, excluded bool, term text)
         ), matches AS (
-            SELECT chunks.*,doc,websearch_to_tsquery('simple',:query) AS terms,
-            -- The query's own words in this chunk, small enough to join across chunks.
-            ts_filter(setweight(doc,'A',words),'{a}') AS hits
-            FROM chunks CROSS JOIN asked
-            CROSS JOIN LATERAL to_tsvector('simple',title||' '||body) AS doc
-        ), whole AS (
-            -- Terms of one query can sit in different chunks, so the item as a whole decides.
-            SELECT *,string_agg(hits::text,' ') OVER (PARTITION BY kind,id) AS all_hits
-            FROM matches
+            SELECT *,to_tsvector('simple',title||' '||body) AS doc,
+            websearch_to_tsquery('simple',:query) AS terms FROM chunks
+        ), seen AS (
+            -- A word or phrase is looked for within a chunk. AND, OR and NOT then apply
+            -- to the whole item, so positions of different chunks are never compared.
+            SELECT kind,id,alternative,excluded,bool_or(doc @@ wanted) AS found
+            FROM matches CROSS JOIN asked WHERE numnode(wanted)>0
+            GROUP BY kind,id,alternative,excluded,term
+        ), matching AS (
+            SELECT kind,id FROM seen GROUP BY kind,id,alternative
+            HAVING bool_and(found<>excluded)
         ), best AS (
-            SELECT DISTINCT ON (kind,id) * FROM whole
-            WHERE :query='' OR all_hits::tsvector @@ terms
-            ORDER BY kind,id,ts_rank(doc,terms) DESC,length(hits) DESC,part
+            SELECT DISTINCT ON (kind,id) * FROM matches
+            WHERE :query='' OR (kind,id) IN (SELECT kind,id FROM matching)
+            ORDER BY kind,id,ts_rank(doc,terms) DESC,
+                (SELECT count(*) FROM asked WHERE NOT excluded AND doc @@ wanted) DESC,part
         )
         SELECT kind,id,title,thread,ts_headline('simple',body,terms,
             'MaxWords=35,MinWords=8,StartSel="",StopSel=""') AS snippet
@@ -620,7 +645,8 @@ async def search_context(
             "project": project_id,
             "pin": pin,
             "session": session_id,
-            "query": query.strip()[:200],
+            "query": query,
+            "terms": json.dumps(_search_terms(query)),
             "offset": max(0, offset),
         },
     )

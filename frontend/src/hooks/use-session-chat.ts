@@ -7,8 +7,13 @@ import type { FleetMessage } from '@/lib/messages'
 type StreamingChat = ReturnType<typeof createStreamingChat>
 /** The error text the server ends a cancelled run with. */
 const STOPPED = 'Stopped'
-/** Waits between tries to follow a run again after its connection drops. */
+/** Waits between tries to follow a run again after its connection drops. The last one repeats. */
 const RECONNECT_DELAYS = [500, 2000, 5000]
+
+/** Whether fetch or a cut response body threw, as the SDK tells them apart. */
+function disconnected(error: Error | undefined) {
+  return error instanceof TypeError && /fetch|network|load failed|input stream/i.test(error.message)
+}
 
 type PendingSend = {
   chat?: StreamingChat
@@ -43,14 +48,17 @@ export function useSessionChat({ id, token, running, reload, initialMessages, re
   const run = useRef<string | null>(null)
   const stopRequested = useRef(false)
   const [stopping, setStopping] = useState(false)
-  const [reconnecting, setReconnecting] = useState(false)
+  /** Tries since the connection dropped, 0 while it holds. */
+  const [reconnects, setReconnects] = useState(0)
   const gone = useRef(false)
   const reloaded = useRef(false)
   const callbacks = useRef({ onComplete, reload })
   useEffect(() => { callbacks.current = { onComplete, reload } })
 
   const status = snapshot?.status ?? 'ready'
-  const active = preparing || reconnecting || status === 'submitted' || status === 'streaming'
+  const active = preparing || reconnects > 0 || status === 'submitted' || status === 'streaming'
+  // The first tries are quiet. After them the lost connection shows, and Stop stays.
+  const quiet = reconnects > 0 && reconnects <= RECONNECT_DELAYS.length
 
   // A reloaded transcript replaces what a dropped chat was still showing.
   const [shown, setShown] = useState(initialMessages)
@@ -107,16 +115,19 @@ export function useSessionChat({ id, token, running, reload, initialMessages, re
     callbacks.current.reload()
   }, [])
 
-  /** A dropped connection only detaches this viewer. The SDK reports one as a TypeError. */
+  /** A dropped connection only detaches this viewer, so it tries until the run answers. */
   const reconnect = useCallback(async (chat: StreamingChat) => {
-    for (const delay of RECONNECT_DELAYS) {
-      if (!run.current || !(chat.error instanceof TypeError)) break
-      setReconnecting(true)
+    for (let attempt = 1; run.current && disconnected(chat.error); attempt++) {
+      setReconnects(attempt)
+      const delay = RECONNECT_DELAYS[Math.min(attempt, RECONNECT_DELAYS.length) - 1]
       await new Promise(resolve => setTimeout(resolve, delay))
       if (gone.current) return
+      const last = chat.messages.at(-1)
       await follow(chat)
+      // Frames arrived, so a later drop starts over.
+      if (chat.messages.at(-1) !== last) attempt = 0
     }
-    setReconnecting(false)
+    setReconnects(0)
   }, [follow])
 
   /** What every chat needs, whether it sends first or reattaches to a run. */
@@ -256,7 +267,7 @@ export function useSessionChat({ id, token, running, reload, initialMessages, re
   return {
     messages: snapshot?.messages ?? initialMessages ?? [], status,
     // A stopped run ends with an error frame, which isn't a failure to report.
-    error: reconnecting || snapshot?.error?.message === STOPPED ? undefined : snapshot?.error,
+    error: quiet || snapshot?.error?.message === STOPPED ? undefined : snapshot?.error,
     active, preparing, stopping, waitingForStop, sendError, stream, setSnapshot, send, stop,
     isBusy: () => pending.current !== null,
   }

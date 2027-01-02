@@ -1423,10 +1423,17 @@ async def test_search_matches_words_that_sit_in_different_chunks(project):
         found = await call(t.db, projects.search_context, pid, 0, peer.id, query)
         return [row["id"] for row in found]
 
-    for query in ("alpha omega", "alpha OR missing", '"alpha beta" omega', "omega -missing"):
+    for query in ("alpha omega", "alpha OR missing", '"alpha beta" omega', "omega - missing"):
         assert await hits(query) == [str(run.id)], query
-    for query in ("alpha -omega", "alpha missing", '"beta alpha"', 'omega -"alpha beta"'):
+    for query in ("alpha -omega", "alpha - omega", "alpha missing", '"beta alpha"'):
         assert await hits(query) == [], query
+    assert await hits('omega -"alpha beta"') == []
+
+    # "gamma" and "delta" stand at neighbouring positions of two different chunks.
+    apart = await db.start_run(t.db, t.a, "y " * 10 + "gamma")
+    assert await db.finish_run(t.db, apart.id, status="completed", answer="y " * 32_254 + "delta")
+    assert await hits('"gamma delta"') == []
+    assert await hits('gamma delta -"gamma delta"') == [str(apart.id)]
 
 
 async def test_opened_originals_are_counted_reused_and_recorded(project, monkeypatch):
@@ -1451,23 +1458,32 @@ async def test_opened_originals_are_counted_reused_and_recorded(project, monkeyp
         assert sandbox.files[old["path"]] == b"10,20"
         assert await tools["open_run_file"](earlier["run_id"], v1["id"]) == old
         versions = files.inputs()
-        assert [(i["id"], i["historical"], "partial" in i) for i in versions] == [
-            (v1["id"], True, False)
-        ]
+        assert [(i["id"], i["historical"]) for i in versions] == [(v1["id"], True)]
 
         kept = await tools["open_run_file"](earlier["run_id"], own["artifacts/total.txt"])
         assert await tools["open_run_file"](earlier["run_id"], own["artifacts/total.txt"]) == kept
         assert len(sandbox.files) == 2
-        partial = files.inputs()
-        assert [(i["id"], i["partial"]) for i in partial] == [(v1["id"], True)]
+        mixed = files.inputs()
+        record = {
+            "run_id": earlier["run_id"],
+            "file_id": own["artifacts/total.txt"],
+            "path": "artifacts/total.txt",
+            "sha256": kept["sha256"],
+        }
+        assert mixed == [*versions, record]
 
         monkeypatch.setattr(project_files, "PROJECT_OPENS_PER_TURN", 2)
         with pytest.raises(ValueError, match="already opened"):
             await files._original(earlier["run_id"], own["files/rows.csv"])
 
-    await db.finish_run(t.db, root.id, status="cancelled")
+    assert await db.finish_run(
+        t.db, root.id, status="completed", answer="compared", project_inputs=mixed
+    )
+    async with t.db() as conn:
+        (seen,) = (await history.runs(conn, pid, t.a, peer.id, "", ()))["items"]
+    assert seen["project_inputs"] == versions and seen["opened_files"] == [record]
     await _finish_artifact(t, "artifacts/from-version.txt", b"1", inputs=versions)
-    await _finish_artifact(t, "artifacts/from-own.txt", b"2", inputs=partial)
+    await _finish_artifact(t, "artifacts/from-own.txt", b"2", inputs=mixed)
     heads = await _heads(t)
     assert heads[result_path(t.a, "artifacts/from-version.txt")]["freshness"] == "stale"
     assert heads[result_path(t.a, "artifacts/from-own.txt")]["freshness"] == "unknown"

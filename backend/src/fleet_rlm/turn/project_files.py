@@ -141,12 +141,12 @@ class ProjectFiles:
         return [await self.open(file_id, selected=True, versions=versions) for file_id in ids]
 
     def inputs(self) -> list[dict]:
-        """The verified versions this turn staged, recorded on its run.
+        """What this turn staged, recorded on its run.
 
-        A thread's own file is no project version, so the list is marked partial.
+        A project version has an id. A thread's own file is no project version, so it is
+        recorded by the run and file it came from, and has no id.
         """
-        partial = {"partial": True} if self._run_files else {}
-        return [
+        versions = [
             {
                 "id": entry["file_id"],
                 "path": entry["project_path"],
@@ -154,10 +154,10 @@ class ProjectFiles:
                 "sha256": entry["sha256"],
                 "selected": UUID(entry["file_id"]) in self.turn.selected_project_files,
                 "historical": entry["historical"],
-                **partial,
             }
             for entry in self.opened.values()
         ]
+        return [*versions, *(entry["source"] for entry in self._run_files.values())]
 
     def _step(self, kind: Kind, **fields: Unpack[Fields]):
         if self.activity:
@@ -396,6 +396,12 @@ class ProjectFiles:
         entry = {"sha256": row.sha256, "size_bytes": row.size_bytes}
         if not isinstance(row, ProjectFile):
             entry["path"] = await self._stage(row)
+            entry["source"] = {
+                "run_id": str(row.run_id),
+                "file_id": str(row.id),
+                "path": row.path,
+                "sha256": row.sha256,
+            }
             self._run_files[row.id] = entry
             return entry
         # A project version is an input like any other, so results record that they used it.
