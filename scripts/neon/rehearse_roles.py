@@ -157,8 +157,8 @@ def provision(owner):
         )
         if not owns_all_tables:
             require(
-                before in {head, "0003_fk_and_query_indexes"},
-                "Expected the current head or the archived 0003 reference revision",
+                before == head,
+                "Expected the current head",
             )
             owner.execute(Path(__file__).with_name("fleet_roles.sql").read_text())
             if not roles:

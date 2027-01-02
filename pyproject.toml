@@ -145,8 +145,6 @@ known-third-party = ["alembic"]
 "!src/**.py" = ["C901"]
 # Package initializers only re-export the public API of their submodules.
 "src/fleet_rlm/**/__init__.py" = ["F401"]
-# Historical migrations assemble constant SQL statements; do not rewrite applied DDL/backfills.
-"alembic/versions/*.py" = ["S608"]
 # Bundled sandbox skill scripts invoke container CLIs (LibreOffice/Poppler) and parse OOXML/SVG via stdlib XML.
 "skills/**/scripts/*.py" = ["S314", "S603", "S607"]
 # Repository operator, benchmark, and hygiene scripts invoke local CLIs and non-crypto benchmark helpers.

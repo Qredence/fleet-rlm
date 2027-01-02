@@ -698,7 +698,7 @@ async def test_schema_revision_check():
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     scripts = ScriptDirectory.from_config(config)
     (head,) = scripts.get_heads()
-    previous = scripts.get_revision(head).down_revision
+    previous = "0032_neon_ai_gateway"  # A revision from before the baseline.
     database = create_engine("sqlite://")
 
     @asynccontextmanager

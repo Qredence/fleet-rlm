@@ -14,7 +14,7 @@ fleet-rlm migrate   # apply Alembic migrations through head
 fleet-rlm serve     # start Fleet, then open http://127.0.0.1:8000
 ```
 
-To upgrade, back up the database and read the [changelog](../../CHANGELOG.md). Stop Fleet, run `uv tool upgrade fleet-rlm`, then `sandbox`, `migrate` and `serve` again. Note that migration `0030_project_only_sessions` permanently deletes standalone sessions (`project_id IS NULL`) and legacy `session`/`global`-scoped fact memories; snapshot Neon and drain older workers before running `fleet-rlm migrate`.
+To upgrade, back up the database and read the [changelog](../../CHANGELOG.md). Stop Fleet, run `uv tool upgrade fleet-rlm`, then `sandbox`, `migrate` and `serve` again. A database older than revision `0035_run_files` can't be upgraded; start with a fresh one.
 
 To install into a virtual environment instead, run `uv venv --python 3.14 && uv pip install fleet-rlm` and start each command with `uv run`.
 
